@@ -1,0 +1,162 @@
+"""dmu-core: справочник и диспетчер. Живёт на слабом VPS, аудио не хранит.
+
+Запуск: uvicorn app.main:app --host 127.0.0.1 --port 8080
+"""
+
+from __future__ import annotations
+
+import logging
+import mimetypes
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+# На старых Python .mjs неизвестен и отдаётся как octet-stream — браузер не примет модуль.
+mimetypes.add_type("text/javascript", ".mjs")
+# sw.js обязан уехать именно как JS: с text/plain браузер отказывается
+# регистрировать service worker. На Windows тип .js иногда приходит из реестра,
+# поэтому перебиваем его явно, в strict-таблице.
+mimetypes.add_type("text/javascript", ".js", strict=True)
+# Манифест PWA: без application/manifest+json браузер ругается, а иногда и игнорирует.
+mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
+
+from .config import Settings, load_settings
+from .csrf import CsrfError
+from .db import init_db
+from .limits import (
+    DEFAULT_LOGIN_LIMIT,
+    DEFAULT_LOGIN_WINDOW,
+    DEFAULT_REGISTER_LIMIT,
+    DEFAULT_REGISTER_WINDOW,
+    DEFAULT_REST_LOGIN_LIMIT,
+    DEFAULT_REST_LOGIN_WINDOW,
+    DEFAULT_WAVE_LIMIT,
+    DEFAULT_WAVE_WINDOW,
+    AttemptLimiter,
+)
+from .routes import (
+    annotation,
+    api,
+    auth,
+    browsing,
+    fallback,
+    invite_page,
+    lists,
+    media,
+    network,
+    rtc,
+    system,
+)
+from .subsonic import SERVER_VERSION, SubsonicError, error_response, make_auth_dependency
+from .users import bootstrap_user
+
+logger = logging.getLogger("dmu.core")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    init_db(settings.db_path)
+    # Первый запуск и переход со старой схемы: владелец из DMU_USER/DMU_PASSWORD.
+    # Дальше окружение пароль не переписывает — пользователи живут в базе.
+    bootstrap_user(settings)
+
+    app = FastAPI(title="DMU core", version="0.1.0", docs_url=None, redoc_url=None)
+    app.state.settings = settings
+    # Лимиты попыток живут на приложении, а не в модуле: у каждого процесса
+    # свой счётчик, и рестарт сервиса честно начинает с чистого листа.
+    app.state.login_limiter = AttemptLimiter(DEFAULT_LOGIN_LIMIT, DEFAULT_LOGIN_WINDOW)
+    app.state.register_limiter = AttemptLimiter(DEFAULT_REGISTER_LIMIT, DEFAULT_REGISTER_WINDOW)
+    # Тот же пароль, другая дверь: `/rest` перебирается мимо веба, поэтому
+    # счётчик неудач нужен и здесь (см. `subsonic.make_auth_dependency`).
+    app.state.rest_login_limiter = AttemptLimiter(
+        DEFAULT_REST_LOGIN_LIMIT, DEFAULT_REST_LOGIN_WINDOW
+    )
+    # Волна делает до десятка запросов в Deezer на холодном кэше: без счётчика
+    # один кривой клиент выедает лимиты каталога и терпение VPS.
+    app.state.wave_limiter = AttemptLimiter(DEFAULT_WAVE_LIMIT, DEFAULT_WAVE_WINDOW)
+    require_auth = make_auth_dependency(settings)
+    protected = [Depends(require_auth)]
+
+    @app.exception_handler(SubsonicError)
+    def _subsonic_error(_: Request, exc: SubsonicError) -> JSONResponse:
+        # Subsonic всегда отдаёт 200 и ошибку внутри тела.
+        return error_response(exc.code, exc.message)
+
+    @app.exception_handler(CsrfError)
+    def _csrf_error(_: Request, exc: CsrfError) -> JSONResponse:
+        # Здесь 200 было бы ошибкой: клиент решит, что запрос прошёл.
+        return JSONResponse(
+            {"status": "failed", "error": exc.message},
+            status_code=exc.status_code,
+            media_type="application/json; charset=utf-8",
+        )
+
+    @app.exception_handler(Exception)
+    def _unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+        # Клиент не должен видеть голый "Internal Server Error": он решит, что сервер мёртв.
+        logger.exception("unhandled error on %s: %s", request.url.path, exc)
+        return error_response(0, "Internal error, see server log")
+
+    @app.get("/healthz")
+    def healthz() -> dict:
+        # Никаких путей и внутренностей: этот адрес открыт наружу.
+        return {"status": "ok"}
+
+    for module in (system, browsing, lists, annotation, media):
+        app.include_router(module.router, prefix="/rest", dependencies=protected)
+
+    # Наш API: каталог, лайки, очередь заданий, импорт, индекс сети.
+    app.include_router(api.router, prefix="/api", dependencies=protected)
+    app.include_router(network.router, prefix="/api", dependencies=protected)
+    # Сигналинг WebRTC: медиа не проходит через сервер, но SDP/ICE — да.
+    app.include_router(rtc.router, prefix="/api", dependencies=protected)
+    # Вход, выход и регистрация — единственные открытые роуты `/api`:
+    # без них войти нечем. Внутри `/auth/*` сам решает, когда нужен CSRF.
+    app.include_router(auth.router, prefix="/api")
+
+    # Последним из API: всё, что не реализовано явно.
+    app.include_router(fallback.router, prefix="/rest", dependencies=protected)
+
+    # Страница инвайта живёт до монтирования статики: иначе `/` перехватит путь.
+    app.include_router(invite_page.router)
+
+    web_dir = Path(__file__).resolve().parent.parent / "web"
+    if (web_dir / "index.html").is_file():
+
+        @app.get("/sw.js")
+        def service_worker() -> object:
+            """Service worker отдаём отдельным роутом — ради заголовка кэша.
+
+            Браузер кэширует `sw.js` как обычный файл, и без `no-cache` старая
+            версия воркера может жить месяцами: оболочка «не обновляется», хотя
+            на сервере уже новая. `FileResponse` вместо монтирования — потому
+            что статике такой заголовок не задать.
+            """
+            return FileResponse(
+                web_dir / "sw.js",
+                media_type="text/javascript",
+                headers={"Cache-Control": "no-cache"},
+            )
+
+        app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
+    else:
+
+        @app.get("/")
+        def index() -> object:
+            return JSONResponse(
+                {
+                    "service": "DMU core",
+                    "version": SERVER_VERSION,
+                    "subsonic_api": "/rest/ping.view",
+                    "health": "/healthz",
+                    "note": "Web UI is missing on this install.",
+                },
+                media_type="application/json; charset=utf-8",
+            )
+
+    return app
+
+
+app = create_app()

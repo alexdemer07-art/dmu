@@ -1,0 +1,19 @@
+[Unit]
+Description=DMU core — Subsonic API and state (no audio)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=demer
+WorkingDirectory=/home/demer/dmu
+EnvironmentFile=/home/demer/dmu/.env
+# Слушаем только docker-мост: Caddy в контейнере ходит на 172.18.0.1, из интернета порт не виден.
+ExecStart=/home/demer/dmu/.venv/bin/python -m uvicorn app.main:app --host ${DMU_HOST} --port ${DMU_PORT} --workers 1 --log-level warning
+Restart=always
+RestartSec=3
+# Страховка: сервис не должен выесть RAM слабого VPS.
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target

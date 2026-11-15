@@ -1,0 +1,74 @@
+# Как развёрнуто на VPS
+
+Живёт на эстонском VPS (`demer-ee` → `demer@141.98.166.76`), без Docker: venv + systemd.
+Аудио там не хранится, только состояние и справочник.
+
+## Файлы
+
+| Что | Где |
+|---|---|
+| Код | `/home/demer/dmu/app` |
+| Настройки (логин, пароль, адрес) | `/home/demer/dmu/.env` (права 600) |
+| База SQLite | `/home/demer/dmu/data/dmu.db` |
+| Окружение | `/home/demer/dmu/.venv` (~57 МБ) |
+| Юнит | `/etc/systemd/system/dmu-core.service` (копия в [dmu-core.service](dmu-core.service)) |
+| Блок Caddy | `/home/demer/n8n/Caddyfile`, в конце (копия в [caddy-music.conf](caddy-music.conf)) |
+
+## Почему слушает 172.18.0.1
+
+Caddy работает в контейнере, поэтому `127.0.0.1` ему недоступен. Слушаем docker-мост
+`172.18.0.1:8080` — из интернета этот адрес не виден, снаружи открыт только Caddy на 443.
+Порт 8090 там же зарезервирован под обратный SSH-туннель из ПК.
+
+## Управление
+
+```bash
+sudo systemctl status dmu-core
+sudo systemctl restart dmu-core
+sudo journalctl -u dmu-core -n 30
+curl -s http://172.18.0.1:8080/healthz
+```
+
+## Обновление кода
+
+С ПК, из `02_Projects/Dmu`:
+
+```powershell
+scp -r core\app demer-ee:/home/demer/dmu/
+ssh demer-ee "sudo systemctl restart dmu-core"
+```
+
+## Замеры (2026-11-15)
+
+- RAM сервиса: **37 МБ** (лимит в юните — 200 МБ, бюджет — 80 МБ).
+- scrypt: ~16 МБ на проверку пароля, одновременно не больше 3 (семафор в
+  `app/security.py`) — иначе дюжина логинов упирается в `MemoryMax` и получает OOM-kill.
+- Диск: **57 МБ** всего (`.venv`). Свободно на диске VPS осталось 2.2 ГБ.
+- TLS: сертификат Let's Encrypt на `music.demerdxbx.ru` получен Caddy автоматически.
+- Smoke-проверка по HTTPS: 10 из 10 OK.
+
+## Пароль
+
+Пароль владельца задаётся один раз при первом запуске (`DMU_PASSWORD` в `.env`), дальше
+меняется только командой — окружение пароль живого пользователя не переписывает.
+
+Смена пароля (спросит дважды, ввод не эхо-выводится, в логи не попадает):
+
+```bash
+cd /home/demer/dmu
+set -a; . ./.env; set +a          # DMU_SECRET_KEY и DMU_DB_PATH из того же .env, что у сервиса
+.venv/bin/python -m app.tools.passwd --user demer
+```
+
+Команда работает и при лежащем сервисе: она ходит в SQLite напрямую. Перезапуск не нужен —
+кеш успешных проверок привязан к хешу пароля, поэтому старый пароль перестаёт приниматься
+сразу. Меняются оба секрета: и `p`, и `t`+`s`.
+
+`DMU_PASSWORD=changeme` и пустой пароль bootstrap **не примет**: сервис не поднимется и
+скажет, как сгенерировать пароль (`python -c "import secrets;print(secrets.token_hex(32))"`).
+
+Посмотреть, что стоит в `.env` (сам пароль оттуда лучше не печатать в чат):
+
+```bash
+ssh demer-ee "grep DMU_PASSWORD /home/demer/dmu/.env"
+```

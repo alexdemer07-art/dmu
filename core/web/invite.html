@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>DMU — регистрация</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1e222c;
+    --text: #e8eaf0;
+    --muted: #8b93a7;
+    --accent: #7c5cff;
+    --danger: #ff5c7a;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font: 15px/1.45 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    min-height: 100vh; display: grid; place-items: center; padding: 20px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    background: var(--panel); border: 1px solid #262b36; border-radius: 16px;
+    padding: 22px; width: 100%; max-width: 340px;
+  }
+  .logo { font-weight: 700; letter-spacing: .5px; font-size: 18px; margin-bottom: 14px; }
+  .logo span { color: var(--accent); }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  p { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input {
+    width: 100%; background: var(--bg); border: 1px solid #2a2f3c; color: var(--text);
+    padding: 10px 12px; border-radius: 9px; font-size: 14px; outline: none;
+  }
+  input:focus { border-color: var(--accent); }
+  .primary {
+    width: 100%; margin-top: 16px; background: var(--accent); border: none; color: #fff;
+    padding: 11px; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  .primary:disabled { opacity: .45; cursor: not-allowed; }
+  .primary:hover:enabled { filter: brightness(1.08); }
+  .error { color: var(--danger); font-size: 13px; margin-top: 12px; min-height: 18px; }
+  .link { color: var(--muted); font-size: 12px; text-align: center; margin-top: 16px; }
+  .link a { color: var(--accent); text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="logo">DM<span>U</span></div>
+  <h1>Регистрация по приглашению</h1>
+  <p>Придумай логин и пароль. Логин войдёт в приложение и в Subsonic-клиенты, поэтому придерживайся латиницы.</p>
+  <form id="form" novalidate>
+    <label for="username">Логин</label>
+    <input id="username" autocomplete="username" autocapitalize="off" spellcheck="false" minlength="3" maxlength="32">
+    <label for="password">Пароль</label>
+    <input id="password" type="password" autocomplete="new-password" minlength="8">
+    <button class="primary" type="submit" id="submit">Создать аккаунт</button>
+  </form>
+  <div class="error" id="error"></div>
+  <div class="link">Уже есть аккаунт? <a href="/">Войти</a></div>
+</div>
+<script type="module" src="./invite.mjs"></script>
+</body>
+</html>

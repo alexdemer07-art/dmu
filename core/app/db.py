@@ -1,0 +1,739 @@
+"""SQLite: схема и доступ. Без ORM — на слабом VPS лишние зависимости ни к чему."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Callable, Iterator
+
+# Пользователи и сессии: таблицы общие для свежей схемы и для миграции v3→v4,
+# поэтому DDL живёт в одном месте, а не копией в двух. Храним списком готовых
+# операторов: миграция выполняет их по одному, без `executescript` (тот делает
+# неявный COMMIT и выбивает нас из SAVEPOINT).
+_USER_TABLE_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        id                    TEXT PRIMARY KEY,
+        username              TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        display_name          TEXT,
+        role                  TEXT NOT NULL DEFAULT 'user',      -- owner | user
+        password_hash         TEXT,                              -- scrypt, для веба
+        subsonic_password_enc TEXT,                              -- AES-GCM, для p и t+s
+        key_version           INTEGER NOT NULL DEFAULT 1,
+        created_at            TEXT NOT NULL DEFAULT (datetime('now')),
+        last_login_at         TEXT,
+        disabled_at           TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        id         TEXT PRIMARY KEY,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind       TEXT NOT NULL,                                -- web | bearer
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        last_seen  TEXT,
+        expires_at TEXT,
+        user_agent TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
+)
+
+_USER_TABLES = "".join(statement.strip() + ";\n" for statement in _USER_TABLE_STATEMENTS)
+
+SCHEMA = _USER_TABLES + """
+CREATE TABLE IF NOT EXISTS artists (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    sort_name   TEXT,
+    cover_art   TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS albums (
+    id          TEXT PRIMARY KEY,
+    artist_id   TEXT REFERENCES artists(id) ON DELETE SET NULL,
+    name        TEXT NOT NULL,
+    year        INTEGER,
+    cover_art   TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS tracks (
+    id            TEXT PRIMARY KEY,
+    album_id      TEXT REFERENCES albums(id) ON DELETE SET NULL,
+    artist_id     TEXT REFERENCES artists(id) ON DELETE SET NULL,
+    title         TEXT NOT NULL,
+    track_no      INTEGER,
+    disc_no       INTEGER,
+    year          INTEGER,
+    duration      INTEGER,
+    size          INTEGER,
+    suffix        TEXT,
+    content_type  TEXT,
+    bitrate       INTEGER,
+    -- Колонка осталась от первых версий и больше не заполняется: абсолютный путь
+    -- с ПК на сервере ничего не значит (decisions.md). Удалим отдельной миграцией.
+    path          TEXT,
+    is_uncensored INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_tracks_album  ON tracks(album_id);
+CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist_id);
+
+-- Откуда взят файл: провайдер, ссылка, качество, когда выбран.
+CREATE TABLE IF NOT EXISTS sources (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    track_id   TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    provider   TEXT NOT NULL,
+    ref        TEXT NOT NULL,
+    quality    TEXT,
+    picked_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Лайк принадлежит пользователю: у каждого свой набор «хочу офлайн».
+CREATE TABLE IF NOT EXISTS likes (
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    track_id   TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, track_id)
+);
+CREATE INDEX IF NOT EXISTS idx_likes_track ON likes(track_id);
+
+CREATE TABLE IF NOT EXISTS plays (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    track_id   TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    played_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    seconds    INTEGER,
+    completed  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_plays_user ON plays(user_id, played_at);
+
+CREATE TABLE IF NOT EXISTS playlists (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS playlist_items (
+    playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    track_id    TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,
+    PRIMARY KEY (playlist_id, position)
+);
+
+-- Что лежит офлайн на каждом телефоне и сколько там места.
+CREATE TABLE IF NOT EXISTS devices (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name        TEXT,
+    last_seen   TEXT,
+    free_bytes  INTEGER,
+    policy      TEXT
+);
+
+-- Очередь задач для ПК-воркера: скачать, перетегировать, посчитать вектор.
+CREATE TABLE IF NOT EXISTS jobs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    state      TEXT NOT NULL DEFAULT 'pending',
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    lease_until TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
+-- Кэш ответов каталога: Deezer/Last.fm не надо дёргать на каждый чих.
+CREATE TABLE IF NOT EXISTS catalog_cache (
+    key        TEXT PRIMARY KEY,
+    payload    TEXT NOT NULL,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Распределённая сеть. Идентичность файла — sha256, а не название трека:
+-- у одного трека может быть несколько файлов (качества, версии).
+CREATE TABLE IF NOT EXISTS blobs (
+    hash       TEXT PRIMARY KEY,
+    size       INTEGER,
+    suffix     TEXT,
+    duration   INTEGER,
+    bitrate    INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS track_blobs (
+    track_id    TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    hash        TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
+    is_verified INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (track_id, hash)
+);
+
+-- Узел сети принадлежит пользователю: shared-библиотеки между людьми не смешиваем.
+CREATE TABLE IF NOT EXISTS peers (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name         TEXT,
+    endpoint     TEXT,
+    secret_hash  TEXT,
+    -- Кому раздаём файлы: users — всем пользователям сервиса (по умолчанию),
+    -- all — вообще всем, liked — только лайкнутое, none — не раздаёт.
+    share_scope  TEXT NOT NULL DEFAULT 'users',
+    -- Прямой доступ к узлу, когда P2P не пробился (этап 3).
+    tunnel_url   TEXT,
+    tunnel_port  INTEGER,
+    last_seen    TEXT,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS peer_blobs (
+    peer_id  TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
+    hash     TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
+    -- Путь внутри библиотеки узла: нужен только ему, сервер его не использует.
+    path     TEXT,
+    added_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen TEXT,
+    PRIMARY KEY (peer_id, hash)
+);
+CREATE INDEX IF NOT EXISTS idx_peer_blobs_hash ON peer_blobs(hash);
+
+-- Сигналинг WebRTC: сервер только передаёт offer/answer/ice между узлами.
+-- Медиа идёт напрямую пир→пир, поэтому SDP здесь живёт секунды и чистится по TTL.
+CREATE TABLE IF NOT EXISTS rtc_signals (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   TEXT NOT NULL,
+    from_peer    TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
+    to_peer      TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,
+    payload      TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rtc_inbox ON rtc_signals(to_peer, delivered_at, id);
+CREATE INDEX IF NOT EXISTS idx_rtc_created ON rtc_signals(created_at);
+"""
+
+# Инвайты: открытой регистрации нет, попасть в сервис можно только по ссылке
+# от владельца. Код живёт в базе хешем (sha256) — по украденному дампу нельзя
+# войти, а сам код показывается один раз при создании.
+_INVITE_TABLE_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS invites (
+        id         TEXT PRIMARY KEY,
+        code_hash  TEXT NOT NULL UNIQUE,                    -- sha256(код), не код
+        created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role       TEXT NOT NULL DEFAULT 'user',             -- owner | user
+        max_uses   INTEGER NOT NULL DEFAULT 1,
+        uses       INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        revoked_at TEXT
+    )
+    """,
+    # Поиск всегда идёт по хешу кода: отдельных индексов под него не нужно,
+    # UNIQUE уже создал индекс. А `created_by` нужен: владелец смотрит свои ссылки.
+    "CREATE INDEX IF NOT EXISTS idx_invites_created_by ON invites(created_by)",
+)
+
+_INVITE_TABLES = "".join(statement.strip() + ";\n" for statement in _INVITE_TABLE_STATEMENTS)
+
+SCHEMA = SCHEMA + "\n" + _INVITE_TABLES
+
+SCHEMA_VERSION = 6
+
+# Таблицы, которые получили `user_id` в миграции v3→v4.
+_USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
+
+# v4 добавил `user_id` через ALTER, а ALTER в SQLite не умеет NOT NULL без
+# дефолта и ставит колонку в конец. Поэтому в v6 эти таблицы (и `peer_blobs`,
+# куда `path` тоже приехал через ALTER) пересобираются в точную форму `SCHEMA`:
+# `user_id` становится NOT NULL, а порядок колонок — как у свежей базы. Текст
+# здесь обязан совпадать со `SCHEMA`; расхождение ловит test_migration_v6 — он
+# сравнивает `PRAGMA table_info` свежей и мигрированной базы по всем таблицам.
+# `{name}` — имя временной таблицы: копия делается в неё, потом DROP и RENAME.
+_CANONICAL_TABLE_DDL: dict[str, tuple[str, tuple[str, ...]]] = {
+    "plays": (
+        """CREATE TABLE {name} (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            track_id   TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+            played_at  TEXT NOT NULL DEFAULT (datetime('now')),
+            seconds    INTEGER,
+            completed  INTEGER NOT NULL DEFAULT 0
+        )""",
+        ("id", "user_id", "track_id", "played_at", "seconds", "completed"),
+    ),
+    "playlists": (
+        """CREATE TABLE {name} (
+            id         TEXT PRIMARY KEY,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name       TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )""",
+        ("id", "user_id", "name", "created_at", "updated_at"),
+    ),
+    "devices": (
+        """CREATE TABLE {name} (
+            id          TEXT PRIMARY KEY,
+            user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name        TEXT,
+            last_seen   TEXT,
+            free_bytes  INTEGER,
+            policy      TEXT
+        )""",
+        ("id", "user_id", "name", "last_seen", "free_bytes", "policy"),
+    ),
+    "jobs": (
+        """CREATE TABLE {name} (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind       TEXT NOT NULL,
+            payload    TEXT NOT NULL,
+            state      TEXT NOT NULL DEFAULT 'pending',
+            attempts   INTEGER NOT NULL DEFAULT 0,
+            lease_until TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )""",
+        ("id", "user_id", "kind", "payload", "state", "attempts", "lease_until", "created_at", "updated_at"),
+    ),
+    "peers": (
+        """CREATE TABLE {name} (
+            id           TEXT PRIMARY KEY,
+            user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name         TEXT,
+            endpoint     TEXT,
+            secret_hash  TEXT,
+            share_scope  TEXT NOT NULL DEFAULT 'users',
+            tunnel_url   TEXT,
+            tunnel_port  INTEGER,
+            last_seen    TEXT,
+            created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+        )""",
+        (
+            "id",
+            "user_id",
+            "name",
+            "endpoint",
+            "secret_hash",
+            "share_scope",
+            "tunnel_url",
+            "tunnel_port",
+            "last_seen",
+            "created_at",
+        ),
+    ),
+    # `path` добавился в v4 через ALTER и встал последним. Строки здесь не
+    # личные, но порядок колонок — это тоже схема: расхождение со свежей базой
+    # ловится тестом и чинится той же пересборкой.
+    "peer_blobs": (
+        """CREATE TABLE {name} (
+            peer_id  TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
+            hash     TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
+            path     TEXT,
+            added_at TEXT NOT NULL DEFAULT (datetime('now')),
+            last_seen TEXT,
+            PRIMARY KEY (peer_id, hash)
+        )""",
+        ("peer_id", "hash", "path", "added_at", "last_seen"),
+    ),
+}
+
+# Индексы пересобранных таблиц: `DROP TABLE` уносит их вместе с таблицей,
+# поэтому после RENAME их надо создать заново — те же, что в `SCHEMA`.
+_CANONICAL_TABLE_INDEXES = (
+    ("plays", "CREATE INDEX IF NOT EXISTS idx_plays_user ON plays(user_id, played_at)"),
+    ("jobs", "CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state)"),
+    ("peer_blobs", "CREATE INDEX IF NOT EXISTS idx_peer_blobs_hash ON peer_blobs(hash)"),
+)
+
+
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _add_column(conn: sqlite3.Connection, table: str, definition: str) -> None:
+    """Добавляет колонку, если её ещё нет.
+
+    Отсутствующую таблицу молча пропускаем: такие базы чинит не миграция, а
+    `SCHEMA` при создании с нуля. Иначе одна кривая копия базы навсегда
+    блокирует обновление.
+    """
+    if not _table_exists(conn, table):
+        return
+    name = definition.split(" ", 1)[0]
+    if name in _columns(conn, table):
+        return
+    conn.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
+
+
+def _migration_owner_id(conn: sqlite3.Connection) -> str:
+    """Кому привязать строки, у которых владельца ещё нет.
+
+    В базе v3 пользователей не было вообще, поэтому здесь всегда либо пусто,
+    либо уже готовый владелец (повторный прогон миграции). Роль, логин и пароль
+    ему выставит bootstrap — у миграции нет доступа к `DMU_USER`.
+    """
+    for query in (
+        "SELECT id FROM users WHERE role = 'owner' ORDER BY created_at LIMIT 1",
+        "SELECT id FROM users ORDER BY created_at LIMIT 1",
+    ):
+        row = conn.execute(query).fetchone()
+        if row is not None:
+            return row["id"]
+
+    conn.execute(
+        "INSERT INTO users(id, username, display_name, role) VALUES('u_owner', 'owner', 'owner', 'owner')"
+    )
+    return "u_owner"
+
+
+def _rebuild_likes(conn: sqlite3.Connection, owner_id: str) -> None:
+    """Лайк становится парой (пользователь, трек): одна таблица — пересборка.
+
+    В SQLite нельзя сменить первичный ключ через `ALTER`, а `DROP TABLE` с
+    включёнными внешними ключами безопасен только потому, что на `likes` никто
+    не ссылается. Копия делается до удаления: потерять чужие лайки недопустимо.
+    """
+    if not _table_exists(conn, "likes"):
+        conn.execute(
+            "CREATE TABLE likes (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, "
+            "track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, "
+            "created_at TEXT NOT NULL DEFAULT (datetime('now')), "
+            "PRIMARY KEY (user_id, track_id))"
+        )
+        return
+    columns = _columns(conn, "likes")
+    if "user_id" in columns:
+        return
+
+    conn.execute(
+        "CREATE TABLE likes_v4 ("
+        "user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, "
+        "track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, "
+        "created_at TEXT NOT NULL DEFAULT (datetime('now')), "
+        "PRIMARY KEY (user_id, track_id))"
+    )
+    # created_at был не всегда: без него подставляем текущее время, а не теряем лайк.
+    created = "created_at" if "created_at" in columns else "datetime('now')"
+    conn.execute(
+        f"INSERT INTO likes_v4(user_id, track_id, created_at) "
+        f"SELECT ?, track_id, {created} FROM likes",
+        (owner_id,),
+    )
+    conn.execute("DROP TABLE likes")
+    conn.execute("ALTER TABLE likes_v4 RENAME TO likes")
+
+
+def _rebuild_playlist_items(conn: sqlite3.Connection) -> None:
+    """Позиция в плейлисте уникальна: PRIMARY KEY(playlist_id, position).
+
+    Дубли позиций, если они были, схлопываем: без этого `INSERT` в новую таблицу
+    упадёт на конфликте и миграция не доедет до конца.
+    """
+    if not _table_exists(conn, "playlist_items"):
+        conn.execute(
+            "CREATE TABLE playlist_items ("
+            "playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE, "
+            "track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, "
+            "position INTEGER NOT NULL, PRIMARY KEY (playlist_id, position))"
+        )
+        return
+    if any(row[5] for row in conn.execute("PRAGMA table_info(playlist_items)")):
+        # pk-флаг (шестая колонка table_info) уже стоит — пересобирать нечего.
+        return
+
+    conn.execute(
+        "CREATE TABLE playlist_items_v4 ("
+        "playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE, "
+        "track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, "
+        "position INTEGER NOT NULL, PRIMARY KEY (playlist_id, position))"
+    )
+    columns = _columns(conn, "playlist_items")
+    track = "track_id" if "track_id" in columns else "NULL"
+    conn.execute(
+        "INSERT INTO playlist_items_v4(playlist_id, track_id, position) "
+        f"SELECT playlist_id, {track}, position FROM playlist_items "
+        "WHERE rowid IN (SELECT MIN(rowid) FROM playlist_items GROUP BY playlist_id, position)"
+    )
+    conn.execute("DROP TABLE playlist_items")
+    conn.execute("ALTER TABLE playlist_items_v4 RENAME TO playlist_items")
+
+
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    """v3 → v4: пользователи, владельцы у личных данных, поля для туннеля пиров."""
+    conn.execute("SAVEPOINT migrate_v4")
+    try:
+        for statement in _USER_TABLE_STATEMENTS:
+            conn.execute(statement)
+
+        owner_id = _migration_owner_id(conn)
+
+        for table in _USER_ID_TABLES:
+            _add_column(conn, table, "user_id TEXT REFERENCES users(id) ON DELETE CASCADE")
+
+        # Дефолт `users`, а не `all`: раздача между людьми включена сразу
+        # (decisions.md), но наружу библиотека не открывается.
+        _add_column(conn, "peers", "share_scope TEXT NOT NULL DEFAULT 'users'")
+        _add_column(conn, "peers", "tunnel_url TEXT")
+        _add_column(conn, "peers", "tunnel_port INTEGER")
+        _add_column(conn, "peer_blobs", "path TEXT")
+
+        _rebuild_likes(conn, owner_id)
+        _rebuild_playlist_items(conn)
+
+        for table in _USER_ID_TABLES:
+            if _table_exists(conn, table):
+                conn.execute(
+                    f"UPDATE {table} SET user_id = ? WHERE user_id IS NULL", (owner_id,)
+                )
+
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_likes_track ON likes(track_id)")
+        if _table_exists(conn, "plays"):
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_plays_user ON plays(user_id, played_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+
+        # Внешние ключи проверяем после пересборки: битая ссылка здесь означает
+        # ошибку миграции, а не «данные такие». Пусть лучше не поднимется.
+        broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if broken:
+            tables = sorted({row[0] for row in broken})
+            raise RuntimeError(
+                f"миграция v4 оставила битые внешние ключи в таблицах {tables}: "
+                "восстанови базу из бэкапа и разберись до повторного запуска"
+            )
+
+        conn.execute("RELEASE migrate_v4")
+    except Exception:
+        conn.execute("ROLLBACK TO migrate_v4")
+        conn.execute("RELEASE migrate_v4")
+        raise
+
+
+def _restore_indexes(conn: sqlite3.Connection) -> None:
+    """Индексы пересобранных таблиц: `DROP TABLE` уносит их вместе с таблицей."""
+    for table, statement in _CANONICAL_TABLE_INDEXES:
+        if _table_exists(conn, table):
+            conn.execute(statement)
+
+
+def _needs_rebuild(conn: sqlite3.Connection, table: str) -> bool:
+    """Совпадает ли таблица с канонической формой `SCHEMA`.
+
+    Сравниваем порядок и имена колонок: он и есть след `ALTER` из v4. Отдельно
+    проверяем NOT NULL на `user_id` — порядок мог совпасть у базы, которую
+    собирали руками, а ограничения в ней нет. Если таблицы нет, её чинит не
+    миграция, а `SCHEMA` при создании с нуля.
+    """
+    if not _table_exists(conn, table):
+        return False
+    _, columns = _CANONICAL_TABLE_DDL[table]
+    info = list(conn.execute(f"PRAGMA table_info({table})"))
+    if [row[1] for row in info] != list(columns):
+        return True
+    return any(row[1] == "user_id" and not row[3] for row in info)
+
+
+def _rebuild_to_canonical(conn: sqlite3.Connection, table: str, owner_id: str) -> None:
+    """Пересобирает таблицу в форму `SCHEMA`: копия → DROP → RENAME."""
+    ddl, columns = _CANONICAL_TABLE_DDL[table]
+    existing = _columns(conn, table)
+    missing = [name for name in columns if name not in existing]
+    if missing:
+        raise RuntimeError(
+            f"таблица {table} без колонок {missing}: база не той версии, "
+            "миграция v6 ждёт результат v2–v4"
+        )
+
+    temp = f"{table}_v6"
+    conn.execute(ddl.format(name=temp))
+    # `user_id` мог остаться NULL после ручной правки: привязываем к владельцу,
+    # как это сделала v4, а не падаем на NOT NULL. В `peer_blobs` его нет вовсе.
+    has_owner = "user_id" in columns
+    values = ", ".join(
+        "COALESCE(user_id, ?)" if name == "user_id" else name for name in columns
+    )
+    conn.execute(
+        f"INSERT INTO {temp}({', '.join(columns)}) SELECT {values} FROM {table}",
+        (owner_id,) if has_owner else (),
+    )
+    conn.execute(f"DROP TABLE {table}")
+    conn.execute(f"ALTER TABLE {temp} RENAME TO {table}")
+
+
+def _migrate_v6(conn: sqlite3.Connection) -> None:
+    """v5 → v6: `user_id` в личных таблицах становится NOT NULL.
+
+    `ALTER TABLE` в SQLite не умеет добавлять NOT NULL без дефолта, а дефолт для
+    `user_id` — это враньё: «чужое по умолчанию». Значит, пересборка: копия,
+    DROP, RENAME — и схема снова совпадает со свежей базой, вплоть до порядка
+    колонок.
+
+    Внешние ключи на время пересборки выключены, и это не небрежность.
+    `peer_blobs` и `rtc_signals` ссылаются на `peers` с ON DELETE CASCADE, а
+    `DROP TABLE peers` при включённых ключах делает неявный DELETE FROM и
+    заодно уносит все расшаренные файлы и сигналы. `PRAGMA defer_foreign_keys`
+    здесь не помогает — каскад срабатывает сразу (проверено). Поэтому:
+    commit (внутри транзакции `PRAGMA foreign_keys` молча ничего не делает) →
+    OFF → SAVEPOINT → пересборка → `foreign_key_check` → RELEASE → ON.
+    """
+    pending = [
+        table for table in _CANONICAL_TABLE_DDL if _needs_rebuild(conn, table)
+    ]
+    if not pending:
+        # Повтор после откатанного `user_version` или уже свежая база.
+        _restore_indexes(conn)
+        return
+
+    if conn.in_transaction:
+        # Иначе PRAGMA ниже — no-op, и `DROP TABLE peers` утащит чужие строки.
+        conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    if conn.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise RuntimeError(
+            "не удалось выключить внешние ключи для миграции v6: "
+            "пересборка peers унесла бы расшаренные файлы"
+        )
+
+    try:
+        conn.execute("SAVEPOINT migrate_v6")
+        try:
+            owner_id = _migration_owner_id(conn)
+            for table in pending:
+                _rebuild_to_canonical(conn, table, owner_id)
+            _restore_indexes(conn)
+
+            # Проверяем только пересобранные таблицы: остальные уже проверены
+            # своими миграциями, а чужая битая ссылка не наше дело.
+            broken = [
+                row
+                for row in conn.execute("PRAGMA foreign_key_check")
+                if row[0] in pending
+            ]
+            if broken:
+                tables = sorted({row[0] for row in broken})
+                raise RuntimeError(
+                    f"миграция v6 оставила битые внешние ключи в таблицах {tables}: "
+                    "восстанови базу из бэкапа и разберись до повторного запуска"
+                )
+
+            conn.execute("RELEASE migrate_v6")
+            conn.commit()
+        except Exception:
+            conn.execute("ROLLBACK TO migrate_v6")
+            conn.execute("RELEASE migrate_v6")
+            # Откат целиком: пока транзакция жива, PRAGMA foreign_keys — no-op.
+            conn.rollback()
+            raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
+# Миграции для уже существующих баз. Свежая база создаётся сразу по SCHEMA.
+# Шаг — либо готовый SQL, либо функция: пересборку таблицы строкой не выразить.
+MigrationStep = str | Callable[[sqlite3.Connection], None]
+
+MIGRATIONS: dict[int, list[MigrationStep]] = {
+    2: [
+        "ALTER TABLE peers ADD COLUMN secret_hash TEXT",
+        "ALTER TABLE peer_blobs ADD COLUMN last_seen TEXT",
+        "ALTER TABLE jobs ADD COLUMN lease_until TEXT",
+        "ALTER TABLE track_blobs ADD COLUMN is_verified INTEGER NOT NULL DEFAULT 0",
+    ],
+    3: [
+        """
+        CREATE TABLE IF NOT EXISTS rtc_signals (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id   TEXT NOT NULL,
+            from_peer    TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
+            to_peer      TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
+            kind         TEXT NOT NULL,
+            payload      TEXT NOT NULL,
+            created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+            delivered_at TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_rtc_inbox ON rtc_signals(to_peer, delivered_at, id)",
+        "CREATE INDEX IF NOT EXISTS idx_rtc_created ON rtc_signals(created_at)",
+    ],
+    4: [_migrate_v4],
+    # v4 → v5: инвайты. Шаги идемпотентны (`IF NOT EXISTS`), поэтому повтор
+    # после откатанного `user_version` ничего не ломает.
+    5: list(_INVITE_TABLE_STATEMENTS),
+    # v5 → v6: `user_id` становится NOT NULL — пересборкой пяти таблиц.
+    6: [_migrate_v6],
+}
+
+
+@contextmanager
+def connect(path: Path) -> Iterator[sqlite3.Connection]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db(path: Path) -> None:
+    """Создаёт базу или доводит её до текущей версии схемы.
+
+    Без этого первая же новая колонка на боевой базе падает в рантайме с `no such column`.
+    """
+    with connect(path) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+
+        if version == 0 and not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tracks'"
+        ).fetchone():
+            conn.executescript(SCHEMA)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        else:
+            if version == 0:
+                # База есть, но версия не проставлена: это схема v1.
+                version = 1
+            for target in range(version + 1, SCHEMA_VERSION + 1):
+                for step in MIGRATIONS.get(target, []):
+                    if callable(step):
+                        step(conn)
+                        continue
+                    try:
+                        conn.execute(step)
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc).lower():
+                            raise
+                conn.execute(f"PRAGMA user_version = {target}")
+
+        # Служебная таблица могла не пережить ручную правку или старую миграцию.
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(SCHEMA_VERSION),),
+        )
