@@ -23,6 +23,18 @@ export function apiUrl(path, params = {}) {
 }
 
 /**
+ * Адрес 30-секундного превью.
+ *
+ * Сервер разрешает свежий токен Deezer по id: сам `preview` из каталога живёт
+ * около 15 минут, а кэш каталога — час, поэтому прямая ссылка уже мертва.
+ */
+export function previewUrl(track) {
+  const id = String(track?.id ?? '').replace(/^tr_/, '');
+  if (/^\d+$/.test(id)) return `/api/preview?track_id=${id}`;
+  return track?.preview || '';
+}
+
+/**
  * Пути оболочки приложения: их можно класть в офлайн-кэш.
  *
  * Список тот же, что в `sw.js` (совпадение проверяет pytest). Данные сюда не

@@ -149,6 +149,17 @@ async def artist_with_albums(db_path: Path, artist_id: str) -> dict:
     }
 
 
+async def track_preview(db_path: Path, deezer_id: str, *, ttl: int = 300) -> str | None:
+    """Свежий preview URL по Deezer id.
+
+    Токен `hdnea` живёт около 15 минут, поэтому кэш короткий. Кэшировать ответ
+    волны на час нельзя: к моменту клика ссылка уже мертва (403 от CDN).
+    """
+    payload = await deezer(f"/track/{deezer_id}", {}, db_path, ttl=ttl)
+    preview = payload.get("preview")
+    return preview if isinstance(preview, str) and preview else None
+
+
 async def album_with_tracks(db_path: Path, album_id: str) -> dict:
     album = await deezer(f"/album/{album_id}", {}, db_path)
     album_card = album_item(album)

@@ -14,6 +14,7 @@ import {
   needsCsrf,
   pickMatched,
   playableQueue,
+  previewUrl,
   requestHeaders,
   subtitleFor,
   summarizeCommit,
@@ -211,4 +212,20 @@ test('SHELL_PATHS не содержит данных и путей с парам
     assert.equal(path.startsWith('/api'), false, path);
     assert.equal(path.startsWith('/rest'), false, path);
   }
+});
+
+test('previewUrl берёт свежий токен по id, а не протухшую ссылку', () => {
+  assert.equal(
+    previewUrl({ id: 'tr_3135553', preview: 'https://old.example/x.mp3' }),
+    '/api/preview?track_id=3135553',
+  );
+  assert.equal(previewUrl({ id: '3135553' }), '/api/preview?track_id=3135553');
+});
+
+test('previewUrl отдаёт прямую ссылку, если id не числовой', () => {
+  assert.equal(
+    previewUrl({ id: 'tr_unknown', preview: 'https://cdn.example/x.mp3' }),
+    'https://cdn.example/x.mp3',
+  );
+  assert.equal(previewUrl(null), '');
 });

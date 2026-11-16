@@ -7,6 +7,7 @@ import {
   isAuthFailure,
   pickMatched,
   playableQueue,
+  previewUrl,
   requestHeaders,
   subtitleFor,
   summarizeCommit,
@@ -254,7 +255,7 @@ function playItem(item) {
 }
 
 function startTrack(item) {
-  audio.src = item.preview;
+  audio.src = previewUrl(item);
   audio.play().catch(() => toast('Браузер не дал воспроизвести, нажми ещё раз'));
   $('player').classList.add('on');
   $('ptitle').textContent = item.title;
