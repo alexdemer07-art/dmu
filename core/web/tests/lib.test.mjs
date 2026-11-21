@@ -1,17 +1,24 @@
 // Тесты чистой логики веб-клиента. Запуск: node --test core/web/tests
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   SHELL_PATHS,
   apiUrl,
   buildUrl,
   errorMessage,
+  enqueuePending,
+  favoriteFits,
+  favoriteKey,
+  favoriteSource,
   formatDuration,
   inviteCodeFromPath,
   isAuthFailure,
   isShellPath,
   needsCsrf,
+  pendingCount,
   pickMatched,
   playbackFallback,
   playableQueue,
@@ -209,6 +216,20 @@ test('isShellPath: оболочка кэшируется, данные — не�
   assert.equal(isShellPath(undefined), false);
 });
 
+test('все относительные импорты app.mjs лежат в SHELL_PATHS', () => {
+  // Офлайн-оболочка должна содержать всё, что тянет `app.mjs`: иначе страница
+  // открывается пустой — модуль не пришёл из кэша, а сети нет.
+  const source = readFileSync(fileURLToPath(new URL('../app.mjs', import.meta.url)), 'utf8');
+  const imports = [...source.matchAll(/from\s+['"]\.\/([\w.-]+\.mjs)['"]/g)].map(
+    (match) => `/${match[1]}`,
+  );
+
+  assert.ok(imports.length > 0, 'относительные импорты app.mjs не нашлись');
+  for (const path of imports) {
+    assert.equal(isShellPath(path), true, `${path} нет в SHELL_PATHS: в офлайне не загрузится`);
+  }
+});
+
 test('SHELL_PATHS не содержит данных и путей с параметрами', () => {
   assert.ok(SHELL_PATHS.length > 0);
   for (const path of SHELL_PATHS) {
@@ -233,6 +254,115 @@ test('previewUrl отдаёт прямую ссылку, если id не чис
     'https://cdn.example/x.mp3',
   );
   assert.equal(previewUrl(null), '');
+});
+
+// --- этап 3: любимое на устройстве ---------------------------------------
+
+test('favoriteKey стабилен и не зависит от id', () => {
+  // Один трек приезжает из поиска, волны и лайков с разными id — ключ один.
+  const fromSearch = { id: '3135553', artist: 'Сплин', title: 'Романс' };
+  const fromLikes = { id: 'tr_3135553', artist: ' СПЛИН ', title: 'романс ' };
+  assert.equal(favoriteKey(fromSearch), favoriteKey(fromLikes));
+  assert.equal(favoriteKey(fromSearch), 'сплин|романс');
+  assert.equal(favoriteKey(null), '|');
+  assert.equal(favoriteKey({ id: 42 }), '|');
+});
+
+test('favoriteFits оставляет последние 10% квоты', () => {
+  // Квота 1000, резерв 100: класть можно, пока не занято больше 900.
+  assert.equal(favoriteFits(0, 900, 1000), true);
+  assert.equal(favoriteFits(800, 100, 1000), true, 'ровно на границе — можно');
+  assert.equal(favoriteFits(800, 101, 1000), false, 'на байт больше — нельзя');
+  assert.equal(favoriteFits(950, 1, 1000), false, 'уже в резерве');
+  // Резерв настраивается.
+  assert.equal(favoriteFits(950, 50, 1000, 0), true);
+  assert.equal(favoriteFits(950, 51, 1000, 0), false);
+});
+
+test('favoriteFits отвергает мусор, нулевую квоту и отрицательные байты', () => {
+  assert.equal(favoriteFits(0, 0, 0), false, 'нулевая квота');
+  assert.equal(favoriteFits(-1, 10, 1000), false);
+  assert.equal(favoriteFits(10, -1, 1000), false);
+  assert.equal(favoriteFits(10, 10, -1000), false);
+  for (const garbage of [null, undefined, '100', NaN, Infinity]) {
+    assert.equal(favoriteFits(garbage, 10, 1000), false, String(garbage));
+    assert.equal(favoriteFits(10, garbage, 1000), false, String(garbage));
+    assert.equal(favoriteFits(10, 10, garbage), false, String(garbage));
+  }
+  assert.equal(favoriteFits(10, 10, 1000, -0.5), false, 'резерв не может быть отрицательным');
+  assert.equal(favoriteFits(10, 10, 1000, null), false);
+});
+
+test('favoriteSource: локальная копия важнее потока', () => {
+  assert.deepEqual(favoriteSource('blob:cached', '/api/stream/tr_1'), {
+    kind: 'local',
+    url: 'blob:cached',
+  });
+  assert.deepEqual(favoriteSource('', '/api/stream/tr_1'), {
+    kind: 'stream',
+    url: '/api/stream/tr_1',
+  });
+  assert.deepEqual(favoriteSource(null, '/api/stream/tr_1'), {
+    kind: 'stream',
+    url: '/api/stream/tr_1',
+  });
+  assert.deepEqual(favoriteSource('', ''), { kind: 'none', url: '' });
+  assert.deepEqual(favoriteSource(null, undefined), { kind: 'none', url: '' });
+});
+
+// --- этап 3: очередь офлайн-действий -------------------------------------
+
+const ROMANS = { id: '3135553', artist: 'Сплин', title: 'Романс' };
+const SONNE = { id: '77', artist: 'Rammstein', title: 'Sonne' };
+
+const like = (track) => ({ action: 'like', track });
+const unlike = (track) => ({ action: 'unlike', track, track_id: `tr_${track.id}` });
+
+test('очередь: like и unlike одного трека гасят друг друга', () => {
+  assert.deepEqual(enqueuePending([], like(ROMANS)), [like(ROMANS)]);
+  assert.deepEqual(enqueuePending([like(ROMANS)], unlike(ROMANS)), []);
+  assert.deepEqual(enqueuePending([unlike(ROMANS)], like(ROMANS)), []);
+});
+
+test('очередь: два like одного трека не дублируются', () => {
+  const queue = enqueuePending([like(ROMANS)], like(ROMANS));
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].action, 'like');
+});
+
+test('очередь: порядок остальных действий сохраняется', () => {
+  let queue = [];
+  queue = enqueuePending(queue, like(ROMANS));
+  queue = enqueuePending(queue, like(SONNE));
+  queue = enqueuePending(queue, unlike(ROMANS));
+
+  assert.equal(queue.length, 1);
+  assert.equal(pendingCount(queue), 1);
+  assert.equal(favoriteKey(queue[0].track), favoriteKey(SONNE));
+});
+
+test('очередь: unlike без парного like стоит один раз', () => {
+  const queue = enqueuePending(enqueuePending([], unlike(SONNE)), unlike(SONNE));
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].action, 'unlike');
+});
+
+test('очередь: мусор игнорируется, исходный массив не меняется', () => {
+  const original = [like(ROMANS)];
+  const snapshot = JSON.stringify(original);
+
+  const queue = enqueuePending(original, { action: 'rewind' });
+  assert.deepEqual(queue.map((item) => item.action), ['like']);
+  assert.equal(JSON.stringify(original), snapshot, 'входной массив не мутируется');
+
+  assert.deepEqual(enqueuePending(original, null), [like(ROMANS)]);
+  assert.deepEqual(enqueuePending(original, { action: 'like' }), [like(ROMANS)]);
+  assert.deepEqual(enqueuePending(null, like(ROMANS)), [like(ROMANS)]);
+  assert.deepEqual(enqueuePending([null, 'x', { action: 'like', track: {} }], like(SONNE)), [
+    like(SONNE),
+  ]);
+  assert.equal(pendingCount(null), 0);
+  assert.equal(pendingCount([null, {}, { action: 'like', track: {} }]), 0);
 });
 
 // --- полный трек: /api/play → /api/stream ---------------------------------

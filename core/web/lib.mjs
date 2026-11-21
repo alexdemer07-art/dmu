@@ -46,6 +46,8 @@ export const SHELL_PATHS = Object.freeze([
   '/index.html',
   '/app.mjs',
   '/lib.mjs',
+  // `app.mjs` импортирует `cache.mjs`: без него в офлайне страница пустая.
+  '/cache.mjs',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -175,6 +177,96 @@ export function trackKey(track) {
   const artist = (track?.artist || '').toLowerCase().trim();
   const title = (track?.title || '').toLowerCase().trim();
   return `${artist}|${title}`;
+}
+
+/**
+ * Ключ любимого трека в локальном хранилище.
+ *
+ * Основа — `trackKey`, а не id: один и тот же трек приезжает из поиска, волны
+ * и лайков с разными id, и любимое не должно задваиваться из-за этого.
+ */
+export function favoriteKey(track) {
+  return trackKey(track);
+}
+
+/**
+ * Влезет ли копия, не съев последние `reserveRatio` квоты.
+ *
+ * Резерв — не жадность: браузеру нужно место под собственный кэш и под запись
+ * базы, иначе сохранение любимого упирается в квоту в самый неподходящий момент.
+ * Граница включающая: ровно `quota - reserve` — ещё можно.
+ */
+export function favoriteFits(usedBytes, incomingBytes, quotaBytes, reserveRatio = 0.1) {
+  const values = [usedBytes, incomingBytes, quotaBytes, reserveRatio];
+  if (!values.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+    return false;
+  }
+  if (usedBytes < 0 || incomingBytes < 0 || quotaBytes <= 0) return false;
+  if (reserveRatio < 0 || reserveRatio >= 1) return false;
+
+  const limit = quotaBytes - quotaBytes * reserveRatio;
+  return usedBytes + incomingBytes <= limit;
+}
+
+/**
+ * Откуда играть любимый трек: локальная копия важнее потока.
+ *
+ * `none` — нет ни копии, ни адреса: клиент честно скажет, что играть нечего,
+ * а не подставит пустой `src` в `<audio>`.
+ */
+export function favoriteSource(cachedUrl, streamUrl) {
+  if (cachedUrl) return { kind: 'local', url: cachedUrl };
+  if (streamUrl) return { kind: 'stream', url: streamUrl };
+  return { kind: 'none', url: '' };
+}
+
+/**
+ * Ключ действия в очереди офлайн-работы.
+ *
+ * Для `like` основа — `favoriteKey` трека (артист + название): серверных id без
+ * сети нет. Для `unlike` — `track_id`, а если его не передали, тот же ключ.
+ * Пустая строка означает «действие бессмысленно»: без ключа его не отправить.
+ */
+function pendingKey(action) {
+  if (!action || typeof action !== 'object') return '';
+  if (action.action !== 'like' && action.action !== 'unlike') return '';
+
+  const fromTrack =
+    action.track && typeof action.track === 'object' ? favoriteKey(action.track) : '';
+  // Пустой трек даёт '|' — это не ключ, а «ничего не передали».
+  if (fromTrack && fromTrack !== '|') return fromTrack;
+
+  const fromId = typeof action.track_id === 'string' ? action.track_id.trim() : '';
+  return fromId;
+}
+
+/**
+ * Ставит действие в очередь офлайн-работы. Возвращает новый массив.
+ *
+ * Противоположные действия гасят друг друга в обе стороны: лайк ставится,
+ * когда сервер ещё не знает о треке, поэтому `like + unlike` — это «ничего не
+ * произошло», а не «сначала лайкни, потом разлайкай». Тот же смысл у обратного
+ * порядка: отложенный `unlike` отменяется новым `like`, и слать нечего.
+ */
+export function enqueuePending(queue, action) {
+  const base = Array.isArray(queue) ? queue.filter((item) => pendingKey(item)) : [];
+  const key = pendingKey(action);
+  if (!key) return base;
+
+  const index = base.findIndex((item) => pendingKey(item) === key);
+  if (index < 0) return [...base, action];
+
+  const existing = base[index];
+  if (existing.action !== action.action) {
+    return base.filter((_, position) => position !== index);
+  }
+  // То же действие уже стоит — дубль на сервер не нужен.
+  return base;
+}
+
+/** Сколько в очереди действий, которые действительно можно отправить. */
+export function pendingCount(queue) {
+  return Array.isArray(queue) ? queue.filter((item) => pendingKey(item)).length : 0;
 }
 
 /** Секунды → "3:44". Мусор и пустое — пустая строка. */

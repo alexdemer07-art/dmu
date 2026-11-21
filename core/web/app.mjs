@@ -2,7 +2,10 @@
 
 import {
   apiUrl,
+  enqueuePending,
   errorMessage,
+  favoriteFits,
+  favoriteKey,
   formatDuration,
   isAuthFailure,
   pickMatched,
@@ -16,6 +19,7 @@ import {
   trackCard,
   trackKey,
 } from './lib.mjs';
+import { deleteFavorite, getFavorite, listFavorites, putFavorite } from './cache.mjs';
 
 const $ = (id) => document.getElementById(id);
 
@@ -64,11 +68,18 @@ async function api(path, options = {}) {
 
   const sr = data['subsonic-response'];
   if (sr) {
-    if (sr.status === 'failed') throw new Error(errorMessage(data));
+    if (sr.status === 'failed') throw withCode(errorMessage(data), sr.error?.code);
     return sr;
   }
-  if (data.status === 'failed') throw new Error(errorMessage(data));
+  if (data.status === 'failed') throw withCode(errorMessage(data), data.error?.code);
   return data;
+}
+
+/** Ошибка API с кодом Subsonic: по нему очередь решает, повторять действие или нет. */
+function withCode(message, code) {
+  const error = new Error(message);
+  error.code = typeof code === 'number' ? code : null;
+  return error;
 }
 
 let toastTimer;
@@ -132,6 +143,11 @@ function row(item, tab) {
   cover.loading = 'lazy';
   cover.alt = '';
   cover.src = item.cover || item.picture || placeholderCover();
+  // Без сети обложка не придёт: заглушка вместо битой иконки.
+  cover.onerror = () => {
+    cover.onerror = null;
+    cover.src = placeholderCover();
+  };
   div.appendChild(cover);
 
   const meta = document.createElement('div');
@@ -184,15 +200,68 @@ function badge(text, className) {
   return el;
 }
 
+const PENDING_KEY = 'dmu-pending-v1';
+let flushing = false;
+
+/** Карточка для очереди: без `preview` — там подписанный токен Deezer. */
+function storableTrack(item) {
+  const { preview, ...rest } = item || {};
+  return rest;
+}
+
+/** Очередь офлайн-действий. Битый JSON — это пустая очередь, а не падение. */
+function readPending() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PENDING_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePending(queue) {
+  try {
+    localStorage.setItem(PENDING_KEY, JSON.stringify(queue));
+  } catch {
+    // Приватный режим или переполнение: экран уже показывает итог, очередь — нет.
+  }
+}
+
+/** Сбой именно сети, а не отказ сервера: HTTP-ошибка приходит обычным `Error`. */
+function isNetworkFailure(error) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  return error instanceof TypeError;
+}
+
+function forgetLikeState(item, likedKey, button) {
+  state.liked.delete(likedKey);
+  const sentinel = `pending:${favoriteKey(item)}`;
+  state.data.likes = (state.data.likes || []).filter(
+    (track) => keyOf(track) !== likedKey && track.id !== sentinel,
+  );
+  if (button) {
+    button.textContent = '♡';
+    button.classList.remove('liked');
+  }
+  deleteFavorite(favoriteKey(item)).catch(() => {});
+}
+
 async function toggleLike(item, button, likedKey) {
   const existing = state.liked.get(likedKey);
   try {
     if (existing) {
+      // Локальный лайк сервер ещё не видел: снимаем через очередь, не по сети.
+      if (String(existing).startsWith('pending:')) {
+        writePending(
+          enqueuePending(readPending(), { action: 'unlike', track: storableTrack(item), track_id: existing }),
+        );
+        forgetLikeState(item, likedKey, button);
+        toast('Лайк убран');
+        return;
+      }
+
       await api(`want/${existing}`, { method: 'DELETE' });
-      state.liked.delete(likedKey);
-      button.textContent = '♡';
-      button.classList.remove('liked');
-      state.data.likes = state.data.likes.filter((track) => track.id !== existing);
+      forgetLikeState(item, likedKey, button);
       toast('Лайк убран');
     } else {
       const res = await api('want', {
@@ -214,10 +283,147 @@ async function toggleLike(item, button, likedKey) {
       state.liked.set(likedKey, res.track_id);
       button.textContent = '♥';
       button.classList.add('liked');
-      toast('Лайк поставлен, трек в очереди на скачивание');
+      toast('Лайк поставлен, скачиваю на устройство…');
+      // Намеренно без await: лайк уже поставлен, кнопка должна остаться живой.
+      saveFavoriteCopy(item, res.track_id);
     }
   } catch (err) {
-    toast(err.message);
+    if (err instanceof AuthRequired || !isNetworkFailure(err)) {
+      toast(err.message);
+      return;
+    }
+    // Сеть пропала: действие в очередь, экран отвечает сразу.
+    if (existing) {
+      writePending(
+        enqueuePending(readPending(), {
+          action: 'unlike',
+          track: storableTrack(item),
+          track_id: existing,
+        }),
+      );
+      forgetLikeState(item, likedKey, button);
+      toast('Нет сети: убрал локально');
+    } else {
+      const sentinel = `pending:${favoriteKey(item)}`;
+      writePending(
+        enqueuePending(readPending(), { action: 'like', track: storableTrack(item) }),
+      );
+      state.liked.set(likedKey, sentinel);
+      state.data.likes = [ { ...item, id: sentinel, pending: true }, ...(state.data.likes || []) ];
+      button.textContent = '♥';
+      button.classList.add('liked');
+      toast('Нет сети: лайк сохранён, отправлю позже');
+    }
+  }
+}
+
+/** Отправляет одно действие. Возвращает id трека для like, '' для unlike. */
+async function sendPending(action) {
+  if (action.action === 'unlike') {
+    try {
+      await api(`want/${action.track_id}`, { method: 'DELETE' });
+    } catch (err) {
+      // 70 — «трека нет»: значит и лайка на сервере нет, цель достигнута.
+      if (err.code !== 70) throw err;
+    }
+    return '';
+  }
+  const res = await api('want', { method: 'POST', body: trackCard(action.track) });
+  return res.track_id || '';
+}
+
+/**
+ * Досылает офлайн-очередь по порядку. Останавливается на сети/авторизации:
+ * остаток останется до следующего раза.
+ */
+async function flushPending() {
+  if (flushing || navigator.onLine === false) return;
+
+  let queue = readPending();
+  if (!queue.length) return;
+
+  flushing = true;
+  try {
+    while (queue.length) {
+      const action = queue[0];
+      let trackId = '';
+      try {
+        trackId = await sendPending(action);
+      } catch (err) {
+        if (err instanceof AuthRequired || isNetworkFailure(err)) break;
+        // Сервер отказал по существу: держать такое действие вечно нельзя.
+        queue = queue.slice(1);
+        writePending(queue);
+        continue;
+      }
+      queue = queue.slice(1);
+      writePending(queue);
+      if (action.action === 'like' && action.track && trackId) {
+        saveFavoriteCopy(action.track, trackId);
+      }
+    }
+  } finally {
+    flushing = false;
+  }
+
+  // Сентинелы отправленных лайков больше не нужны; оставшиеся — живут.
+  const waiting = new Set(queue.filter((action) => action.track).map((a) => keyOf(a.track)));
+  for (const [key, id] of [...state.liked]) {
+    if (String(id).startsWith('pending:') && !waiting.has(key)) state.liked.delete(key);
+  }
+
+  await loadLikes();
+  render();
+}
+
+/** Есть ли место под копию, оставив браузеру резерв (см. `favoriteFits`). */
+async function hasRoomFor(size) {
+  const storage = navigator.storage;
+  if (!storage || typeof storage.estimate !== 'function') {
+    // Браузер не умеет считать место: отказать хуже, чем попробовать сохранить.
+    return true;
+  }
+  const { usage = 0, quota = 0 } = await storage.estimate();
+  return favoriteFits(usage, size, quota);
+}
+
+/**
+ * Скачивает полную копию трека и кладёт её в IndexedDB.
+ *
+ * Лайк к этому моменту уже стоит: любая ошибка здесь — это тост, а не откат
+ * лайка. Копия нужна, чтобы любимый трек играл без сети.
+ */
+async function saveFavoriteCopy(item, trackId) {
+  try {
+    const key = favoriteKey(item);
+    if (await getFavorite(key)) {
+      toast('Копия уже сохранена на устройство');
+      return;
+    }
+
+    // Cookie сессии прикладывается сама: `credentials` по умолчанию same-origin,
+    // но здесь это важное условие, поэтому пишем явно.
+    const response = await fetch(`/api/stream/${trackId}`, { credentials: 'same-origin' });
+    if (!response.ok) throw new Error(`сервер ответил ${response.status}`);
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.startsWith('audio/')) throw new Error('пришёл не звук');
+
+    const blob = await response.blob();
+    if (!(await hasRoomFor(blob.size))) {
+      toast('Мало места: лайк сохранён, копия не поместилась');
+      return;
+    }
+
+    await putFavorite({
+      key,
+      track: item,
+      blob,
+      size: blob.size,
+      addedAt: Date.now(),
+    });
+    toast('Сохранено на устройство');
+  } catch {
+    toast('Лайк поставлен, но сохранить не вышло');
   }
 }
 
@@ -239,7 +445,7 @@ async function openCollection(item, tab) {
   }
 }
 
-function playItem(item) {
+async function playItem(item) {
   // В очередь идут все треки: полный файл сервер достанет сам, превью — запас.
   const source = state.data[state.tab] || state.data.tracks;
   state.queue = playableQueue(source);
@@ -248,14 +454,29 @@ function playItem(item) {
     state.queue = [item];
     state.index = 0;
   }
-  startTrack(item);
+  await startTrack(item);
 }
 
 let current = null;
+/** Blob URL локальной копии: его нужно отзывать, иначе память течёт. */
+let objectUrl = null;
+
+function clearObjectUrl() {
+  if (!objectUrl) return;
+  URL.revokeObjectURL(objectUrl);
+  objectUrl = null;
+}
+
+// Уход со страницы — последняя точка, где старый blob ещё можно освободить.
+window.addEventListener('beforeunload', clearObjectUrl);
 
 function showPlayer(item) {
   $('player').classList.add('on');
   $('ptitle').textContent = item.title;
+  $('pcover').onerror = () => {
+    $('pcover').onerror = null;
+    $('pcover').src = placeholderCover();
+  };
   $('pcover').src = item.cover || placeholderCover();
   $('ptoggle').textContent = '⏸';
 }
@@ -265,32 +486,65 @@ function subtitleNow(item) {
 }
 
 /**
- * Играет полный трек: сначала `/api/play`, потом `/api/stream`.
+ * Играет трек по порядку: локальная копия → поток → превью.
  *
- * Пока сервер ищет источник (на 1 vCPU это секунды), в плеере честно написано
- * «ищу трек…»: висящий интерфейс выглядит как поломка.
+ * Порядок откатов однонаправленный: локальная ошибка один раз пробует поток,
+ * ошибка потока — превью. Назад не возвращаемся, иначе получится цикл.
  */
 async function startTrack(item) {
   current = item;
   showPlayer(item);
   $('psub').textContent = 'ищу трек…';
-  audio.dataset.full = '1';
+  clearObjectUrl();
+  audio.dataset.stage = '';
+
+  // 1. Любимый трек с копией на устройстве играет вообще без сети.
+  let local = null;
+  try {
+    local = await getFavorite(favoriteKey(item));
+  } catch {
+    // IndexedDB недоступен (приватный режим) — это не повод не играть.
+    local = null;
+  }
+  if (current !== item) return;
+
+  if (local && local.blob) {
+    objectUrl = URL.createObjectURL(local.blob);
+    audio.dataset.stage = 'local';
+    $('psub').textContent = `${subtitleNow(item)} · офлайн-копия`;
+    audio.src = objectUrl;
+    audio.play().catch(() => toast('Браузер не дал воспроизвести, нажми ещё раз'));
+    toast('Играет офлайн-копия');
+    return;
+  }
+
+  await playStream(item);
+}
+
+/** 2. Поток с сервера: `/api/play` → `/api/stream/<id>`. */
+async function playStream(item, reason = '') {
+  if (current !== item) return;
+  audio.dataset.stage = 'stream';
+  $('psub').textContent = 'ищу трек…';
+
   try {
     const card = await api('play', { method: 'POST', body: trackCard(item) });
+    if (current !== item) return;
     const url = streamUrl(card);
     if (!url) throw new Error('сервер не дал адрес трека');
     $('psub').textContent = subtitleNow(item);
     audio.src = url;
     audio.play().catch(() => toast('Браузер не дал воспроизвести, нажми ещё раз'));
   } catch (err) {
-    fallbackToPreview(item, err.message);
+    if (current !== item) return;
+    fallbackToPreview(item, reason || err.message);
   }
 }
 
-/** Полный файл не отдался — играем превью и говорим, почему. */
+/** 3. Превью — дальше откатываться некуда. */
 function fallbackToPreview(item, reason) {
   const { url, message } = playbackFallback(item, reason);
-  audio.dataset.full = '';
+  audio.dataset.stage = 'preview';
   if (!url) {
     audio.pause();
     toast(message);
@@ -316,8 +570,13 @@ audio.addEventListener('timeupdate', () => {
 });
 audio.addEventListener('ended', next);
 audio.addEventListener('error', () => {
-  // Полный файл не открылся (источник умер или не нашёлся) — запасное превью.
-  if (!current || audio.dataset.full !== '1') return;
+  // Откатываемся строго на шаг вперёд: local → stream → preview.
+  const stage = audio.dataset.stage;
+  if (!current || stage === 'preview' || !stage) return;
+  if (stage === 'local') {
+    playStream(current, 'копия не открылась');
+    return;
+  }
   fallbackToPreview(current, 'файл не открылся');
 });
 audio.addEventListener('pause', () => {
@@ -366,7 +625,11 @@ $('tabs').addEventListener('click', async (event) => {
   if (!btn) return;
   state.tab = btn.dataset.tab;
   syncTabs();
-  if (state.tab === 'likes') await loadLikes();
+  if (state.tab === 'likes' && !(await loadLikes())) {
+    // Без сети — сохранённые копии, а не тост с ошибкой.
+    await showCachedLikes();
+    return;
+  }
   if (state.tab === 'wave') await loadWave();
   render();
 });
@@ -376,11 +639,42 @@ async function loadLikes() {
     const res = await api('likes');
     state.data.likes = res.tracks || [];
     state.data.likes.forEach((track) => state.liked.set(keyOf(track), track.id));
+    return true;
   } catch (err) {
     // «Не вошёл» — это не ошибка загрузки, а сигнал показать форму входа.
     if (err instanceof AuthRequired) throw err;
-    toast(err.message);
+    // Сеть пропала: вызывающий решает, показать кэш или тост.
+    return false;
   }
+}
+
+/**
+ * Офлайн-режим: любимые из локального хранилища вместо сервера.
+ *
+ * Ключ здесь — `favoriteKey` (артист + название): серверных id без сети нет,
+ * а играть и лайкать копии это не мешает.
+ */
+async function showCachedLikes() {
+  let entries = [];
+  try {
+    entries = await listFavorites();
+  } catch {
+    entries = [];
+  }
+
+  state.data.likes = entries.map((entry) => entry.track).filter(Boolean);
+  state.liked.clear();
+  state.data.likes.forEach((track) => state.liked.set(favoriteKey(track), track.id));
+
+  state.tab = 'likes';
+  syncTabs();
+  render();
+
+  const text = state.data.likes.length
+    ? 'Офлайн: играют сохранённые треки'
+    : 'Нет сети и нет сохранённых треков';
+  setHint(text);
+  if (!state.data.likes.length) $('empty').textContent = text;
 }
 
 const HINT_TEXT = $('hint').textContent.trim();
@@ -557,13 +851,34 @@ async function boot() {
 
   try {
     // Сессия в cookie: если она жива, сервер ответит данными, а не кодом 40.
-    await loadLikes();
+    if (await loadLikes()) {
+      hideLogin();
+      render();
+      // Недосланные офлайн-лайки: досылаем молча, интерфейс уже готов.
+      flushPending();
+      return;
+    }
+    // Сети нет: показываем сохранённые копии, а не пустой экран.
     hideLogin();
-    render();
+    await showCachedLikes();
   } catch (err) {
     if (!(err instanceof AuthRequired)) showLogin();
   }
 }
+
+// Сеть вернулась: тихо догружаем лайки с сервера. Пока человек в форме входа,
+// не мешаем ему вводить пароль.
+window.addEventListener('online', async () => {
+  try {
+    if ($('login').classList.contains('on')) return;
+    await flushPending();
+    if (!(await loadLikes())) return;
+    setHint('');
+    render();
+  } catch (err) {
+    if (!(err instanceof AuthRequired)) toast(err.message);
+  }
+});
 
 boot();
 registerOfflineShell();

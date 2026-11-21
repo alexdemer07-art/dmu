@@ -8,12 +8,14 @@
 // Список путей совпадает с `SHELL_PATHS` из `lib.mjs` — совпадение проверяет
 // `core/tests/test_pwa.py`, чтобы оболочка не «потерялась» при переименовании.
 
-const VERSION = 'dmu-shell-v3';
+const VERSION = 'dmu-shell-v5';
 const SHELL = [
   '/',
   '/index.html',
   '/app.mjs',
   '/lib.mjs',
+  // `app.mjs` импортирует `cache.mjs`: без него офлайн-страница пустая.
+  '/cache.mjs',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
