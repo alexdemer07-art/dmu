@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -56,6 +57,9 @@ UPSTREAM_TIMEOUT = httpx.Timeout(
 # у `/api/stream` (см. `player.PEER_TIMEOUT`): один сервер не должен вести себя
 # по-разному с браузером и с Subsonic-клиентом.
 PEER_TIMEOUT = 5.0
+
+# Формат времени в `peers.last_seen` — как в остальной базе: текст UTC.
+_SQL_TIME = "%Y-%m-%d %H:%M:%S"
 
 
 @dataclass(frozen=True)
@@ -107,10 +111,20 @@ def _resolve_route(conn, settings, track_id: str, user_id: str) -> MediaRoute:
         raise SubsonicError(70, "Track is still queued for download")
 
     placeholders = ",".join("?" * len(hashes))
-    # Сколько узлов держат файл вообще — нужно, чтобы отличить «никто не держит»
-    # от «держат, но не для тебя»: во втором случае это код 50, а не 70.
+    # Пульс воркера приходит раз в 20 с, TTL по умолчанию 180 с. Узел, который
+    # молчит дольше, считается выключенным: иначе каждый клик ждёт его мёртвый
+    # туннель до 5 с, и человек видит «ищу трек…» из-за ПК, выключенного неделю.
+    since = (
+        dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=settings.peer_ttl_seconds)
+    ).strftime(_SQL_TIME)
+
+    # Сколько **живых** узлов держат файл вообще — нужно, чтобы отличить
+    # «сейчас никто не отдаст» (код 70) от «держат, но не для тебя» (код 50).
     total = conn.execute(
-        f"SELECT COUNT(*) AS n FROM peer_blobs WHERE hash IN ({placeholders})", hashes
+        f"SELECT COUNT(DISTINCT pb.peer_id) AS n FROM peer_blobs pb "
+        f"JOIN peers p ON p.id = pb.peer_id "
+        f"WHERE pb.hash IN ({placeholders}) AND p.last_seen >= ?",
+        (*hashes, since),
     ).fetchone()["n"]
 
     visible, visible_params = visible_peer_condition(user_id)
@@ -120,13 +134,14 @@ def _resolve_route(conn, settings, track_id: str, user_id: str) -> MediaRoute:
           FROM peer_blobs pb
           JOIN peers p ON p.id = pb.peer_id
          WHERE pb.hash IN ({placeholders})
+           AND p.last_seen >= ?
            AND {visible}
          ORDER BY (p.user_id = ?) DESC,
                   (p.tunnel_url IS NOT NULL OR p.tunnel_port IS NOT NULL) DESC,
                   p.last_seen DESC
          LIMIT 8
         """,
-        (*hashes, *visible_params, user_id),
+        (*hashes, since, *visible_params, user_id),
     ).fetchall()
     if not rows:
         if total:

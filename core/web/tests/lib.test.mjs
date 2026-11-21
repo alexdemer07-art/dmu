@@ -24,6 +24,7 @@ import {
   pendingCount,
   pickMatched,
   playbackFallback,
+  playbackPlan,
   playableQueue,
   previewUrl,
   requestHeaders,
@@ -479,6 +480,23 @@ test('estimateCopySize считает с запасом и переживает 
   assert.equal(estimateCopySize(null), 0);
   assert.equal(estimateCopySize(Number.NaN), 0);
   assert.equal(estimateCopySize('205'), 0);
+});
+
+// --- что запускать по клику и в каком порядке -----------------------------
+
+test('playbackPlan: превью идёт до полного трека', () => {
+  // Числовой Deezer id: превью есть, звук начнётся почти сразу.
+  assert.deepEqual(playbackPlan(ROMANS), ['preview', 'stream']);
+  // Локальная копия — первая: она не требует ни сети, ни поиска.
+  assert.deepEqual(playbackPlan(ROMANS, true), ['local', 'preview', 'stream']);
+});
+
+test('playbackPlan: без превью остаётся только полный трек', () => {
+  // `tr_3135553` — тоже числовой Deezer id: превью для него есть.
+  assert.deepEqual(playbackPlan({ id: 'tr_3135553', title: 'Романс' }), ['preview', 'stream']);
+  assert.deepEqual(playbackPlan(null), ['stream']);
+  assert.deepEqual(playbackPlan({ id: 'tr_unknown', title: '' }), ['stream']);
+  assert.deepEqual(playbackPlan({ id: 'abc', preview: '' }), ['stream']);
 });
 
 // --- прогрев волны --------------------------------------------------------

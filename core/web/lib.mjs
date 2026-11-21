@@ -173,6 +173,22 @@ export function warmCards(items, limit = 3) {
 }
 
 /**
+ * Что запускать по клику и в каком порядке.
+ *
+ * `local` — копия на устройстве (играет без сети), `preview` — 30 секунд Deezer
+ * (звук через секунду, пока сервер ищет полный трек), `stream` — полный трек.
+ * Превью не заменяет полный, а прикрывает ожидание поиска: молчание на 20 секунд
+ * человек читает как «сломалось».
+ */
+export function playbackPlan(item, hasLocalCopy = false) {
+  const steps = [];
+  if (hasLocalCopy) steps.push('local');
+  if (previewUrl(item)) steps.push('preview');
+  steps.push('stream');
+  return steps;
+}
+
+/**
  * Что играть, если полный трек не отдался: превью и честное сообщение.
  *
  * Откат обязателен: источник может не найтись, а 30 секунд лучше тишины.

@@ -136,7 +136,49 @@ def scope_of(client, peer: dict, scope: str) -> None:
         conn.execute("UPDATE peers SET share_scope = ? WHERE id = ?", (scope, peer["peer_id"]))
 
 
+def age_peer(client, peer: dict, seconds: int = 3600) -> None:
+    """Узел замолчал: пульса нет дольше TTL, туннель заведомо мёртв."""
+    with connect(client.app.state.settings.db_path) as conn:
+        conn.execute(
+            f"UPDATE peers SET last_seen = datetime('now', '-{int(seconds)} seconds') WHERE id = ?",
+            (peer["peer_id"],),
+        )
+
+
 # --- маршрутизация --------------------------------------------------------
+
+
+def test_stale_peer_is_not_asked_for_the_file(client, upstream):
+    """Узел не отвечал дольше TTL — в его туннель не идём.
+
+    Раньше сервер держал такой запрос до 5 с на каждом клике: владелец видел
+    «ищу трек…» из-за ПК, который выключен неделю.
+    """
+    peer = register(client, tunnel=ALICE_TUNNEL)
+    share(client, peer, blobs=[{"hash": digest("alice-file"), "track_id": TRACK}])
+    age_peer(client, peer)
+
+    assert code(client.get("/rest/stream.view", params={**auth(ALICE), "id": TRACK})) == 70
+    assert upstream == [], "мёртвый узел не должен получать запрос"
+
+
+def test_stale_own_peer_does_not_fall_back_to_legacy_tunnel(client, upstream):
+    """Старый узел без туннеля — тоже мёртвый: `DMU_TUNNEL_URL` не спасает."""
+    peer = register(client)  # без tunnel_url и tunnel_port
+    share(client, peer, blobs=[{"hash": digest("alice-file"), "track_id": TRACK}])
+    age_peer(client, peer)
+
+    assert code(client.get("/rest/stream.view", params={**auth(ALICE), "id": TRACK})) == 70
+    assert upstream == []
+
+
+def test_fresh_peer_is_still_used(client, upstream):
+    """Свежий узел работает как раньше: TTL не отменяет обычную раздачу."""
+    peer = register(client, tunnel=ALICE_TUNNEL)
+    share(client, peer, blobs=[{"hash": digest("alice-file"), "track_id": TRACK}])
+
+    assert client.get("/rest/stream.view", params={**auth(ALICE), "id": TRACK}).content == b"ID3"
+    assert upstream == [(ALICE_TUNNEL, f"/stream/{TRACK}")]
 
 
 def test_stream_goes_to_the_tunnel_of_the_file_owner(client, upstream):

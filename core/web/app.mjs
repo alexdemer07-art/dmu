@@ -14,7 +14,9 @@ import {
   missingCopies,
   pickMatched,
   playbackFallback,
+  playbackPlan,
   playableQueue,
+  previewUrl,
   requestHeaders,
   streamUrl,
   subtitleFor,
@@ -557,16 +559,18 @@ function subtitleNow(item) {
 }
 
 /**
- * Играет трек по порядку: локальная копия → поток → превью.
+ * Играет трек по порядку: локальная копия → превью → полный поток.
  *
- * Порядок откатов однонаправленный: локальная ошибка один раз пробует поток,
- * ошибка потока — превью. Назад не возвращаемся, иначе получится цикл.
+ * Превью здесь не «откат», а способ дать звук сразу: клик → ~секунда → играет
+ * 30-секундный фрагмент, а сервер в это время ищет полный трек. Без этого
+ * человек 20 секунд смотрел на «ищу трек…» и решал, что всё сломалось.
  */
 async function startTrack(item) {
   current = item;
   showPlayer(item);
   $('psub').textContent = 'ищу трек…';
   clearObjectUrl();
+  stopWarm();
   audio.dataset.stage = '';
 
   // 1. Любимый трек с копией на устройстве играет вообще без сети.
@@ -589,10 +593,112 @@ async function startTrack(item) {
     return;
   }
 
+  // 2. Есть превью — начинаем с него, полный трек догружается следом.
+  const plan = playbackPlan(item);
+  if (plan[0] === 'preview' && startPreview(item)) {
+    prepareFull(item);
+    return;
+  }
+
   await playStream(item);
 }
 
-/** 2. Поток с сервера: `/api/play` → `/api/stream/<id>`. */
+/**
+ * Второй элемент, который тянет полный трек, пока играет превью.
+ * `stopWarm()` освобождает его соединение: держать два потока незачем.
+ */
+let warm = null;
+
+function stopWarm() {
+  if (!warm) return;
+  try {
+    warm.pause();
+    warm.removeAttribute('src');
+    warm.load();
+  } catch {
+    // Элемент мог быть уже выброшен браузером — важен сам факт освобождения.
+  }
+  warm = null;
+}
+
+/** Превью в основном плеере: звук без ожидания поиска. */
+function startPreview(item) {
+  const url = previewUrl(item);
+  if (!url) return false;
+  audio.dataset.stage = 'preview';
+  $('psub').textContent = `${subtitleNow(item)} · превью, ищу полный трек…`;
+  audio.src = url;
+  audio.play().catch(() => {});
+  return true;
+}
+
+/** Просит у сервера полный трек и подменяет превью, когда тот готов. */
+async function prepareFull(item) {
+  try {
+    const card = await api('play', { method: 'POST', body: trackCard(item) });
+    if (current !== item) return;
+    const url = streamUrl(card);
+    if (!url) throw new Error('сервер не дал адрес трека');
+    swapWhenReady(item, url);
+  } catch (err) {
+    if (current !== item) return;
+    // Превью уже играет: объясняем, почему полного не будет, и не мешаем слушать.
+    if (audio.dataset.stage === 'preview') $('psub').textContent = subtitleNow(item);
+    toast(`Полный трек не играется (${err.message}), включено превью`);
+  }
+}
+
+/**
+ * Ждёт готовности полного трека и меняет источник без паузы.
+ *
+ * Позицию переносим: превью — это начало той же песни, поэтому секунда
+ * `audio.currentTime` значит то же самое. Если человек успел поставить паузу,
+ * сами играть не начинаем.
+ */
+function swapWhenReady(item, url) {
+  const probe = new Audio();
+  probe.preload = 'auto';
+  warm = probe;
+
+  probe.addEventListener(
+    'canplay',
+    () => {
+      if (current !== item) {
+        stopWarm();
+        return;
+      }
+      const pos = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      const wasPlaying = !audio.paused;
+      audio.dataset.stage = 'stream';
+      audio.src = url;
+
+      const start = () => {
+        if (pos > 0.5) {
+          try {
+            audio.currentTime = pos;
+          } catch {
+            // Некоторые форматы не дают прыгнуть до `canplay` — играем с начала.
+          }
+        }
+        if (wasPlaying) {
+          audio.play().catch(() => toast('Браузер не дал воспроизвести, нажми ещё раз'));
+        }
+      };
+
+      if (audio.readyState >= 1) start();
+      else audio.addEventListener('loadedmetadata', start, { once: true });
+
+      $('psub').textContent = subtitleNow(item);
+      stopWarm();
+    },
+    { once: true },
+  );
+  // Полный трек не открылся: превью продолжает играть, ничего не ломаем.
+  probe.addEventListener('error', stopWarm, { once: true });
+  probe.src = url;
+}
+
+/** Поток с сервера без превью: `/api/play` → `/api/stream/<id>`. */
 async function playStream(item, reason = '') {
   if (current !== item) return;
   audio.dataset.stage = 'stream';
@@ -639,7 +745,18 @@ audio.addEventListener('timeupdate', () => {
   if (!audio.duration) return;
   $('pbar').style.width = `${(audio.currentTime / audio.duration) * 100}%`;
 });
-audio.addEventListener('ended', next);
+audio.addEventListener('ended', () => {
+  // Превью кончилось, а полный трек всё ещё не готов. Пробуем его напрямую:
+  // повторный `playStream` сработает из кэша сервера, если поиск уже закончился.
+  // Если и это не выйдет — сработает откат на перезапуск превью, а следующий
+  // `ended` уже уйдёт на следующий трек: цикла нет.
+  if (warm) {
+    stopWarm();
+    playStream(current, 'превью кончилось');
+    return;
+  }
+  next();
+});
 audio.addEventListener('error', () => {
   // Откатываемся строго на шаг вперёд: local → stream → preview.
   const stage = audio.dataset.stage;
