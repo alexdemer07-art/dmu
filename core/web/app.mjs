@@ -12,6 +12,7 @@ import {
   formatDuration,
   isAuthFailure,
   missingCopies,
+  needsPersistentStorage,
   pickMatched,
   playbackFallback,
   playbackPlan,
@@ -449,6 +450,42 @@ async function saveFavoriteCopy(item, trackId, { quiet = false } = {}) {
 
 let filling = false;
 
+const PERSIST_KEY = 'dmu-persist-asked-v1';
+
+/**
+ * Просит браузер не вычищать скачанные копии при нехватке места.
+ *
+ * Android без этого считает IndexedDB сайта временными данными и может удалить
+ * их молча — человек теряет офлайн-библиотеку. Просим один раз, когда есть что
+ * терять; отказ запоминаем, чтобы не приставать при каждом запуске.
+ */
+async function ensurePersistentStorage(favorites) {
+  const storage = navigator.storage;
+  const supported = Boolean(storage && typeof storage.persist === 'function');
+
+  let persisted = false;
+  try {
+    persisted = supported && (await storage.persisted());
+  } catch {
+    persisted = false;
+  }
+
+  let asked = false;
+  try {
+    asked = localStorage.getItem(PERSIST_KEY) === '1';
+  } catch {
+    asked = true; // приватный режим: спросить негде запомнить, значит не просим
+  }
+
+  if (!needsPersistentStorage({ supported, persisted, asked, favorites })) return;
+
+  try {
+    if (await storage.persist()) localStorage.setItem(PERSIST_KEY, '1');
+  } catch {
+    // Не критично: копии работают, просто система вправе их вытеснить.
+  }
+}
+
 /** Сеть, о которой браузер готов рассказать: у Firefox и Safari такого API нет. */
 function connectionInfo() {
   return navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
@@ -854,6 +891,9 @@ async function loadLikes() {
     const res = await api('likes');
     state.data.likes = res.tracks || [];
     state.data.likes.forEach((track) => state.liked.set(keyOf(track), track.id));
+    // Просим «не выкидывай копии» ровно там, где узнали, что есть что терять.
+    // Без await: экран не должен ждать решения браузера.
+    ensurePersistentStorage(state.data.likes.length);
     return true;
   } catch (err) {
     // «Не вошёл» — это не ошибка загрузки, а сигнал показать форму входа.

@@ -136,6 +136,19 @@ def test_manifest_is_served_with_manifest_type(client):
     assert response.headers["content-type"].split(";")[0] == "application/manifest+json"
 
 
+def test_shell_modules_are_revalidated_on_every_reload(client):
+    """Телефон не должен показывать вчерашний JS из эвристического кэша.
+
+    WebView и браузер кэшируют ответ без `cache-control` по своей эвристике
+    (доля от возраста файла). После фикса в `app.mjs` человек перезапускал
+    приложение и получал старый код — это выглядело как «ничего не исправили».
+    """
+    for path in ("/app.mjs", "/lib.mjs", "/cache.mjs", "/"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert "no-cache" in response.headers.get("cache-control", ""), path
+
+
 def test_service_worker_versions_its_cache(client):
     source = client.get("/sw.js").text
     assert "CACHE" in source.upper()

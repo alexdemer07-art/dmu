@@ -121,6 +121,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.exception("unhandled error on %s: %s", request.url.path, exc)
         return error_response(0, "Internal error, see server log")
 
+    @app.middleware("http")
+    async def _revalidate_shell(request: Request, call_next):
+        """Оболочка перепроверяется при каждой загрузке, данные — нет.
+
+        Без `cache-control` браузер и WebView кэшируют модули по собственной
+        эвристике (доля от возраста файла). Человек перезапускал приложение и
+        получал вчерашний `app.mjs` — выглядело как «фикс не приехал». Данные
+        (`/api`, `/rest`) не трогаем: их кэш запрещён отдельно, а `no-cache`
+        здесь означал бы лишний круг на каждый запрос.
+        """
+        response = await call_next(request)
+        # Решаем по типу ответа, а не по пути: `/` — это index.html, страница
+        # приглашения — тоже HTML, а `/api/*` отдаёт JSON и не трогается.
+        ctype = response.headers.get("content-type", "")
+        if ctype.startswith(("text/html", "text/javascript", "application/manifest+json")):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     @app.get("/healthz")
     def healthz() -> dict:
         # Никаких путей и внутренностей: этот адрес открыт наружу.

@@ -21,6 +21,7 @@ import {
   isShellPath,
   missingCopies,
   needsCsrf,
+  needsPersistentStorage,
   pendingCount,
   pickMatched,
   playbackFallback,
@@ -497,6 +498,22 @@ test('estimateCopySize считает с запасом и переживает 
   assert.equal(estimateCopySize(null), 0);
   assert.equal(estimateCopySize(Number.NaN), 0);
   assert.equal(estimateCopySize('205'), 0);
+});
+
+// --- постоянное хранилище: Android не должен вычищать лайкнутое -----------
+
+test('needsPersistentStorage просит хранилище только когда есть что терять', () => {
+  const base = { supported: true, persisted: false, asked: false, favorites: 0 };
+
+  assert.equal(needsPersistentStorage(base), false, 'лайков нет — просить нечего');
+  assert.equal(needsPersistentStorage({ ...base, favorites: 3 }), true);
+  assert.equal(needsPersistentStorage({ ...base, favorites: 3, persisted: true }), false);
+  assert.equal(needsPersistentStorage({ ...base, favorites: 3, supported: false }), false);
+  assert.equal(
+    needsPersistentStorage({ ...base, favorites: 3, asked: true }),
+    false,
+    'уже спрашивали — не пристаём каждый запуск',
+  );
 });
 
 // --- что запускать по клику и в каком порядке -----------------------------
