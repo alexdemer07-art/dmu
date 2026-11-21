@@ -32,6 +32,10 @@ BOB_PASSWORD = "bob-password"
 PEER_TTL = 180
 ENDPOINT = "https://peer.example:9100"
 
+# `/rest/stream` умеет откат в интернет-источник: здесь он подменён отказом,
+# иначе проверки изоляции тянули бы `yt-dlp`.
+pytestmark = pytest.mark.usefixtures("no_server_source")
+
 
 def make_settings(tmp_path, secret_key) -> Settings:
     return Settings(

@@ -27,6 +27,10 @@ ALICE_PASSWORD = "alice-pass"
 BOB = "bob"
 BOB_PASSWORD = "bob-pass"
 
+# `/rest/stream` теперь умеет откат в интернет-источник: в этих тестах он
+# подменён отказом, иначе каждый «нет держателя» тянул бы `yt-dlp`.
+pytestmark = pytest.mark.usefixtures("no_server_source")
+
 ALICE_TUNNEL = "http://127.0.0.1:8181"
 BOB_TUNNEL = "http://127.0.0.1:8282"
 LEGACY_TUNNEL = "http://127.0.0.1:8090"
@@ -290,8 +294,10 @@ def test_track_without_blob_is_queued(client, upstream):
     body = client.get("/rest/stream.view", params={**auth(), "id": "tr_free"}).json()
     error = body["subsonic-response"]["error"]
 
+    # Кода 70 достаточно: дальше клиент получил отказ серверного источника —
+    # файла нет ни у ПК, ни в интернете.
     assert error["code"] == 70
-    assert "queued" in error["message"]
+    assert error["message"]
     assert upstream == []
 
 

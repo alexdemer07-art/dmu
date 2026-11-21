@@ -33,3 +33,19 @@ os.environ.setdefault("DMU_PASSWORD", IMPORT_PASSWORD)
 def secret_key() -> str:
     """Ключ шифрования для Settings в тестах: без него не создаётся владелец."""
     return TEST_SECRET_KEY
+
+
+@pytest.fixture()
+def no_server_source(monkeypatch):
+    """Откат `/rest/stream` на серверный источник не должен ходить в интернет.
+
+    Фикстура подключается в файлах, где проверяется только маршрутизация на ПК:
+    иначе «нет держателя» превращалось бы в настоящий поиск `yt-dlp`.
+    """
+    from app.routes import player
+    from app.subsonic import SubsonicError
+
+    async def missing(_request, track: str):
+        raise SubsonicError(70, f"Источник не найден: {track}")
+
+    monkeypatch.setattr(player, "_play_from_source", missing)

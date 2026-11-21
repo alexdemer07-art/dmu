@@ -711,12 +711,11 @@ def test_dead_peer_tunnel_falls_back_to_source(client, settings, source, monkeyp
     assert elapsed < 1.0, f"запрос держался {elapsed:.1f} с"
 
 
-def test_rest_stream_gives_up_on_hanging_tunnel(client, settings, monkeypatch):
-    """Subsonic-клиент тоже не должен висеть на мёртвом туннеле.
+def test_rest_stream_gives_up_on_hanging_tunnel(client, settings, source, monkeypatch):
+    """Subsonic-клиент не ждёт мёртвый туннель: по таймауту идём в источник.
 
-    `/api/stream` уже уходил в серверный источник по таймауту, а `/rest/stream`
-    ждал ПК до конца connect-timeout и дольше — Tempus всё это время показывал
-    «загрузка».
+    Раньше `/api/stream` уже так умел, а `/rest` нет — Tempus получал ошибку и
+    тишину, хотя сервер мог достать трек сам.
     """
     _give_peer_a_file(settings)
 
@@ -728,11 +727,69 @@ def test_rest_stream_gives_up_on_hanging_tunnel(client, settings, monkeypatch):
     monkeypatch.setattr(media, "PEER_TIMEOUT", 0.05)
 
     started = time.monotonic()
-    body = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}).json()
+    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"})
     elapsed = time.monotonic() - started
 
-    assert body["subsonic-response"]["error"]["code"] == 0
+    assert response.content == b"ID3", "после таймаута должен играть серверный источник"
     assert elapsed < 1.0, f"запрос держался {elapsed:.1f} с"
+
+
+def test_rest_stream_plays_from_the_server_without_a_pc(client, monkeypatch):
+    """ПК выключен, файла нет ни у кого — Subsonic-клиент всё равно играет."""
+
+    async def fake_open(url: str, headers: dict[str, str]):
+        return FakeUpstream(chunks=(b"FULL",))
+
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", fake_open)
+
+    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"})
+
+    assert response.status_code == 200
+    assert response.content == b"FULL"
+    assert response.headers["content-type"] == "audio/mpeg"
+
+
+def test_rest_download_also_uses_the_server_source(client, monkeypatch):
+    """`download` нужен Tempus для офлайн-кэша: без ПК он тоже должен работать."""
+
+    async def fake_open(url: str, headers: dict[str, str]):
+        return FakeUpstream(chunks=(b"FILE",))
+
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", fake_open)
+
+    response = client.get("/rest/download.view", params={**auth(), "id": "tr_1"})
+
+    assert response.status_code == 200
+    assert response.content == b"FILE"
+
+
+def test_rest_stream_still_prefers_the_pc(client, settings, source, monkeypatch):
+    """Если файл лежит на ПК, серверный источник не трогаем: это лишний поиск."""
+    _give_peer_a_file(settings)
+
+    async def fake_open(tunnel_url: str, url_path: str, headers: dict[str, str]):
+        return FakeClient(), FakeUpstream(chunks=(b"PEER",))
+
+    monkeypatch.setattr(media, "_open_upstream", fake_open)
+
+    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"})
+
+    assert response.content == b"PEER"
+    assert source["resolved"] == [], "серверный поиск не должен запускаться"
+
+
+def test_rest_stream_reports_missing_source(client, monkeypatch):
+    """Ни ПК, ни источника — честный код 70, а не зависание и не 500."""
+    async def missing(_settings, track):
+        raise SubsonicError(70, f"Источник не найден: {track}")
+
+    monkeypatch.setattr(player, "_resolve_source", missing)
+
+    body = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}).json()
+
+    assert body["subsonic-response"]["error"]["code"] == 70
 
 
 def test_open_upstream_closes_client_on_cancel(monkeypatch):

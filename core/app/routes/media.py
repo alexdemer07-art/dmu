@@ -61,6 +61,11 @@ PEER_TIMEOUT = 5.0
 # Формат времени в `peers.last_seen` — как в остальной базе: текст UTC.
 _SQL_TIME = "%Y-%m-%d %H:%M:%S"
 
+# Коды «ПК сейчас не отдаст»: файла ни у кого нет (70) или туннель не поднялся
+# (0). Это повод идти в интернет-источник. Код 50 («файл у чужого закрытого
+# узла») сюда не входит: чужую приватную библиотеку в интернете не ищем.
+SOURCE_FALLBACK_CODES = frozenset({0, 70})
+
 
 @dataclass(frozen=True)
 class MediaRoute:
@@ -237,6 +242,31 @@ async def _proxy(request: Request, track_id: str, endpoint: str, user: Principal
     )
 
 
+async def _serve(request: Request, track_id: str, endpoint: str, user: Principal) -> object:
+    """Звук из своего ПК, а если его сейчас нет — из серверного источника.
+
+    Subsonic-клиенты (Tempus и любые сторонние) ходят только по `/rest`, поэтому
+    без этого отката телефон играл бы лишь то, что уже лежит на домашнем ПК.
+    Порядок тот же, что у `/api/stream`, иначе сервер вёл бы себя по-разному с
+    браузером и с приложением.
+    """
+    try:
+        return await asyncio.wait_for(
+            _proxy(request, track_id, endpoint, user), timeout=PEER_TIMEOUT
+        )
+    except TimeoutError:
+        log.debug("трек %s: туннель не ответил за %.1f с, идём в источник", track_id, PEER_TIMEOUT)
+    except SubsonicError as exc:
+        if exc.code not in SOURCE_FALLBACK_CODES:
+            raise
+        log.debug("трек %s: ПК не отдаёт (%s), идём в источник", track_id, exc.code)
+
+    # Импорт внутри: `player` сам импортирует `media` — на уровне модуля был бы цикл.
+    from . import player
+
+    return await player._play_from_source(request, track_id)
+
+
 @router.get("/stream.view")
 @router.get("/stream")
 async def stream(
@@ -244,16 +274,7 @@ async def stream(
 ) -> object:
     if not id:
         raise SubsonicError(10, "Required parameter is missing: id")
-    try:
-        return await asyncio.wait_for(
-            _proxy(request, id, "stream", user), timeout=PEER_TIMEOUT
-        )
-    except TimeoutError:
-        # Мёртвый туннель не должен держать Subsonic-клиент: он ждёт ответа
-        # точки, а не «загрузки». Серверного источника здесь нет — `/rest`
-        # по-прежнему отдаёт только файл с ПК.
-        log.debug("трек %s: туннель не ответил за %.1f с", id, PEER_TIMEOUT)
-        raise SubsonicError(0, "PC did not answer in time") from None
+    return await _serve(request, id, "stream", user)
 
 
 @router.get("/download.view")
@@ -263,7 +284,7 @@ async def download(
 ) -> object:
     if not id:
         raise SubsonicError(10, "Required parameter is missing: id")
-    return await _proxy(request, id, "download", user)
+    return await _serve(request, id, "download", user)
 
 
 def _catalog_cover(url: str) -> bool:
