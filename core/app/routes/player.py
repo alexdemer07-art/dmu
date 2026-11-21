@@ -60,6 +60,10 @@ PEER_TIMEOUT = media.PEER_TIMEOUT
 # досрочно, поэтому протухший адрес не залипает.
 FINAL_URL_TTL = 30 * 60
 
+# Потолок подсказок в памяти. Кэш — ускорение, а не данные: за долгую сессию
+# без потолка он тихо рос бы адресами всех сыгранных треков.
+MAX_FINAL_URLS = 512
+
 # Конечный адрес после редиректов: ключ — исходный адрес источника.
 # Живёт в памяти процесса: после рестарта первый клик снова пройдёт цепочку.
 _FINAL: dict[str, tuple[str, dt.datetime]] = {}
@@ -80,9 +84,18 @@ def remember_final(origin: str, final: str, *, now: dt.datetime | None = None) -
     """Запоминает, куда источник увёл файл. Тот же адрес не запоминаем: смысла нет."""
     if not origin or not final or origin == final:
         return
-    until = (now or _now()) + dt.timedelta(seconds=FINAL_URL_TTL)
+    moment = now or _now()
+    until = moment + dt.timedelta(seconds=FINAL_URL_TTL)
     with _FINAL_LOCK:
+        if len(_FINAL) >= MAX_FINAL_URLS:
+            # Сначала выбрасываем протухшее: свежие подсказки полезнее.
+            for key, (_, deadline) in list(_FINAL.items()):
+                if deadline <= moment:
+                    _FINAL.pop(key, None)
         _FINAL[origin] = (final, until)
+        # Всё ещё тесно — вытесняем самый старый вход (dict хранит порядок).
+        while len(_FINAL) > MAX_FINAL_URLS:
+            _FINAL.pop(next(iter(_FINAL)))
 
 
 def cached_final(origin: str, *, now: dt.datetime | None = None) -> str | None:

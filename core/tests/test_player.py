@@ -538,6 +538,51 @@ def test_remember_final_ignores_useless_pairs():
     assert player.cached_final("", now=now) is None
 
 
+def test_final_url_cache_has_a_ceiling():
+    """Подсказка не должна расти бесконечно: за долгую сессию это утечка.
+
+    Кэш — не данные, а ускорение: вытеснить старый адрес дешевле, чем держать
+    в памяти адреса всех треков, сыгранных за сутки.
+    """
+    now = dt.datetime(2026, 11, 21, 12, 0, 0)
+
+    def origin(index: int) -> str:
+        return f"https://ru.hitmoz.org/get/2025/{index}.mp3"
+
+    def final(index: int) -> str:
+        return f"https://cdn12.deliciousoranges.com/get/2025/{index}.mp3"
+
+    for index in range(player.MAX_FINAL_URLS + 50):
+        player.remember_final(origin(index), final(index), now=now)
+
+    assert len(player._FINAL) <= player.MAX_FINAL_URLS
+    assert player.cached_final(origin(0), now=now) is None, "самый старый вытеснен"
+    newest = origin(player.MAX_FINAL_URLS + 49)
+    assert player.cached_final(newest, now=now) == final(player.MAX_FINAL_URLS + 49)
+
+
+def test_final_url_cache_drops_expired_entries_first():
+    """Сначала выбрасываем протухшее: свежие подсказки полезнее."""
+    old = dt.datetime(2026, 11, 21, 12, 0, 0)
+    fresh = old + dt.timedelta(seconds=player.FINAL_URL_TTL + 1)
+
+    for index in range(player.MAX_FINAL_URLS):
+        player.remember_final(
+            f"https://ru.hitmoz.org/get/2025/old-{index}.mp3",
+            f"https://cdn12.deliciousoranges.com/get/2025/old-{index}.mp3",
+            now=old,
+        )
+
+    player.remember_final(
+        "https://ru.hitmoz.org/get/2025/new.mp3",
+        "https://cdn12.deliciousoranges.com/get/2025/new.mp3",
+        now=fresh,
+    )
+
+    assert len(player._FINAL) == 1, "протухшие ушли, новый остался"
+    assert player.cached_final("https://ru.hitmoz.org/get/2025/new.mp3", now=fresh)
+
+
 # --- 18. источника нет — код 70 -----------------------------------------------
 
 
