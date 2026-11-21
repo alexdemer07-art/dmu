@@ -6,12 +6,14 @@ import {
   formatDuration,
   isAuthFailure,
   pickMatched,
+  playbackFallback,
   playableQueue,
-  previewUrl,
   requestHeaders,
+  streamUrl,
   subtitleFor,
   summarizeCommit,
   summarizeResolve,
+  trackCard,
   trackKey,
 } from './lib.mjs';
 
@@ -155,17 +157,11 @@ function row(item, tab) {
     return div;
   }
 
-  if (tab === 'likes' && !item.preview) {
-    const note = document.createElement('span');
-    note.className = 'badge';
-    note.textContent = 'нет превью';
-    div.appendChild(note);
-  }
-
   const play = document.createElement('button');
   play.className = 'action';
   play.textContent = '▶';
-  play.title = 'Слушать превью';
+  play.title = 'Слушать';
+  play.setAttribute('aria-label', 'Слушать');
   play.addEventListener('click', () => playItem(item));
   div.appendChild(play);
 
@@ -244,24 +240,65 @@ async function openCollection(item, tab) {
 }
 
 function playItem(item) {
-  if (!item.preview) {
-    toast('У этого трека нет превью. Полный файл появится после подключения ПК.');
-    return;
-  }
+  // В очередь идут все треки: полный файл сервер достанет сам, превью — запас.
   const source = state.data[state.tab] || state.data.tracks;
   state.queue = playableQueue(source);
   state.index = state.queue.findIndex((track) => keyOf(track) === keyOf(item));
+  if (state.index < 0) {
+    state.queue = [item];
+    state.index = 0;
+  }
   startTrack(item);
 }
 
-function startTrack(item) {
-  audio.src = previewUrl(item);
-  audio.play().catch(() => toast('Браузер не дал воспроизвести, нажми ещё раз'));
+let current = null;
+
+function showPlayer(item) {
   $('player').classList.add('on');
   $('ptitle').textContent = item.title;
-  $('psub').textContent = [item.artist, item.album].filter(Boolean).join(' · ');
   $('pcover').src = item.cover || placeholderCover();
   $('ptoggle').textContent = '⏸';
+}
+
+function subtitleNow(item) {
+  return [item.artist, item.album].filter(Boolean).join(' · ');
+}
+
+/**
+ * Играет полный трек: сначала `/api/play`, потом `/api/stream`.
+ *
+ * Пока сервер ищет источник (на 1 vCPU это секунды), в плеере честно написано
+ * «ищу трек…»: висящий интерфейс выглядит как поломка.
+ */
+async function startTrack(item) {
+  current = item;
+  showPlayer(item);
+  $('psub').textContent = 'ищу трек…';
+  audio.dataset.full = '1';
+  try {
+    const card = await api('play', { method: 'POST', body: trackCard(item) });
+    const url = streamUrl(card);
+    if (!url) throw new Error('сервер не дал адрес трека');
+    $('psub').textContent = subtitleNow(item);
+    audio.src = url;
+    audio.play().catch(() => toast('Браузер не дал воспроизвести, нажми ещё раз'));
+  } catch (err) {
+    fallbackToPreview(item, err.message);
+  }
+}
+
+/** Полный файл не отдался — играем превью и говорим, почему. */
+function fallbackToPreview(item, reason) {
+  const { url, message } = playbackFallback(item, reason);
+  audio.dataset.full = '';
+  if (!url) {
+    audio.pause();
+    toast(message);
+    return;
+  }
+  audio.src = url;
+  audio.play().catch(() => {});
+  toast(message);
 }
 
 function next() {
@@ -278,6 +315,11 @@ audio.addEventListener('timeupdate', () => {
   $('pbar').style.width = `${(audio.currentTime / audio.duration) * 100}%`;
 });
 audio.addEventListener('ended', next);
+audio.addEventListener('error', () => {
+  // Полный файл не открылся (источник умер или не нашёлся) — запасное превью.
+  if (!current || audio.dataset.full !== '1') return;
+  fallbackToPreview(current, 'файл не открылся');
+});
 audio.addEventListener('pause', () => {
   $('ptoggle').textContent = '▶';
 });

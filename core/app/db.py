@@ -251,7 +251,33 @@ _INVITE_TABLES = "".join(statement.strip() + ";\n" for statement in _INVITE_TABL
 
 SCHEMA = SCHEMA + "\n" + _INVITE_TABLES
 
-SCHEMA_VERSION = 6
+# Кэш прямых ссылок на аудио: сервер не хранит файл, но помнит адрес и срок
+# годности. Ключ — (track_id, provider): у одного трека своя ссылка на каждом
+# источнике. `url` всегда NOT NULL: строка без ссылки — это не кэш, а мусор.
+_SOURCE_STREAM_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS source_streams (
+        track_id   TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        provider   TEXT NOT NULL,                        -- youtube | hitmo
+        url        TEXT NOT NULL,
+        mime       TEXT,                                 -- audio/mp4 | audio/mpeg
+        size       INTEGER,
+        bitrate    INTEGER,
+        expires_at TEXT,                                 -- NULL — бессрочная ссылка
+        last_ok_at TEXT,
+        last_error TEXT,
+        PRIMARY KEY (track_id, provider)
+    )
+    """,
+)
+
+_SOURCE_STREAM_TABLES = "".join(
+    statement.strip() + ";\n" for statement in _SOURCE_STREAM_STATEMENTS
+)
+
+SCHEMA = SCHEMA + "\n" + _SOURCE_STREAM_TABLES
+
+SCHEMA_VERSION = 7
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -684,6 +710,9 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     5: list(_INVITE_TABLE_STATEMENTS),
     # v5 → v6: `user_id` становится NOT NULL — пересборкой пяти таблиц.
     6: [_migrate_v6],
+    # v6 → v7: кэш прямых ссылок. Шаг идемпотентен (`IF NOT EXISTS`), поэтому
+    # повтор после откатанного `user_version` ничего не ломает: кэш не данные.
+    7: list(_SOURCE_STREAM_STATEMENTS),
 }
 
 

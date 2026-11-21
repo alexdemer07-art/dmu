@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .sources import DEFAULT_HITMO_CDN, DEFAULT_HITMO_MIRRORS
+
 BASE_DIR = Path(__file__).resolve().parent.parent  # каталог core/
 
 
@@ -26,6 +28,11 @@ class Settings:
     # Внешний адрес сервиса: нужен только для ссылок-приглашений, которые
     # печатает CLI. Внутри запросов он не используется — там хватает путей.
     public_url: str = "https://music.demerdxbx.ru"
+    # Домены CDN, на которые HitMo редиректит mp3 (`DMU_HITMO_CDN`, через запятую).
+    hitmo_cdn: tuple[str, ...] = DEFAULT_HITMO_CDN
+    # Зеркала HitMo (`DMU_HITMO_MIRRORS`, через запятую). Пусто — дефолт: без
+    # зеркал русские треки перестали бы находиться вовсе.
+    hitmo_mirrors: tuple[str, ...] = DEFAULT_HITMO_MIRRORS
 
     @property
     def covers_dir(self) -> Path:
@@ -55,6 +62,18 @@ def _load_dotenv(path: Path) -> None:
             os.environ[key] = value.strip().strip('"').strip("'")
 
 
+def _csv(value: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
+    """`a, B,,c` → ('a', 'b', 'c'). Пусто или мусор — значения по умолчанию.
+
+    Домены сравниваются без учёта регистра, поэтому нормализуем здесь, а не в
+    каждом сравнении: одна опечатка в `.env` не должна пускать чужой хост.
+    """
+    items = tuple(
+        part.strip().strip(".").lower() for part in (value or "").split(",") if part.strip()
+    )
+    return items or default
+
+
 def load_settings() -> Settings:
     _load_dotenv(DOTENV_PATH)
     db_path = Path(os.environ.get("DMU_DB_PATH") or (BASE_DIR / "data" / "dmu.db"))
@@ -69,4 +88,6 @@ def load_settings() -> Settings:
         api_token=os.environ.get("DMU_API_TOKEN") or None,
         secret_key=os.environ.get("DMU_SECRET_KEY") or None,
         public_url=os.environ.get("DMU_PUBLIC_URL", "https://music.demerdxbx.ru"),
+        hitmo_cdn=_csv(os.environ.get("DMU_HITMO_CDN"), DEFAULT_HITMO_CDN),
+        hitmo_mirrors=_csv(os.environ.get("DMU_HITMO_MIRRORS"), DEFAULT_HITMO_MIRRORS),
     )

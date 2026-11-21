@@ -120,6 +120,56 @@ export function buildUrl(creds, path, params = {}) {
   return `/api/${path}?${qs}`;
 }
 
+/**
+ * Адрес полного трека.
+ *
+ * Сервер отвечает на `/api/play` готовым путём (`stream`) — его и берём. Для
+ * трека из библиотеки id уже наш (`tr_...`), путь собирается сразу. Deezer id
+ * без префикса — это чужой id: сначала `/api/play`, адрес придёт от сервера.
+ */
+export function streamUrl(track) {
+  const path = typeof track?.stream === 'string' ? track.stream : '';
+  if (path.startsWith('/api/stream/')) return path;
+
+  const id = String(track?.id ?? '').trim();
+  if (id.startsWith('tr_') && id.length > 3) return `/api/stream/${encodeURIComponent(id)}`;
+  return '';
+}
+
+/**
+ * Тело запроса `/api/play`: только поля карточки, без служебных.
+ *
+ * `id` уходит без нашего префикса — сервер приклеит его сам, как и при лайке.
+ */
+export function trackCard(item) {
+  return {
+    id: String(item?.id ?? '').replace(/^tr_/, ''),
+    title: item?.title || '',
+    artist: item?.artist ?? null,
+    album: item?.album ?? null,
+    duration: item?.duration ?? null,
+    explicit: Boolean(item?.explicit),
+    cover: item?.cover ?? null,
+    preview: item?.preview ?? null,
+    source: item?.source || 'deezer',
+  };
+}
+
+/**
+ * Что играть, если полный трек не отдался: превью и честное сообщение.
+ *
+ * Откат обязателен: источник может не найтись, а 30 секунд лучше тишины.
+ * Второго отката нет — превью уже предел.
+ */
+export function playbackFallback(track, reason = '') {
+  const url = previewUrl(track);
+  const why = reason ? ` (${reason})` : '';
+  if (!url) {
+    return { url: '', message: `Полный трек не играется${why}, и превью для него нет` };
+  }
+  return { url, message: `Полный трек не играется${why}, включено превью` };
+}
+
 /** Ключ трека для сопоставления каталога с библиотекой: артист + название. */
 export function trackKey(track) {
   const artist = (track?.artist || '').toLowerCase().trim();
@@ -175,7 +225,13 @@ export function summarizeCommit(result) {
   return { added, queued, text: `Добавлено ${added}, в очереди ${queued}` };
 }
 
-/** Какие строки можно проиграть: только те, у кого есть превью. */
+/**
+ * Что можно поставить в очередь: любой трек, у которого есть id.
+ *
+ * Раньше требовалось превью — и тогда полтрека каталога было «нельзя играть».
+ * Теперь сервер сам достаёт полный трек (`/api/play` → `/api/stream`), а превью
+ * стало запасным вариантом, а не условием.
+ */
 export function playableQueue(items) {
-  return (items || []).filter((item) => Boolean(item?.preview));
+  return (items || []).filter((item) => Boolean(item && (item.id || item.stream)));
 }

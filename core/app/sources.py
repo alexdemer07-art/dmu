@@ -1,0 +1,591 @@
+"""Добытчик прямой ссылки на аудио. Аудио на диск не пишется.
+
+Сервер сам находит источник и получает прямой адрес потока, но ничего не
+сохраняет на диск: только строку в `source_streams` со сроком годности. Ссылка
+привязана к IP сервера и живёт часами, поэтому отдавать её клиенту нельзя —
+проксирует партия 2 (`routes/player.py`).
+
+Порядок источников тот же, что у воркера: кириллица в «артист + название» →
+HitMo (на YouTube матерный трек часто подменён радиоверсией), иначе YouTube.
+Разбор разметки HitMo не дублируется: он живёт в `worker/hitmo.py` и лежит на
+проде рядом с `app/`.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import re
+import subprocess
+import sys
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from subprocess import TimeoutExpired
+from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, urlparse
+
+from .db import connect
+
+if TYPE_CHECKING:  # на прод приезжает только `worker/hitmo.py`, импорт лишь для типов
+    from worker.hitmo import HitmoTrack
+
+log = logging.getLogger("dmu.core.sources")
+
+PROVIDER_YOUTUBE = "youtube"
+PROVIDER_HITMO = "hitmo"
+
+# Зеркала HitMo. Список приходит из конфигурации (`DMU_HITMO_MIRRORS`), здесь —
+# значения по умолчанию: без них модуль непригоден, пока config его не настроил.
+DEFAULT_HITMO_MIRRORS = ("https://ru.hitmoz.org", "https://ru.hitmox.net")
+
+# CDN YouTube: имена вида rr3---sn-4g5e6nez.googlevideo.com, поэтому проверяем
+# суффикс по точке, а не `endswith` без неё (иначе пройдёт `notgooglevideo.com`).
+YOUTUBE_HOST = "googlevideo.com"
+
+# Куда HitMo редиректит mp3: домен CDN меняется от запроса к запросу, поэтому
+# это список суффиксов, а не один хост. Список переопределяется `DMU_HITMO_CDN`.
+DEFAULT_HITMO_CDN = ("deliciousoranges.com", "deliciouspeaches.com")
+
+
+def _host_allowed(host: str, known: tuple[str, ...] | list[str]) -> bool:
+    return any(host == item or host.endswith("." + item) for item in known)
+
+
+def allowed_host(
+    url: str,
+    mirrors: tuple[str, ...] | list[str] = DEFAULT_HITMO_MIRRORS,
+    cdn: tuple[str, ...] | list[str] = DEFAULT_HITMO_CDN,
+) -> bool:
+    """Можно ли проксировать этот адрес. Пустой или кривой URL — нельзя.
+
+    Проверяются и схема, и хост: `http` подделывается прозрачным прокси и DNS,
+    а чужой хост превращает сервер в открытый прокси на общем с аудио канале.
+    `cdn` — домены, на которые источники редиректят файл (у HitMo их два и они
+    разные в разных запросах).
+    """
+    if not url:
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.hostname or "").strip(".").lower()
+    if not host:
+        return False
+
+    known = {YOUTUBE_HOST}
+    for mirror in mirrors or ():
+        mirror_host = (urlparse(mirror).hostname or "").strip(".").lower()
+        if mirror_host:
+            known.add(mirror_host)
+    for domain in cdn or ():
+        domain_host = (urlparse(f"//{domain}").hostname or "").strip(".").lower()
+        if domain_host:
+            known.add(domain_host)
+    return _host_allowed(host, tuple(known))
+
+
+def has_cyrillic(text: str) -> bool:
+    return any("\u0400" <= char <= "\u04ff" for char in text or "")
+
+
+# Сколько живёт ссылка, если источник срока не назвал. У YouTube `expire` —
+# около 6 часов, у HitMo срока нет вовсе; 6 часов — общая осторожная оценка.
+DEFAULT_URL_TTL = 6 * 3600
+# Запас к `expire`: ссылка не должна умереть, пока трек ещё играет. Источник
+# округляет срок до секунды, а прокси тянет поток минутами.
+EXPIRY_MARGIN = 60
+_SQL_TIME = "%Y-%m-%d %H:%M:%S"
+
+
+def expires_at(url: str, *, now: dt.datetime | None = None, ttl: int = DEFAULT_URL_TTL) -> str | None:
+    """Когда протухнет ссылка, в формате SQLite (`YYYY-MM-DD HH:MM:SS`, UTC).
+
+    YouTube отдаёт срок параметром `expire` (epoch-секунды). Живой срок
+    получает запас `EXPIRY_MARGIN`, чтобы ссылка не умирала посреди потока.
+
+    `None` — ссылки уже нет: `expire` в прошлом или это невообразимая дата.
+    Сохранять такую как свежую нельзя, иначе трек переразрешается на каждом
+    клике, а поток ловит 403. Мусор в `expire` («завтра») — это не «протухло»,
+    а «источник срока не назвал»: живём на `ttl`.
+    """
+    moment = now or _now()
+    fallback = (moment + dt.timedelta(seconds=ttl)).strftime(_SQL_TIME)
+    raw = parse_qs(urlparse(url).query).get("expire", [""])[0]
+    if raw.startswith("-") and raw[1:].isdigit():
+        # Отрицательный срок — это не «мусор», а явно протухшая ссылка.
+        return None
+    if not raw.isdigit():
+        return fallback
+
+    try:
+        stamp = dt.datetime.fromtimestamp(int(raw), dt.timezone.utc).replace(tzinfo=None)
+    except (ValueError, OverflowError, OSError):
+        # Цифры есть, даты нет: переполнение или строка длиннее лимита `int()`.
+        return None
+    if stamp <= moment:
+        return None
+    return (stamp + dt.timedelta(seconds=EXPIRY_MARGIN)).strftime(_SQL_TIME)
+
+
+def provider_order(artist: str, title: str) -> list[str]:
+    """С какого источника начинать и кем заканчивать.
+
+    Второй источник пробуется, только если первый ничего приличного не дал:
+    сорвать прослушивание из-за капчи на одном сайте незачем.
+    """
+    if has_cyrillic(f"{artist} {title}"):
+        return [PROVIDER_HITMO, PROVIDER_YOUTUBE]
+    return [PROVIDER_YOUTUBE, PROVIDER_HITMO]
+
+
+# Отбор на HitMo. Полный скоринг с штрафами за кавер/ремикс живёт в воркере
+# (`worker/resolver.py`), но на прод рядом с `app/` приезжает только
+# `worker/hitmo.py`: импортировать оттуда скоринг нельзя. Здесь — минимальный
+# набор правил, без которого легко включить другую песню того же исполнителя.
+_SPACES = re.compile(r"\s+")
+_TOKEN = re.compile(r"\w+", re.UNICODE)
+
+
+def _tokens(text: str) -> set[str]:
+    """Слова названия целиком: «Романс» и «Романсы» — разные токены."""
+    return set(_TOKEN.findall((text or "").lower()))
+
+
+def _title_matches(want: set[str], have: set[str]) -> bool:
+    """Названия совпали по целым словам: токены одного целиком входят в другое.
+
+    Симметрично нарочно: «Романс (Live)» должно найти «Романс», и наоборот —
+    «Романс (Remastered)» тоже годится, а вот «Романсы» уже другое слово.
+    """
+    if not want or not have:
+        return False
+    return want <= have or have <= want
+
+
+def pick_hitmo(
+    tracks: list["HitmoTrack"], artist: str, title: str, expected_duration: int | None = None
+) -> "HitmoTrack | None":
+    """Тот же трек из выдачи HitMo: совпали название, исполнитель и длительность.
+
+    Совпадение должно быть точным по словам, а не «похоже»: у одного артиста
+    десятки песен, и первая строка выдачи — не всегда нужная. При равном праве
+    выигрывает более старая загрузка: поздние перезаливы чаще пережаты.
+    """
+    want_title = _tokens(title)
+    want_artist = _tokens(artist)
+    if not want_title and not want_artist:
+        return None
+
+    ranked: list[tuple[int, "HitmoTrack"]] = []
+    for track in tracks:
+        if not getattr(track, "url", None):
+            continue
+        if want_title and not _title_matches(want_title, _tokens(getattr(track, "title", ""))):
+            continue
+        if want_artist:
+            # Только поле исполнителя: в названии кавер часто пишут «(Сплин
+            # cover)», и по склейке чужой кавер проходил как оригинал.
+            track_artist = _tokens(getattr(track, "artist", ""))
+            if not track_artist or not want_artist <= track_artist:
+                continue
+        duration = getattr(track, "duration", None)
+        if expected_duration and duration and abs(duration - expected_duration) > 60:
+            continue
+        # Без даты — в конец списка: 99999999 больше любой реальной даты.
+        ranked.append((getattr(track, "date", None) or 99999999, track))
+
+    if not ranked:
+        return None
+    ranked.sort(key=lambda item: item[0])
+    return ranked[0][1]
+
+
+def parse_ytdlp_url(stdout: str) -> str | None:
+    """Первый https-адрес в выводе `yt-dlp -g`.
+
+    Строк может быть несколько (манифест HLS, аудиодорожка) и к ним примешаны
+    предупреждения. Берём первый https: он и есть дорожка, которую запросили
+    форматом. Не-https не годится — прокси разрешает только https.
+    """
+    for line in (stdout or "").splitlines():
+        candidate = line.strip()
+        if candidate.startswith("https://"):
+            return candidate
+    return None
+
+
+# --- кэш ссылок и сам добытчик ------------------------------------------------
+
+# Сколько помним неудачу. Чаще, чем раз в пять минут, искать бессмысленно:
+# источник либо лежит, либо не знает этот трек, а повтор — это ещё один
+# двадцатисекундный всплеск CPU на единственном ядре.
+FAILURE_TTL = 300
+
+# Сколько ждём `yt-dlp`. Поиск на YouTube занимает 13–21 с, таймаут — страховка
+# от зависшего процесса, а не рабочий режим.
+YTDLP_TIMEOUT = 60.0
+
+# Сколько строк выдачи HitMo разбирать. Больше не нужно: отбор идёт по точному
+# совпадению, а каждая лишняя строка — это разбор HTML на том же ядре.
+HITMO_LIMIT = 8
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """Что нашёл источник: адрес и метаданные, без привязки к треку каталога."""
+
+    provider: str
+    url: str
+    mime: str | None = None
+    size: int | None = None
+    bitrate: int | None = None
+
+
+@dataclass(frozen=True)
+class Stream:
+    """Готовая ссылка на трек: её проксирует сервер, клиенту она не отдаётся."""
+
+    track_id: str
+    provider: str
+    url: str
+    mime: str | None = None
+    size: int | None = None
+    bitrate: int | None = None
+    expires_at: str | None = None
+
+
+class SourceError(RuntimeError):
+    """Ни один источник не дал пригодной ссылки."""
+
+
+# Неудачи живут в памяти процесса: это не данные, а тормоз перед повтором.
+# Ключ — трек, значение — момент, до которого искать не надо.
+_FAILURES: dict[str, dt.datetime] = {}
+
+# Кричали ли уже про отсутствующий `worker.hitmo`. Один ERROR на процесс.
+_MISSING_HITMO_REPORTED = False
+
+# Словарь трогают потоки запросов. Итерация `items()` без лока рвётся
+# `RuntimeError: dictionary changed size during iteration`, если сосед делает
+# `pop` — а на 1 vCPU это падение запроса, а не редкая аномалия.
+_FAILURES_LOCK = threading.Lock()
+
+# Один поиск одновременно: на 1 vCPU параллельные `yt-dlp` — это не скорость,
+# а два процесса, дерущихся за ядро. Остальные ждут здесь же.
+_RESOLVE_LOCK = threading.Lock()
+
+
+def _now() -> dt.datetime:
+    """UTC без зоны: SQLite хранит время текстом, сравнение строк — уже UTC."""
+    return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+
+
+def _cached(
+    db_path: Path,
+    track_id: str,
+    moment: dt.datetime,
+    mirrors: tuple[str, ...] | list[str],
+    cdn: tuple[str, ...] | list[str],
+) -> Stream | None:
+    """Живая ссылка из `source_streams`. Протухшую не отдаём: клиент получит 403."""
+    stamp = moment.strftime(_SQL_TIME)
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT provider, url, mime, size, bitrate, expires_at FROM source_streams "
+            "WHERE track_id = ? AND (expires_at IS NULL OR expires_at > ?) "
+            "ORDER BY last_ok_at DESC, provider",
+            (track_id, stamp),
+        ).fetchall()
+
+    for row in rows:
+        # Строка могла остаться от прежнего конфига зеркал: проксировать её нельзя.
+        if not allowed_host(row["url"], mirrors, cdn):
+            continue
+        return Stream(
+            track_id=track_id,
+            provider=row["provider"],
+            url=row["url"],
+            mime=row["mime"],
+            size=row["size"],
+            bitrate=row["bitrate"],
+            expires_at=row["expires_at"],
+        )
+    return None
+
+
+def resolve(
+    db_path: Path,
+    track_id: str,
+    artist: str,
+    title: str,
+    expected_duration: int | None = None,
+    *,
+    mirrors: tuple[str, ...] | list[str] = DEFAULT_HITMO_MIRRORS,
+    cdn: tuple[str, ...] | list[str] = DEFAULT_HITMO_CDN,
+    ytdlp_timeout: float = YTDLP_TIMEOUT,
+    now: dt.datetime | None = None,
+) -> Stream:
+    """Прямая ссылка на аудио: из кэша, иначе поиском по источникам.
+
+    Кэш читается до семафора: повторное прослушивание не должно ждать чужой
+    поиск. Внутри семафора кэш проверяется ещё раз — пока ждали, ссылку мог
+    положить соседний запрос.
+
+    `mirrors` и `cdn` — зеркала HitMo и домены его CDN из настроек: маршрут
+    передаёт их, чтобы список доменов правился через `DMU_HITMO_CDN`, а не
+    релизом.
+    """
+    moment = now or _now()
+    cached = _cached(db_path, track_id, moment, mirrors, cdn)
+    if cached is not None:
+        return cached
+
+    # Недавняя неудача — это ответ: источник не трогаем, ждём истечения TTL.
+    if _recently_failed(track_id, moment):
+        raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
+
+    # Ждём семафор только те, кому действительно надо искать.
+    with _RESOLVE_LOCK:
+        cached = _cached(db_path, track_id, moment, mirrors, cdn)
+        if cached is not None:
+            return cached
+
+        # Пока стояли в очереди, сосед уже сходил и не нашёл: второй поиск
+        # на 1 ядре — это ещё двадцать секунд ожидания без нового шанса.
+        if _recently_failed(track_id, moment):
+            raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
+
+        for provider in provider_order(artist, title):
+            try:
+                if provider == PROVIDER_HITMO:
+                    found = _resolve_hitmo(
+                        artist, title, expected_duration, mirrors=mirrors
+                    )
+                else:
+                    found = _resolve_youtube(
+                        artist, title, expected_duration, timeout=ytdlp_timeout
+                    )
+            except Exception as exc:  # noqa: BLE001 — источник неофициальный, он вправе падать
+                # Тип, а не текст: у httpx в тексте полный URL с подписью.
+                log.warning("источник %s не ответил: %s", provider, type(exc).__name__)
+                continue
+
+            if found is None:
+                continue
+            # Адрес проверяем до записи: мусор в базе потом попадёт в прокси.
+            if not allowed_host(found.url, mirrors, cdn):
+                log.warning(
+                    "источник %s предложил адрес вне allowlist: %s",
+                    provider,
+                    urlparse(found.url).hostname,
+                )
+                continue
+
+            stream = Stream(
+                track_id=track_id,
+                provider=found.provider,
+                url=found.url,
+                mime=found.mime,
+                size=found.size,
+                bitrate=found.bitrate,
+                expires_at=expires_at(found.url, now=moment),
+            )
+            if stream.expires_at is None:
+                # Ссылка уже мертва: сохранять её как свежую — значит кормить
+                # клиента 403 и переразрешать трек на каждом клике.
+                log.warning("источник %s отдал протухшую ссылку", provider)
+                continue
+            _save(db_path, stream, moment)
+            _forget_failure(track_id)
+            return stream
+
+        # Ни один источник не дал ссылки: помним это пять минут, чтобы не
+        # повторять двадцатисекундный поиск на каждый клик.
+        _remember_failure(track_id, moment)
+
+    raise SourceError(f"источник для трека {track_id} не найден")
+
+
+def _recently_failed(track_id: str, moment: dt.datetime) -> bool:
+    """Совсем недавно этот трек уже искали и не нашли."""
+    with _FAILURES_LOCK:
+        until = _FAILURES.get(track_id)
+        if until is None:
+            return False
+        if until <= moment:
+            _FAILURES.pop(track_id, None)
+            return False
+        return True
+
+
+def _forget_failure(track_id: str) -> None:
+    """Забыть неудачу: успешный поиск отменяет запрет на повтор."""
+    with _FAILURES_LOCK:
+        _FAILURES.pop(track_id, None)
+
+
+def _remember_failure(track_id: str, moment: dt.datetime) -> None:
+    """Запоминает неудачу и заодно убирает выдохшиеся: кэш не растёт вечно."""
+    with _FAILURES_LOCK:
+        stale = [key for key, until in _FAILURES.items() if until <= moment]
+        for key in stale:
+            _FAILURES.pop(key, None)
+        _FAILURES[track_id] = moment + dt.timedelta(seconds=FAILURE_TTL)
+
+
+def _save(db_path: Path, stream: Stream, moment: dt.datetime) -> None:
+    """Ссылка на провайдера одна: повторный поиск перезаписывает строку."""
+    with connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO source_streams(track_id, provider, url, mime, size, bitrate, "
+            "expires_at, last_ok_at, last_error) VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL) "
+            "ON CONFLICT(track_id, provider) DO UPDATE SET url = excluded.url, "
+            "mime = excluded.mime, size = excluded.size, bitrate = excluded.bitrate, "
+            "expires_at = excluded.expires_at, last_ok_at = excluded.last_ok_at, "
+            "last_error = NULL",
+            (
+                stream.track_id,
+                stream.provider,
+                stream.url,
+                stream.mime,
+                stream.size,
+                stream.bitrate,
+                stream.expires_at,
+                moment.strftime(_SQL_TIME),
+            ),
+        )
+
+
+def invalidate(db_path: Path, track_id: str, provider: str) -> None:
+    """Забыть ссылку провайдера: протухшую нельзя отдавать повторно.
+
+    Вызывается, когда источник ответил 403/404/410 на «живую по сроку» ссылку:
+    значит срок врёт (или ссылку отозвали), и следующий клик должен искать
+    заново, а не получать тот же отказ.
+    """
+    with connect(db_path) as conn:
+        conn.execute(
+            "DELETE FROM source_streams WHERE track_id = ? AND provider = ?",
+            (track_id, provider),
+        )
+
+
+def _hitmo_module():
+    """Модуль разбора HitMo или None, если его не привезли на сервер.
+
+    Каталог `worker/` не входит в серверную раскладку: туда копируется только
+    `worker/hitmo.py` (см. `core/deploy/layout.py`). Если файла нет, кириллица
+    уедет на YouTube с цензурной радиоверсией — поэтому это ERROR в journalctl,
+    но один на процесс: иначе лог пухнет на каждом русском треке.
+    """
+    global _MISSING_HITMO_REPORTED
+    try:
+        from worker import hitmo
+    except ImportError:
+        if not _MISSING_HITMO_REPORTED:
+            _MISSING_HITMO_REPORTED = True
+            log.error(
+                "нет модуля worker.hitmo: HitMo недоступен, кириллица уйдёт на YouTube. "
+                "Проверь раскладку деплоя (core/deploy/layout.py)"
+            )
+        return None
+    return hitmo
+
+
+def _resolve_hitmo(
+    artist: str,
+    title: str,
+    expected_duration: int | None,
+    *,
+    mirrors: tuple[str, ...] | list[str],
+) -> Candidate | None:
+    """Поиск на HitMo: разбор разметки живёт в `worker/hitmo.py`, не здесь."""
+    # Импорт внутри: `app.sources` должен собираться и без каталога `worker/`
+    # (чистые функции проверяются тестами отдельно от сети).
+    hitmo = _hitmo_module()
+    if hitmo is None:
+        return None
+
+    try:
+        tracks = hitmo.search(
+            artist, title, mirrors=mirrors or hitmo.DEFAULT_MIRRORS, limit=HITMO_LIMIT
+        )
+    except Exception as exc:  # noqa: BLE001 — неофициальный источник: капча, 5xx, таймаут
+        # Опять только тип: в тексте ошибки httpx бывает полный адрес с подписью.
+        log.warning("HitMo недоступен: %s", type(exc).__name__)
+        return None
+
+    best = pick_hitmo(tracks, artist, title, expected_duration)
+    if best is None or not best.url:
+        return None
+    return Candidate(
+        provider=PROVIDER_HITMO,
+        url=best.url,
+        mime="audio/mpeg",
+        bitrate=getattr(best, "bitrate", None),
+    )
+
+
+def ytdlp_command(query: str) -> list[str]:
+    """Команда `yt-dlp`: только адрес (`-g`), без загрузки и без файлов.
+
+    Запрос — поисковый (`ytsearch1:`): канонический id источника сервер не
+    хранит, ему нужен результат «первое подходящее». `bestaudio[ext=m4a]`
+    первым: AAC играет и в Chrome, и в Android, и в Safari, а ffmpeg на сервере
+    нет и не будет — перекодировать нечем.
+    """
+    return [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--no-playlist",
+        "--no-warnings",
+        "--quiet",
+        "--format",
+        "bestaudio[ext=m4a]/bestaudio",
+        "-g",
+        f"ytsearch1:{_SPACES.sub(' ', query or '').strip()}",
+    ]
+
+
+def _run(command: list[str], timeout: float):
+    """Подпроцесс без шелла: аргументы списком, сеть и CPU — вне event loop."""
+    return subprocess.run(
+        command, capture_output=True, text=True, timeout=timeout, check=False
+    )
+
+
+def _resolve_youtube(
+    artist: str,
+    title: str,
+    expected_duration: int | None,
+    *,
+    timeout: float,
+) -> Candidate | None:
+    """Ссылка с YouTube: отдельный процесс `yt-dlp -g`, файл не скачивается.
+
+    Длительность здесь не участвует: `-g` её не отдаёт, а гонять `ytsearch` за
+    метаданными — это ещё один поиск на том же ядре.
+    """
+    query = _SPACES.sub(" ", f"{artist} {title}").strip()
+    if not query:
+        return None
+
+    try:
+        done = _run(ytdlp_command(query), timeout)
+    except (OSError, TimeoutExpired) as exc:
+        # Текст ошибки может содержать полный адрес с подписью — в лог только тип.
+        log.warning("yt-dlp не отработал: %s", type(exc).__name__)
+        return None
+
+    if done.returncode != 0:
+        # stderr тоже грешит полными ссылками: логируем код, а не вывод.
+        log.warning("yt-dlp завершился с кодом %s", done.returncode)
+        return None
+
+    url = parse_ytdlp_url(done.stdout)
+    if url is None:
+        log.warning("yt-dlp не вернул ни одного https-адреса")
+        return None
+    return Candidate(provider=PROVIDER_YOUTUBE, url=url, mime="audio/mp4")

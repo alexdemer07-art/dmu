@@ -12,12 +12,13 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from .. import catalog, importer, wave, yandex
 from ..db import connect
 from ..sharing import visible_peer_condition
 from ..subsonic import SubsonicError, current_user
+from ..tracks import TrackCard, ensure_track
 from ..users import Principal
 
 router = APIRouter()
@@ -36,20 +37,12 @@ def _error(message: str) -> JSONResponse:
     )
 
 
-class WantItem(BaseModel):
-    """Карточка трека из каталога, которую пользователь хочет сохранить."""
+class WantItem(TrackCard):
+    """Карточка трека из каталога, которую пользователь хочет сохранить.
 
-    id: str
-    title: str
-    artist: str | None = None
-    artist_id: str | None = None
-    album: str | None = None
-    album_id: str | None = None
-    duration: int | None = None
-    explicit: bool = False
-    cover: str | None = None
-    preview: str | None = None
-    source: str = Field(default="deezer")
+    Поля — общие с `/api/play` (`tracks.TrackCard`): каталог один, разница
+    только в том, что здесь добавляются лайк и задание воркеру.
+    """
 
 
 class JobResult(BaseModel):
@@ -104,44 +97,13 @@ def _wanted_from_dict(track: dict) -> WantItem:
     )
 
 
-def _id(prefix: str, raw: str) -> str:
-    return f"{prefix}_{raw}" if raw else f"{prefix}_unknown"
-
-
 def _save_wanted(conn, item: WantItem, user_id: str) -> str:
-    """Кладём карточку в библиотеку и ставим лайк. Файла пока нет — его принесёт воркер."""
-    artist_id = _id("ar", item.artist_id or (item.artist or "").lower().replace(" ", "_"))
-    album_id = _id("al", item.album_id or (item.album or "").lower().replace(" ", "_"))
-    track_id = _id("tr", item.id)
+    """Кладём карточку в библиотеку и ставим лайк. Файла пока нет — его принесёт воркер.
 
-    conn.execute(
-        "INSERT INTO artists(id, name) VALUES(?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name",
-        (artist_id, item.artist or "Unknown artist"),
-    )
-    conn.execute(
-        "INSERT INTO albums(id, artist_id, name, cover_art) VALUES(?, ?, ?, ?) "
-        "ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
-        "cover_art = COALESCE(excluded.cover_art, albums.cover_art)",
-        (album_id, artist_id, item.album or "Unknown album", item.cover),
-    )
-    conn.execute(
-        "INSERT INTO tracks(id, album_id, artist_id, title, duration, is_uncensored) "
-        "VALUES(?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(id) DO UPDATE SET title = excluded.title, "
-        "duration = COALESCE(excluded.duration, tracks.duration)",
-        (track_id, album_id, artist_id, item.title, item.duration, 1 if item.explicit else 0),
-    )
-
-    if item.preview:
-        exists = conn.execute(
-            "SELECT 1 FROM sources WHERE track_id = ? AND provider = ? AND ref = ?",
-            (track_id, item.source, item.preview),
-        ).fetchone()
-        if exists is None:
-            conn.execute(
-                "INSERT INTO sources(track_id, provider, ref, quality) VALUES(?, ?, ?, ?)",
-                (track_id, item.source, item.preview, "preview"),
-            )
+    Каталог общий с `/api/play` (`tracks.ensure_track`); здесь добавляются ровно
+    два побочных действия «хочу сохранить»: лайк и задание на скачивание.
+    """
+    track_id = ensure_track(conn, item)
 
     conn.execute(
         "INSERT OR IGNORE INTO likes(user_id, track_id) VALUES(?, ?)", (user_id, track_id)

@@ -39,6 +39,15 @@ PASS_THROUGH_HEADERS = (
     "last-modified",
 )
 
+# Соединение с туннелем ПК. Мёртвый туннель не отвечает вообще, а `timeout=None`
+# держал такой запрос 21 с на Windows и до 127 с на Linux — для телефона это
+# «зависло». Чтение оставляем без лимита: трек играет минутами, обрывать поток
+# по времени нельзя.
+CONNECT_TIMEOUT = 3.0
+UPSTREAM_TIMEOUT = httpx.Timeout(
+    connect=CONNECT_TIMEOUT, read=None, write=CONNECT_TIMEOUT, pool=CONNECT_TIMEOUT
+)
+
 
 @dataclass(frozen=True)
 class MediaRoute:
@@ -153,7 +162,7 @@ def _track_route(request: Request, track_id: str, user_id: str) -> MediaRoute:
 
 async def _open_upstream(tunnel_url: str, url_path: str, headers: dict[str, str]):
     """Открывает поток с ПК через туннель. Вынесено, чтобы тесты могли подменить."""
-    client = httpx.AsyncClient(timeout=None)
+    client = httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT)
     request = client.build_request("GET", f"{tunnel_url}{url_path}", headers=headers)
     try:
         upstream = await client.send(request, stream=True)

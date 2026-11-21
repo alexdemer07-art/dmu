@@ -46,6 +46,7 @@ from .routes import (
     lists,
     media,
     network,
+    player,
     preview,
     rtc,
     system,
@@ -110,6 +111,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Наш API: каталог, лайки, очередь заданий, импорт, индекс сети.
     app.include_router(api.router, prefix="/api", dependencies=protected)
+    # Полный трек: карточка в каталог и звук «ПК → серверный источник».
+    app.include_router(player.router, prefix="/api", dependencies=protected)
     app.include_router(network.router, prefix="/api", dependencies=protected)
     # Превью: сервер сам берёт свежий токен Deezer и отдаёт аудио транзитом.
     app.include_router(preview.router, prefix="/api", dependencies=protected)

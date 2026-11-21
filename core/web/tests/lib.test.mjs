@@ -13,12 +13,15 @@ import {
   isShellPath,
   needsCsrf,
   pickMatched,
+  playbackFallback,
   playableQueue,
   previewUrl,
   requestHeaders,
+  streamUrl,
   subtitleFor,
   summarizeCommit,
   summarizeResolve,
+  trackCard,
   trackKey,
 } from '../lib.mjs';
 
@@ -148,17 +151,19 @@ test('subtitleFor собирает строку для трека, альбом�
   assert.equal(subtitleFor(artist, 'artists'), '9 альбомов · 1000 слушателей');
 });
 
-test('playableQueue оставляет только то, что можно проиграть', () => {
+test('playableQueue берёт все треки, а не только с превью', () => {
+  // Превью больше не условие: сервер сам достаёт полный трек, а превью — запас.
   const items = [
-    { title: 'a', preview: 'https://x/1.mp3' },
-    { title: 'b', preview: null },
-    { title: 'c' },
+    { id: 'tr_1', title: 'a', preview: 'https://x/1.mp3' },
+    { id: 'tr_2', title: 'b', preview: null },
+    { id: 'tr_3', title: 'c' },
   ];
   assert.deepEqual(
     playableQueue(items).map((item) => item.title),
-    ['a'],
+    ['a', 'b', 'c'],
   );
   assert.deepEqual(playableQueue(null), []);
+  assert.deepEqual(playableQueue([null, undefined, {}]), [], 'пустая карточка — не трек');
 });
 
 test('pickMatched берёт только найденные треки', () => {
@@ -228,4 +233,61 @@ test('previewUrl отдаёт прямую ссылку, если id не чис
     'https://cdn.example/x.mp3',
   );
   assert.equal(previewUrl(null), '');
+});
+
+// --- полный трек: /api/play → /api/stream ---------------------------------
+
+test('streamUrl собирает адрес полного трека', () => {
+  // Сервер уже ответил на /api/play: адрес берём как есть.
+  assert.equal(streamUrl({ stream: '/api/stream/tr_3135553' }), '/api/stream/tr_3135553');
+  // Трек из библиотеки: id уже наш, префикс tr_.
+  assert.equal(streamUrl({ id: 'tr_3135553' }), '/api/stream/tr_3135553');
+  // Deezer id без префикса: сначала /api/play, иначе это чужой id.
+  assert.equal(streamUrl({ id: '3135553' }), '');
+  // Чужой адрес в поле stream — не наш маршрут.
+  assert.equal(streamUrl({ stream: 'https://evil.example/x.mp3' }), '');
+  assert.equal(streamUrl({ stream: '/rest/stream.view?id=1' }), '');
+  assert.equal(streamUrl(null), '');
+});
+
+test('trackCard собирает тело запроса /api/play', () => {
+  const card = trackCard({
+    id: 'tr_3135553',
+    title: 'Романс',
+    artist: 'Сплин',
+    album: 'Гранатовый альбом',
+    duration: 205,
+    explicit: true,
+    cover: 'https://cdn.example/c.jpg',
+    preview: 'https://cdn.example/p.mp3',
+    лишнее: 'не уходит на сервер',
+  });
+
+  assert.deepEqual(card, {
+    id: '3135553',
+    title: 'Романс',
+    artist: 'Сплин',
+    album: 'Гранатовый альбом',
+    duration: 205,
+    explicit: true,
+    cover: 'https://cdn.example/c.jpg',
+    preview: 'https://cdn.example/p.mp3',
+    source: 'deezer',
+  });
+  assert.equal(trackCard({}).id, '');
+  assert.equal(trackCard({ id: 'tr_1' }).explicit, false);
+});
+
+test('ошибка полного файла даёт запасной адрес превью', () => {
+  const track = { id: 'tr_3135553', preview: 'https://cdn.example/p.mp3' };
+  const fallback = playbackFallback(track, 'источник не найден');
+
+  assert.equal(fallback.url, '/api/preview?track_id=3135553');
+  assert.match(fallback.message, /превью/);
+  assert.match(fallback.message, /источник не найден/);
+
+  // Ни превью, ни числового id — запасного адреса нет, но сообщение честное.
+  const empty = playbackFallback({ id: 'tr_unknown' }, '');
+  assert.equal(empty.url, '');
+  assert.match(empty.message, /не играется|не удалось/i);
 });
