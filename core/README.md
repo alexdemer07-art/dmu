@@ -132,6 +132,7 @@ node --test core/web/tests/lib.test.mjs
 | `POST /api/import/resolve` | подобрать каждую строку в каталоге |
 | `POST /api/import/commit` | добавить найденное в библиотеку и в очередь |
 | `POST /api/import/yandex` | забрать лайки и плейлисты по токену (необязательно) |
+| `POST /api/import/yandex/all` | забрать, подобрать и добавить за один вызов (до 60 треков) |
 | `POST /api/network/register` | регистрация узла сети, выдаёт `peer_id`; принимает `endpoint`, `tunnel_url`, `tunnel_port` |
 | `POST /api/network/{peer_id}/have` | узел сообщает, какие файлы у него есть (и пульс); `tunnel_url`/`tunnel_port` обновляют его туннель, пустой `tunnel_url` его стирает |
 | `GET /api/network/{hash}/peers` | кто онлайн и может отдать файл: `peer_id`, имя, `last_seen`; чужой `endpoint` не отдаётся |

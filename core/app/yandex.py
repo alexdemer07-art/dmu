@@ -100,11 +100,18 @@ async def playlist_tracks(token: str, limit: int = 2000) -> list[str]:
     return lines[:limit]
 
 
-async def export_lines(token: str, include_playlists: bool = True) -> list[str]:
-    """Все строки одним списком, без дублей и с сохранением порядка."""
-    lines = await liked_tracks(token)
-    if include_playlists:
-        lines.extend(await playlist_tracks(token))
+async def export_lines(
+    token: str, include_playlists: bool = True, limit: int | None = None
+) -> list[str]:
+    """Все строки одним списком, без дублей и с сохранением порядка.
+
+    `limit` — сколько строк нужно на самом деле: импорт одним действием берёт
+    максимум 60, и тогда не нужно выкачивать все плейлисты, чтобы их отбросить.
+    """
+    cap = None if limit is None else max(1, limit)
+    lines = await liked_tracks(token, 1000 if cap is None else cap)
+    if include_playlists and (cap is None or len(lines) < cap):
+        lines.extend(await playlist_tracks(token, 2000 if cap is None else cap))
     seen: set[str] = set()
     unique: list[str] = []
     for line in lines:
@@ -113,4 +120,4 @@ async def export_lines(token: str, include_playlists: bool = True) -> list[str]:
             continue
         seen.add(key)
         unique.append(line)
-    return unique
+    return unique[:cap] if cap is not None else unique

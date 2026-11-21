@@ -90,6 +90,8 @@ class CommitRequest(BaseModel):
 class YandexRequest(BaseModel):
     token: str
     include_playlists: bool = True
+    # Сколько треков брать за вызов. Верхняя граница — YANDEX_LIMIT.
+    limit: int = 60
 
 
 def _wanted_from_dict(track: dict) -> WantItem:
@@ -359,6 +361,11 @@ def import_commit(
     return {"status": "ok", "added": summary["added"], "skipped": summary["skipped"], "queued": queued}
 
 
+# Сколько треков забираем из Яндекса за один вызов импорта. Столько же, сколько
+# у ручного пути: 60 строк — это уже 60 заданий в очереди.
+YANDEX_LIMIT = 60
+
+
 @router.post("/import/yandex")
 async def import_yandex(body: YandexRequest) -> object:
     token = body.token.strip()
@@ -370,6 +377,54 @@ async def import_yandex(body: YandexRequest) -> object:
         return _error(str(exc))
 
     return {"status": "ok", "total": len(lines), "text": "\n".join(lines)}
+
+
+@router.post("/import/yandex/all")
+async def import_yandex_all(
+    request: Request, body: YandexRequest, user: Principal = Depends(current_user)
+) -> object:
+    """Яндекс одним действием: забрать, подобрать в каталоге и добавить в библиотеку.
+
+    Ручной путь — три запроса (`yandex` → `resolve` → `commit`); здесь те же шаги
+    вызваны подряд тем же кодом, поэтому результат совпадает с ним. Отчёт говорит
+    сразу, сколько строк забрали, сколько нашлось и сколько встало в очередь.
+    """
+    token = body.token.strip()
+    if not token:
+        raise SubsonicError(10, "Нужен токен Яндекс Музыки")
+
+    limit = max(1, min(body.limit, YANDEX_LIMIT))
+    try:
+        raw = await yandex.export_lines(token, body.include_playlists, limit)
+    except yandex.YandexError as exc:
+        return _error(str(exc))
+
+    parsed = importer.parse_text("\n".join(raw))[:limit]
+    if not parsed:
+        raise SubsonicError(10, "Яндекс ничего не вернул: лайки и плейлисты пусты")
+
+    results = await importer.resolve(request.app.state.settings.db_path, parsed)
+    tracks = [item["track"] for item in results if item["matched"]]
+
+    with connect(request.app.state.settings.db_path) as conn:
+        summary = importer.commit(
+            conn,
+            tracks,
+            lambda c, track: _save_wanted(c, _wanted_from_dict(track), user.user_id),
+        )
+        queued = conn.execute(
+            "SELECT COUNT(*) AS n FROM jobs WHERE state = 'pending' AND user_id = ?",
+            (user.user_id,),
+        ).fetchone()["n"]
+
+    return {
+        "status": "ok",
+        "lines": len(parsed),
+        "resolved": len(tracks),
+        "added": summary["added"],
+        "queued": queued,
+        "missed": len(parsed) - len(tracks),
+    }
 
 
 @router.delete("/want/{track_id}")

@@ -8,7 +8,7 @@
 // Список путей совпадает с `SHELL_PATHS` из `lib.mjs` — совпадение проверяет
 // `core/tests/test_pwa.py`, чтобы оболочка не «потерялась» при переименовании.
 
-const VERSION = 'dmu-shell-v8';
+const VERSION = 'dmu-shell-v9';
 const SHELL = [
   '/',
   '/index.html',

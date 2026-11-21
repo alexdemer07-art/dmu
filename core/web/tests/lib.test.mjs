@@ -32,6 +32,7 @@ import {
   subtitleFor,
   summarizeCommit,
   summarizeResolve,
+  summarizeYandexImport,
   trackCard,
   trackKey,
   warmCards,
@@ -207,6 +208,22 @@ test('summarizeCommit сообщает о добавленном и очеред
   const summary = summarizeCommit({ added: 5, queued: 12 });
   assert.equal(summary.text, 'Добавлено 5, в очереди 12');
   assert.equal(summarizeCommit({}).added, 0);
+});
+
+test('summarizeYandexImport собирает отчёт одним действием', () => {
+  const summary = summarizeYandexImport({ lines: 60, resolved: 41, added: 41, queued: 41, missed: 19 });
+  assert.equal(summary.missed, 19);
+  assert.equal(
+    summary.text,
+    'Забрано 60, найдено 41, добавлено 41, в очереди 41, не найдено 19',
+  );
+
+  const perfect = summarizeYandexImport({ lines: 3, resolved: 3, added: 3, queued: 3, missed: 0 });
+  assert.doesNotMatch(perfect.text, /не найдено/);
+
+  // Сервер не прислал missed — считаем сами, чтобы строка не врала.
+  assert.equal(summarizeYandexImport({ lines: 4, resolved: 1 }).missed, 3);
+  assert.equal(summarizeYandexImport({}).lines, 0);
 });
 
 test('isShellPath: оболочка кэшируется, данные — нет', () => {

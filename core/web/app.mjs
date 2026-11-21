@@ -22,6 +22,7 @@ import {
   subtitleFor,
   summarizeCommit,
   summarizeResolve,
+  summarizeYandexImport,
   trackCard,
   trackKey,
   warmCards,
@@ -559,21 +560,25 @@ function subtitleNow(item) {
 }
 
 /**
- * Играет трек по порядку: локальная копия → превью → полный поток.
+ * Играет трек по порядку: превью (сразу) → локальная копия → полный поток.
  *
- * Превью здесь не «откат», а способ дать звук сразу: клик → ~секунда → играет
- * 30-секундный фрагмент, а сервер в это время ищет полный трек. Без этого
- * человек 20 секунд смотрел на «ищу трек…» и решал, что всё сломалось.
+ * Порядок запуска важен не для UX, а для браузера: первый `play()` обязан
+ * случиться в том же тике, что и касание. Любой `await` до него (чтение
+ * IndexedDB, запрос к серверу) «сжигает» жест, и на телефоне звук молча
+ * блокируется — ровно это и выглядело как «нажал, а ничего не играет».
  */
 async function startTrack(item) {
   current = item;
   showPlayer(item);
-  $('psub').textContent = 'ищу трек…';
   clearObjectUrl();
   stopWarm();
   audio.dataset.stage = '';
 
-  // 1. Любимый трек с копией на устройстве играет вообще без сети.
+  // 0. Звук сразу: превью, пока не знаем, есть ли копия и найдётся ли трек.
+  const previewed = playbackPlan(item)[0] === 'preview' && startPreview(item);
+  if (!previewed) $('psub').textContent = 'ищу трек…';
+
+  // 1. Любимый трек с копией на устройстве важнее превью: играет без сети.
   let local = null;
   try {
     local = await getFavorite(favoriteKey(item));
@@ -588,19 +593,34 @@ async function startTrack(item) {
     audio.dataset.stage = 'local';
     $('psub').textContent = `${subtitleNow(item)} · офлайн-копия`;
     audio.src = objectUrl;
-    audio.play().catch(() => toast('Браузер не дал воспроизвести, нажми ещё раз'));
+    playOrAsk();
     toast('Играет офлайн-копия');
     return;
   }
 
-  // 2. Есть превью — начинаем с него, полный трек догружается следом.
-  const plan = playbackPlan(item);
-  if (plan[0] === 'preview' && startPreview(item)) {
+  if (previewed) {
     prepareFull(item);
     return;
   }
 
   await playStream(item);
+}
+
+/**
+ * Запускает звук и, если браузер не дал, честно просит ещё одно касание.
+ *
+ * Молчаливое `.catch(() => {})` — худшее, что можно сделать: человек видит
+ * «нажал и тишина» и не понимает, что от него хотят.
+ */
+function playOrAsk() {
+  const attempt = audio.play();
+  if (!attempt || typeof attempt.catch !== 'function') return;
+  attempt.catch((error) => {
+    const blocked = error && (error.name === 'NotAllowedError' || error.name === 'AbortError');
+    if (!blocked) return;
+    $('psub').textContent = 'нажми на плеер ещё раз: браузер ждёт касания';
+    toast('Браузер заблокировал звук: нажми ещё раз');
+  });
 }
 
 /**
@@ -621,14 +641,14 @@ function stopWarm() {
   warm = null;
 }
 
-/** Превью в основном плеере: звук без ожидания поиска. */
+/** Превью в основном плеере: звук без ожидания поиска и без потери касания. */
 function startPreview(item) {
   const url = previewUrl(item);
   if (!url) return false;
   audio.dataset.stage = 'preview';
   $('psub').textContent = `${subtitleNow(item)} · превью, ищу полный трек…`;
   audio.src = url;
-  audio.play().catch(() => {});
+  playOrAsk();
   return true;
 }
 
@@ -681,7 +701,7 @@ function swapWhenReady(item, url) {
           }
         }
         if (wasPlaying) {
-          audio.play().catch(() => toast('Браузер не дал воспроизвести, нажми ещё раз'));
+          playOrAsk();
         }
       };
 
@@ -711,7 +731,7 @@ async function playStream(item, reason = '') {
     if (!url) throw new Error('сервер не дал адрес трека');
     $('psub').textContent = subtitleNow(item);
     audio.src = url;
-    audio.play().catch(() => toast('Браузер не дал воспроизвести, нажми ещё раз'));
+    playOrAsk();
   } catch (err) {
     if (current !== item) return;
     fallbackToPreview(item, reason || err.message);
@@ -728,7 +748,7 @@ function fallbackToPreview(item, reason) {
     return;
   }
   audio.src = url;
-  audio.play().catch(() => {});
+  playOrAsk();
   toast(message);
 }
 
@@ -775,8 +795,15 @@ audio.addEventListener('play', () => {
 });
 
 $('ptoggle').addEventListener('click', () => {
-  if (audio.paused) audio.play();
+  if (audio.paused) playOrAsk();
   else audio.pause();
+});
+
+// Касание по полосе плеера — ещё один шанс включить звук, если браузер
+// заблокировал автозапуск. На телефоне это штатная ситуация, а не сбой.
+$('player').addEventListener('click', (event) => {
+  if (event.target.closest('#ptoggle')) return;
+  if (audio.paused && audio.src) playOrAsk();
 });
 
 let searchTimer;
@@ -968,21 +995,24 @@ $('importCommit').addEventListener('click', async () => {
   }
 });
 
-$('yandexFetch').addEventListener('click', async () => {
+$('yandexImport').addEventListener('click', async () => {
   const token = $('yandexToken').value.trim();
   if (!token) {
     toast('Вставь токен или оставь блок пустым — импорт списком работает без него');
     return;
   }
   try {
-    importReport('Читаю Яндекс Музыку…');
-    const res = await api('import/yandex', {
+    // Один запрос вместо трёх: сервер сам забирает лайки, ищет их в каталоге
+    // и ставит найденное в очередь. Токен в поле больше не нужен.
+    importReport('Импортирую из Яндекса: забираю, ищу, добавляю…');
+    const res = await api('import/yandex/all', {
       method: 'POST',
-      body: { token, include_playlists: $('yandexPlaylists').checked },
+      body: { token, include_playlists: $('yandexPlaylists').checked, limit: 60 },
     });
-    $('importText').value = res.text || '';
     $('yandexToken').value = '';
-    importReport(`Забрано из Яндекса: ${res.total}. Теперь «Найти в каталоге».`);
+    importReport(summarizeYandexImport(res).text);
+    await loadLikes();
+    toast('Готово, задачи в очереди');
   } catch (err) {
     importReport('');
     toast(err.message);

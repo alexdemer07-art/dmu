@@ -182,15 +182,16 @@
     </div>
 
     <details class="panel yandex">
-      <summary>Забрать из Яндекс Музыки <span class="opt">необязательно</span></summary>
+      <summary>Импортировать из Яндекс Музыки <span class="opt">необязательно</span></summary>
       <p class="panel-hint">
         Нужно только если у тебя есть аккаунт Яндекс Музыки. Подписка Плюс не требуется.
-        Токен используется один раз и не сохраняется на сервере.
+        Токен используется один раз и не сохраняется на сервере. Одно нажатие: заберём лайки,
+        найдём их в каталоге и поставим в очередь — до 60 треков за раз.
       </p>
       <input id="yandexToken" type="password" placeholder="OAuth-токен Яндекса" autocomplete="off">
       <label class="check"><input type="checkbox" id="yandexPlaylists" checked> вместе с плейлистами</label>
       <div class="panel-actions">
-        <button class="ghost" id="yandexFetch">Забрать список в поле выше</button>
+        <button class="primary small" id="yandexImport">Импортировать из Яндекса</button>
       </div>
     </details>
 

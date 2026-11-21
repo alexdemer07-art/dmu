@@ -423,6 +423,27 @@ export function summarizeCommit(result) {
   return { added, queued, text: `Добавлено ${added}, в очереди ${queued}` };
 }
 
+/** Отчёт по импорту из Яндекса одним действием: забрали, нашли, добавили, в очереди. */
+export function summarizeYandexImport(result) {
+  const lines = Number(result?.lines) || 0;
+  const resolved = Number(result?.resolved) || 0;
+  const added = Number(result?.added) || 0;
+  const queued = Number(result?.queued) || 0;
+  const missed = Number.isFinite(Number(result?.missed))
+    ? Math.max(0, Number(result.missed))
+    : Math.max(0, lines - resolved);
+  return {
+    lines,
+    resolved,
+    added,
+    queued,
+    missed,
+    text:
+      `Забрано ${lines}, найдено ${resolved}, добавлено ${added}, в очереди ${queued}` +
+      (missed > 0 ? `, не найдено ${missed}` : ''),
+  };
+}
+
 /**
  * Что можно поставить в очередь: любой трек, у которого есть id.
  *
