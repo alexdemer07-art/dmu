@@ -99,6 +99,21 @@ def test_warm_endpoint_without_tracks_does_nothing(client, monkeypatch):
     assert called == [], "пустой список не должен запускать фоновую работу"
 
 
+def test_warm_endpoint_reaches_the_real_warmup(client, monkeypatch):
+    """Фоновая задача получает настройки и карточки: проверяем сквозную проводку."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        sources,
+        "resolve",
+        lambda db_path, track_id, *a, **k: (calls.append(track_id), stream(track_id))[1],
+    )
+
+    body = client.post("/api/warm", params=auth(), json={"tracks": [card(0)]}).json()
+
+    assert body["queued"] == 1
+    assert calls == ["tr_1000"], "карточка должна дойти до поиска под нашим id"
+
+
 # --- сам прогрев -----------------------------------------------------------
 
 
