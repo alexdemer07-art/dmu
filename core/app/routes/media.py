@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -25,6 +27,8 @@ from ..subsonic import SubsonicError, current_user, fail
 from ..users import Principal
 
 router = APIRouter()
+
+log = logging.getLogger("dmu.core.media")
 
 # Домены, обложки с которых сервер скачивает сам. Список узкий осознанно:
 # `getCoverArt` с произвольным адресом — это открытый прокси картинок на слабом VPS.
@@ -47,6 +51,11 @@ CONNECT_TIMEOUT = 3.0
 UPSTREAM_TIMEOUT = httpx.Timeout(
     connect=CONNECT_TIMEOUT, read=None, write=CONNECT_TIMEOUT, pool=CONNECT_TIMEOUT
 )
+
+# Сколько ждём ПК, прежде чем честно сказать клиенту «не ответил». Тот же лимит
+# у `/api/stream` (см. `player.PEER_TIMEOUT`): один сервер не должен вести себя
+# по-разному с браузером и с Subsonic-клиентом.
+PEER_TIMEOUT = 5.0
 
 
 @dataclass(frozen=True)
@@ -166,9 +175,13 @@ async def _open_upstream(tunnel_url: str, url_path: str, headers: dict[str, str]
     request = client.build_request("GET", f"{tunnel_url}{url_path}", headers=headers)
     try:
         upstream = await client.send(request, stream=True)
-    except httpx.HTTPError as exc:
+    except BaseException as exc:
+        # `BaseException`, а не `HTTPError`: таймаут маршрута отменяет попытку
+        # через `CancelledError`, и клиент иначе остался бы открытым.
         await client.aclose()
-        raise SubsonicError(0, f"PC is offline or tunnel is down: {exc}") from exc
+        if isinstance(exc, httpx.HTTPError):
+            raise SubsonicError(0, f"PC is offline or tunnel is down: {exc}") from exc
+        raise
     return client, upstream
 
 
@@ -216,7 +229,16 @@ async def stream(
 ) -> object:
     if not id:
         raise SubsonicError(10, "Required parameter is missing: id")
-    return await _proxy(request, id, "stream", user)
+    try:
+        return await asyncio.wait_for(
+            _proxy(request, id, "stream", user), timeout=PEER_TIMEOUT
+        )
+    except TimeoutError:
+        # Мёртвый туннель не должен держать Subsonic-клиент: он ждёт ответа
+        # точки, а не «загрузки». Серверного источника здесь нет — `/rest`
+        # по-прежнему отдаёт только файл с ПК.
+        log.debug("трек %s: туннель не ответил за %.1f с", id, PEER_TIMEOUT)
+        raise SubsonicError(0, "PC did not answer in time") from None
 
 
 @router.get("/download.view")

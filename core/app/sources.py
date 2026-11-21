@@ -407,6 +407,11 @@ def resolve(
     raise SourceError(f"источник для трека {track_id} не найден")
 
 
+def is_resolving() -> bool:
+    """Идёт ли сейчас поиск. По этому признаку фон уступает человеку."""
+    return _RESOLVE_LOCK.locked()
+
+
 def _recently_failed(track_id: str, moment: dt.datetime) -> bool:
     """Совсем недавно этот трек уже искали и не нашли."""
     with _FAILURES_LOCK:

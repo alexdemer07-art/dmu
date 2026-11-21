@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 import time
 from pathlib import Path
@@ -147,7 +148,7 @@ def source(monkeypatch):
 
     async def fake_open(url: str, headers: dict[str, str]):
         calls["opened"].append((url, dict(headers)))
-        return FakeClient(), FakeUpstream()
+        return FakeUpstream()
 
     monkeypatch.setattr(player, "_resolve_source", fake_resolve)
     monkeypatch.setattr(player, "_open_source", fake_open)
@@ -238,7 +239,7 @@ def test_range_is_forwarded(client, monkeypatch):
 
     async def fake_open(url: str, headers: dict[str, str]):
         opened.append((url, dict(headers)))
-        return FakeClient(), FakeUpstream(
+        return FakeUpstream(
             206,
             chunks=(b"ID",),
             headers={"content-type": "audio/mpeg", "content-range": "bytes 0-1/100"},
@@ -273,7 +274,7 @@ def test_expired_url_is_resolved_once(client, settings, monkeypatch):
     async def fake_open(url: str, headers: dict[str, str]):
         opened.append(url)
         status = 403 if url == old else 200
-        return FakeClient(), FakeUpstream(status, chunks=(b"OK",))
+        return FakeUpstream(status, chunks=(b"OK",))
 
     monkeypatch.setattr(player, "_resolve_source", fake_resolve)
     monkeypatch.setattr(player, "_open_source", fake_open)
@@ -309,7 +310,7 @@ def test_foreign_url_is_not_proxied(client, monkeypatch):
 
     async def fake_open(url: str, headers: dict[str, str]):
         opened.append(url)
-        return FakeClient(), FakeUpstream()
+        return FakeUpstream()
 
     monkeypatch.setattr(player, "_resolve_source", fake_resolve)
     monkeypatch.setattr(player, "_open_source", fake_open)
@@ -329,7 +330,7 @@ def test_redirect_to_foreign_host_is_not_followed(client, monkeypatch):
 
     async def fake_open(url: str, headers: dict[str, str]):
         opened.append(url)
-        return FakeClient(), FakeUpstream(
+        return FakeUpstream(
             302, headers={"location": "https://evil.example/x.mp3"}
         )
 
@@ -353,8 +354,8 @@ def test_redirect_to_cdn_is_followed(client, monkeypatch):
     async def fake_open(url: str, headers: dict[str, str]):
         opened.append(url)
         if url == SOURCE_URL:
-            return FakeClient(), FakeUpstream(302, headers={"location": cdn})
-        return FakeClient(), FakeUpstream(chunks=(b"CDN",))
+            return FakeUpstream(302, headers={"location": cdn})
+        return FakeUpstream(chunks=(b"CDN",))
 
     monkeypatch.setattr(player, "_resolve_source", fake_resolve)
     monkeypatch.setattr(player, "_open_source", fake_open)
@@ -363,6 +364,178 @@ def test_redirect_to_cdn_is_followed(client, monkeypatch):
 
     assert response.content == b"CDN"
     assert opened == [SOURCE_URL, cdn]
+
+
+# --- повтор: общий клиент и кэш конечного адреса CDN -------------------------
+
+
+@pytest.fixture(autouse=True)
+def _clean_player_cache(monkeypatch):
+    """Общий клиент и кэш адресов живут в модуле: тесты не должны их наследовать."""
+    monkeypatch.setattr(player, "_FINAL", {}, raising=False)
+    monkeypatch.setattr(player, "_CLIENT", None, raising=False)
+    monkeypatch.setattr(player, "_CLIENT_LOOP", None, raising=False)
+
+
+def _fake_resolve(stream_url: str = SOURCE_URL):
+    async def resolve(_settings, track: str) -> sources.Stream:
+        return sources.Stream(
+            track_id=track, provider="hitmo", url=stream_url, mime="audio/mpeg"
+        )
+
+    return resolve
+
+
+def test_shared_client_is_reused_between_requests(monkeypatch):
+    """Повтор не поднимает новый клиент: TLS-рукопожатие платится один раз."""
+    created: list = []
+
+    class Client:
+        def __init__(self, **kwargs) -> None:
+            self.closed = False
+            created.append(self)
+
+        @property
+        def is_closed(self) -> bool:
+            return self.closed
+
+        def build_request(self, *args, **kwargs):
+            return object()
+
+        async def send(self, request, stream=True):
+            return FakeUpstream()
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(player.httpx, "AsyncClient", Client)
+
+    async def scenario() -> None:
+        first = await player._open_source(SOURCE_URL, {})
+        second = await player._open_source(SOURCE_URL, {})
+        await first.aclose()
+        await second.aclose()
+
+    asyncio.run(scenario())
+
+    assert len(created) == 1, "клиент должен переиспользоваться"
+    assert created[0].closed is False, "между запросами общий клиент не закрываем"
+
+
+def test_aclose_client_closes_the_shared_one(monkeypatch):
+    """Остановка сервиса закрывает пул: иначе uvicorn ругается на живые сокеты."""
+    closed: list[bool] = []
+
+    class Client:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        @property
+        def is_closed(self) -> bool:
+            return False
+
+        def build_request(self, *args, **kwargs):
+            return object()
+
+        async def send(self, request, stream=True):
+            return FakeUpstream()
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(player.httpx, "AsyncClient", Client)
+
+    async def scenario() -> None:
+        await player._open_source(SOURCE_URL, {})
+        await player.aclose_client()
+
+    asyncio.run(scenario())
+
+    assert closed == [True]
+
+
+def test_final_url_cache_skips_redirect(client, monkeypatch):
+    """Второй клик идёт прямо на CDN: цепочка редиректов уже известна."""
+    cdn = "https://cdn12.deliciousoranges.com/get/music/20250812/x.mp3"
+    opened: list[str] = []
+
+    async def fake_open(url: str, headers: dict[str, str]):
+        opened.append(url)
+        if url == SOURCE_URL:
+            return FakeUpstream(302, headers={"location": cdn})
+        return FakeUpstream(chunks=(b"CDN",))
+
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", fake_open)
+
+    assert client.get("/api/stream/tr_1", params=auth()).content == b"CDN"
+    assert client.get("/api/stream/tr_1", params=auth()).content == b"CDN"
+
+    assert opened == [SOURCE_URL, cdn, cdn], "повтор не должен заново идти через зеркало"
+
+
+def test_stale_final_url_is_refreshed(client, monkeypatch):
+    """Кэш адреса не вечный: CDN ответил 403 — идём полной цепочкой и запоминаем заново."""
+    cdn = "https://cdn12.deliciousoranges.com/get/music/20250812/x.mp3"
+    opened: list[str] = []
+    visits = {"cdn": 0}
+
+    async def fake_open(url: str, headers: dict[str, str]):
+        opened.append(url)
+        if url == SOURCE_URL:
+            return FakeUpstream(302, headers={"location": cdn})
+        visits["cdn"] += 1
+        if visits["cdn"] == 2:
+            return FakeUpstream(403, chunks=())
+        return FakeUpstream(chunks=(b"CDN",))
+
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", fake_open)
+
+    assert client.get("/api/stream/tr_1", params=auth()).content == b"CDN"
+    assert client.get("/api/stream/tr_1", params=auth()).content == b"CDN"
+
+    assert opened == [SOURCE_URL, cdn, cdn, SOURCE_URL, cdn]
+    assert player.cached_final(SOURCE_URL) == cdn, "после обновления адрес снова запомнен"
+
+
+def test_cached_final_outside_allowlist_is_ignored(client, monkeypatch):
+    """Чужой адрес в кэше — это не повод стать открытым прокси."""
+    opened: list[str] = []
+
+    async def fake_open(url: str, headers: dict[str, str]):
+        opened.append(url)
+        return FakeUpstream(chunks=(b"ID3",))
+
+    player.remember_final(SOURCE_URL, "https://evil.example/x.mp3")
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", fake_open)
+
+    assert client.get("/api/stream/tr_1", params=auth()).content == b"ID3"
+    assert opened == [SOURCE_URL], "кэш с чужим хостом должен быть проигнорирован"
+
+
+def test_final_url_cache_expires():
+    """Протухший адрес не отдаём: CDN меняет ссылки, а 403 клиенту не нужен."""
+    now = dt.datetime(2026, 11, 21, 12, 0, 0)
+    player.remember_final(SOURCE_URL, "https://cdn12.deliciousoranges.com/x.mp3", now=now)
+
+    fresh = player.cached_final(SOURCE_URL, now=now + dt.timedelta(minutes=1))
+    assert fresh == "https://cdn12.deliciousoranges.com/x.mp3"
+
+    stale = player.cached_final(SOURCE_URL, now=now + dt.timedelta(seconds=player.FINAL_URL_TTL + 1))
+    assert stale is None
+    assert player.cached_final("https://ru.hitmoz.org/other.mp3", now=now) is None
+
+
+def test_remember_final_ignores_useless_pairs():
+    """Запоминать нечего, если адрес не изменился: лишняя память и лишний риск."""
+    now = dt.datetime(2026, 11, 21, 12, 0, 0)
+    player.remember_final(SOURCE_URL, SOURCE_URL, now=now)
+    assert player.cached_final(SOURCE_URL, now=now) is None
+
+    player.remember_final("", "https://cdn12.deliciousoranges.com/x.mp3", now=now)
+    assert player.cached_final("", now=now) is None
 
 
 # --- 18. источника нет — код 70 -----------------------------------------------
@@ -433,7 +606,7 @@ def test_configured_mirror_is_used(tmp_path, secret_key, monkeypatch):
 
     async def fake_open(url: str, headers: dict[str, str]):
         seen.setdefault("opened", []).append(url)
-        return FakeClient(), FakeUpstream(chunks=(b"MIRROR",))
+        return FakeUpstream(chunks=(b"MIRROR",))
 
     monkeypatch.setattr(sources, "_resolve_hitmo", fake_hitmo)
     monkeypatch.setattr(sources, "_resolve_youtube", lambda *a, **k: None)
@@ -493,11 +666,60 @@ def test_dead_peer_tunnel_falls_back_to_source(client, settings, source, monkeyp
     assert elapsed < 1.0, f"запрос держался {elapsed:.1f} с"
 
 
+def test_rest_stream_gives_up_on_hanging_tunnel(client, settings, monkeypatch):
+    """Subsonic-клиент тоже не должен висеть на мёртвом туннеле.
+
+    `/api/stream` уже уходил в серверный источник по таймауту, а `/rest/stream`
+    ждал ПК до конца connect-timeout и дольше — Tempus всё это время показывал
+    «загрузка».
+    """
+    _give_peer_a_file(settings)
+
+    async def hanging_open(tunnel_url: str, url_path: str, headers: dict[str, str]):
+        await asyncio.sleep(5)
+        return FakeClient(), FakeUpstream(chunks=(b"PEER",))
+
+    monkeypatch.setattr(media, "_open_upstream", hanging_open)
+    monkeypatch.setattr(media, "PEER_TIMEOUT", 0.05)
+
+    started = time.monotonic()
+    body = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}).json()
+    elapsed = time.monotonic() - started
+
+    assert body["subsonic-response"]["error"]["code"] == 0
+    assert elapsed < 1.0, f"запрос держался {elapsed:.1f} с"
+
+
+def test_open_upstream_closes_client_on_cancel(monkeypatch):
+    """Отмена по таймауту не оставляет открытый клиент туннеля."""
+    closed: list[bool] = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def build_request(self, *args, **kwargs):
+            return object()
+
+        async def send(self, request, stream=True):
+            raise asyncio.CancelledError()
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(media.httpx, "AsyncClient", Client)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(media._open_upstream("http://127.0.0.1:1", "/stream/tr_1", {}))
+
+    assert closed == [True], "клиент туннеля остался висеть"
+
+
 def test_open_upstream_passes_connect_timeout(monkeypatch):
     """У клиента туннеля обязан быть конечный connect-timeout, а чтение — без.
 
     Без этого `httpx` ждёт мёртвый туннель дефолтные 5 с на каждом адресе, а с
-    `timeout=None` — до 127 с; `wait_for` в маршруте спасает только `/api`.
+    `timeout=None` — до 127 с; `wait_for` в маршруте спасает только часть пути.
     """
     recorded: dict = {}
 
@@ -557,7 +779,7 @@ def test_configured_cdn_is_used(tmp_path, secret_key, monkeypatch):
 
     async def fake_open(url: str, headers: dict[str, str]):
         calls["opened"].append(url)
-        return FakeClient(), FakeUpstream(chunks=(b"CDN",))
+        return FakeUpstream(chunks=(b"CDN",))
 
     monkeypatch.setattr(sources, "_resolve_hitmo", fake_hitmo)
     monkeypatch.setattr(sources, "_resolve_youtube", lambda *a, **k: None)
@@ -612,13 +834,22 @@ def test_source_error_hides_signed_url(monkeypatch):
         assert leak not in message, f"в ответ утекло: {leak}"
 
 
-def test_open_source_closes_client_on_cancel(monkeypatch):
-    """Отмена (`asyncio.wait_for`) не должна оставлять открытый клиент туннеля."""
+def test_open_source_keeps_shared_client_on_cancel(monkeypatch):
+    """Отмена (`asyncio.wait_for`) не должна закрывать общий клиент источника.
+
+    Раньше клиент создавался на запрос и его закрывали здесь же. Теперь он один
+    на процесс: закрыть его на отмене — значит обнулить пул соединений и снова
+    платить TLS на следующем клике.
+    """
     closed: list[bool] = []
 
     class Client:
         def __init__(self, **kwargs) -> None:
             pass
+
+        @property
+        def is_closed(self) -> bool:
+            return False
 
         def build_request(self, *args, **kwargs):
             return object()
@@ -634,16 +865,20 @@ def test_open_source_closes_client_on_cancel(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(player._open_source(SOURCE_URL, {}))
 
-    assert closed == [True], "клиент туннеля остался висеть"
+    assert closed == [], "общий клиент не закрываем на отмене одного запроса"
 
 
-def test_open_source_closes_client_on_http_error(monkeypatch):
-    """Обычная ошибка сети тоже закрывает клиент — и не пересказывает URL."""
+def test_open_source_keeps_shared_client_on_http_error(monkeypatch):
+    """Сетевая ошибка не закрывает общий клиент — и не пересказывает URL."""
     closed: list[bool] = []
 
     class Client:
         def __init__(self, **kwargs) -> None:
             pass
+
+        @property
+        def is_closed(self) -> bool:
+            return False
 
         def build_request(self, *args, **kwargs):
             return object()
@@ -659,7 +894,7 @@ def test_open_source_closes_client_on_http_error(monkeypatch):
     with pytest.raises(SubsonicError):
         asyncio.run(player._open_source(SOURCE_URL, {}))
 
-    assert closed == [True]
+    assert closed == []
 
 
 # --- CSRF: `/api/play` — не-GET под cookie ------------------------------------

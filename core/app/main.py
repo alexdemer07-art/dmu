@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -57,6 +58,19 @@ from .users import bootstrap_user
 logger = logging.getLogger("dmu.core")
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Остановка закрывает общий keep-alive клиент источника.
+
+    Иначе uvicorn оставляет живые сокеты и пишет предупреждения: пул соединений
+    с зеркалом и CDN — это ресурс, который надо отдать явно.
+    """
+    try:
+        yield
+    finally:
+        await player.aclose_client()
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     init_db(settings.db_path)
@@ -64,7 +78,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Дальше окружение пароль не переписывает — пользователи живут в базе.
     bootstrap_user(settings)
 
-    app = FastAPI(title="DMU core", version="0.1.0", docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="DMU core",
+        version="0.1.0",
+        docs_url=None,
+        redoc_url=None,
+        lifespan=_lifespan,
+    )
     app.state.settings = settings
     # Лимиты попыток живут на приложении, а не в модуле: у каждого процесса
     # свой счётчик, и рестарт сервиса честно начинает с чистого листа.

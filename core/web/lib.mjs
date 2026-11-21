@@ -158,6 +158,21 @@ export function trackCard(item) {
 }
 
 /**
+ * Карточки первых треков для прогрева: сервер заранее ищет их ссылки.
+ *
+ * `limit` по умолчанию совпадает с `player.WARM_LIMIT` на сервере, но истина
+ * там: сервер всё равно обрежет список. Мусор без id прогревать нечем.
+ */
+export function warmCards(items, limit = 3) {
+  const max = Number.isFinite(limit) ? Math.floor(limit) : 0;
+  if (max <= 0) return [];
+  return (items || [])
+    .filter((item) => item && item.id)
+    .slice(0, max)
+    .map(trackCard);
+}
+
+/**
  * Что играть, если полный трек не отдался: превью и честное сообщение.
  *
  * Откат обязателен: источник может не найтись, а 30 секунд лучше тишины.
@@ -218,6 +233,81 @@ export function favoriteSource(cachedUrl, streamUrl) {
   if (cachedUrl) return { kind: 'local', url: cachedUrl };
   if (streamUrl) return { kind: 'stream', url: streamUrl };
   return { kind: 'none', url: '' };
+}
+
+/**
+ * Сколько копий докачивать за один заход.
+ *
+ * Не «все сразу»: на 1 vCPU каждый поток — это поиск источника и всплеск
+ * памяти, а на телефоне — ещё и трафик. Остальные докачаются в следующий
+ * заход, когда человек снова откроет приложение.
+ */
+export const AUTOSAVE_LIMIT = 3;
+
+/**
+ * Байт в секунду для оценки размера копии.
+ *
+ * 320 кбит/с — это 40 000 Б/с; берём 48 000, чтобы теги, заголовки и разброс
+ * битрейта не превращали проверку места в формальность.
+ */
+const COPY_BYTES_PER_SECOND = 48000;
+
+/** Оценка размера копии по длительности. Мусор и пустое — 0 (значит «неизвестно»). */
+export function estimateCopySize(duration) {
+  if (typeof duration !== 'number' || !Number.isFinite(duration) || duration <= 0) return 0;
+  return Math.round(duration * COPY_BYTES_PER_SECOND);
+}
+
+/**
+ * Можно ли докачивать копии без спроса прямо сейчас.
+ *
+ * Правило простое: чужой трафик и режим экономии — это решение человека, а не
+ * наше. `connection` — `navigator.connection`, которого может не быть (Firefox,
+ * Safari): тогда не мешаем и считаем, что сеть обычная.
+ */
+export function copyDownloadAllowed(connection, online = true) {
+  if (online === false) return false;
+  if (!connection || typeof connection !== 'object') return true;
+  if (connection.saveData) return false;
+
+  const type = String(connection.type || '').toLowerCase();
+  if (type === 'cellular' || type === 'none') return false;
+
+  // `effectiveType` — не про тариф, но 2G-канал точно не повод тянуть мегабайты.
+  const effective = String(connection.effectiveType || '').toLowerCase();
+  return effective !== 'slow-2g' && effective !== '2g';
+}
+
+/**
+ * Любимые с сервера, копий которых на этом устройстве нет: до `limit` штук.
+ *
+ * Ключ — `favoriteKey`, а не id: лайк приезжает с сервера с одним id, а из
+ * поиска с другим, и сравнение по id докачивало бы одно и то же заново.
+ * Офлайн-лайк (`pending:`) пропускается: сервер ещё не дал ему id, качать нечего.
+ */
+export function missingCopies(likes, cachedKeys, limit = AUTOSAVE_LIMIT) {
+  const max = Number.isFinite(limit) ? Math.floor(limit) : AUTOSAVE_LIMIT;
+  if (max <= 0) return [];
+
+  const cached = cachedKeys instanceof Set ? cachedKeys : new Set(cachedKeys || []);
+  const seen = new Set();
+  const plan = [];
+
+  for (const track of Array.isArray(likes) ? likes : []) {
+    if (!track || typeof track !== 'object') continue;
+
+    const id = String(track.id ?? '').trim();
+    if (!id || id.startsWith('pending:')) continue;
+
+    const key = favoriteKey(track);
+    if (!key || key === '|' || cached.has(key) || seen.has(key)) continue;
+
+    seen.add(key);
+    plan.push(track);
+    if (plan.length >= max) break;
+  }
+
+  return plan;
 }
 
 /**

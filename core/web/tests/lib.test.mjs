@@ -8,8 +8,10 @@ import {
   SHELL_PATHS,
   apiUrl,
   buildUrl,
+  copyDownloadAllowed,
   errorMessage,
   enqueuePending,
+  estimateCopySize,
   favoriteFits,
   favoriteKey,
   favoriteSource,
@@ -17,6 +19,7 @@ import {
   inviteCodeFromPath,
   isAuthFailure,
   isShellPath,
+  missingCopies,
   needsCsrf,
   pendingCount,
   pickMatched,
@@ -30,6 +33,7 @@ import {
   summarizeResolve,
   trackCard,
   trackKey,
+  warmCards,
 } from '../lib.mjs';
 
 const CREDS = { u: 'demer', p: 'secret-pass' };
@@ -420,4 +424,82 @@ test('ошибка полного файла даёт запасной адре�
   const empty = playbackFallback({ id: 'tr_unknown' }, '');
   assert.equal(empty.url, '');
   assert.match(empty.message, /не играется|не удалось/i);
+});
+
+// --- докачка любимого на устройство --------------------------------------
+
+test('missingCopies берёт любимые, которых нет на этом устройстве', () => {
+  const plan = missingCopies([ROMANS, SONNE], [favoriteKey(ROMANS)]);
+
+  assert.deepEqual(plan.map(favoriteKey), [favoriteKey(SONNE)]);
+});
+
+test('missingCopies уважает лимит и не повторяет один трек', () => {
+  const twin = { ...SONNE, id: '78' };
+
+  assert.equal(missingCopies([ROMANS, SONNE], [], 1).length, 1);
+  assert.deepEqual(missingCopies([SONNE, twin, ROMANS], [], 10).map(favoriteKey), [
+    favoriteKey(SONNE),
+    favoriteKey(ROMANS),
+  ]);
+  assert.deepEqual(missingCopies([ROMANS, SONNE], []), [ROMANS, SONNE]);
+});
+
+test('missingCopies пропускает лайки без серверного id', () => {
+  // Офлайн-лайк живёт с сентинелом: скачивать нечего, пока сервер не дал id.
+  const pending = { ...ROMANS, id: `pending:${favoriteKey(ROMANS)}` };
+  const broken = { artist: 'Сплин', title: 'Романс' };
+
+  assert.deepEqual(missingCopies([pending, broken, null, SONNE], [], 5), [SONNE]);
+  assert.deepEqual(missingCopies(null, null, 5), []);
+  assert.deepEqual(missingCopies([ROMANS], null, 0), []);
+});
+
+test('copyDownloadAllowed не докачивает на мобильном трафике', () => {
+  assert.equal(copyDownloadAllowed(undefined, true), true);
+  assert.equal(copyDownloadAllowed({}, true), true);
+  assert.equal(copyDownloadAllowed({ type: 'wifi', effectiveType: '4g' }, true), true);
+  assert.equal(copyDownloadAllowed({ effectiveType: '3g' }, true), true);
+
+  // Сотовая сеть, экономия трафика и совсем медленный канал — только по спросу.
+  assert.equal(copyDownloadAllowed({ type: 'cellular', effectiveType: '4g' }, true), false);
+  assert.equal(copyDownloadAllowed({ saveData: true, effectiveType: '4g' }, true), false);
+  assert.equal(copyDownloadAllowed({ effectiveType: '2g' }, true), false);
+  assert.equal(copyDownloadAllowed({ effectiveType: 'slow-2g' }, true), false);
+
+  // Нет сети — нет докачки, что бы ни говорил браузер.
+  assert.equal(copyDownloadAllowed({ type: 'wifi' }, false), false);
+  assert.equal(copyDownloadAllowed(undefined, false), false);
+});
+
+test('estimateCopySize считает с запасом и переживает мусор', () => {
+  assert.equal(estimateCopySize(205), 205 * 48000);
+  assert.equal(estimateCopySize(0), 0);
+  assert.equal(estimateCopySize(-10), 0);
+  assert.equal(estimateCopySize(null), 0);
+  assert.equal(estimateCopySize(Number.NaN), 0);
+  assert.equal(estimateCopySize('205'), 0);
+});
+
+// --- прогрев волны --------------------------------------------------------
+
+test('warmCards берёт первые треки и готовит карточки для /api/warm', () => {
+  const wave = [ROMANS, SONNE, { id: '99', artist: 'Кино', title: 'Группа крови' }];
+
+  const cards = warmCards(wave, 2);
+
+  assert.deepEqual(cards.map((card) => card.id), ['3135553', '77'], 'id без нашего префикса');
+  assert.equal(cards[0].title, 'Романс');
+  assert.equal(cards[0].source, 'deezer');
+});
+
+test('warmCards не греет мусор и уважает странный лимит', () => {
+  const cards = warmCards([null, { title: 'без id' }, ROMANS]);
+
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].id, '3135553');
+  assert.deepEqual(warmCards([ROMANS], 0), []);
+  assert.deepEqual(warmCards([ROMANS], -1), []);
+  assert.deepEqual(warmCards(null), []);
+  assert.equal(warmCards([ROMANS, SONNE]).length, 2, 'по умолчанию — первые три');
 });

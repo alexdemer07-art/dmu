@@ -21,10 +21,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 # Скрипт лежит в core/scripts/, а импорты — пакетные: правим sys.path, чтобы
@@ -36,6 +38,7 @@ for extra in (str(DMU_ROOT), str(DMU_ROOT / "core")):
 
 from app import sources  # noqa: E402 — импорт после правки sys.path
 from app.db import connect, init_db  # noqa: E402
+from app.routes import player  # noqa: E402 — меряем настоящий код маршрута
 
 # Треки подобраны по источнику: латиница → YouTube, кириллица → HitMo.
 CASES = (
@@ -95,8 +98,45 @@ def first_bytes(url: str) -> tuple[bool, str, int, float, str]:
         return False, "", 0, elapsed, ""
 
 
+def repeat_measure(url: str, mirrors, cdn) -> None:
+    """Повтор через настоящий код маршрута: цепочка редиректов, потом кэш адреса.
+
+    Меряет то, что видит человек: время до первых байт. Клиент общий, поэтому
+    второй запрос идёт по уже открытому соединению и по запомненному адресу CDN.
+    """
+    settings = SimpleNamespace(hitmo_mirrors=mirrors, hitmo_cdn=cdn)
+
+    async def once() -> tuple[float, int]:
+        started = time.monotonic()
+        upstream = await player._follow(url, {"range": f"bytes=0-{RANGE_BYTES - 1}"}, settings)
+        size = 0
+        async for chunk in upstream.aiter_raw():
+            size = len(chunk)
+            break
+        await upstream.aclose()
+        return time.monotonic() - started, size
+
+    async def scenario() -> tuple[float, float, int, int, bool]:
+        cold, size_cold = await once()
+        warm, size_warm = await once()
+        cached = player.cached_final(url) is not None
+        await player.aclose_client()
+        return cold, warm, size_cold, size_warm, cached
+
+    cold, warm, size_cold, size_warm, cached = asyncio.run(scenario())
+    check("repeat: first bytes", size_cold > 0 and size_warm > 0)
+    # Для YouTube ссылка уже конечная: кэшировать нечего и незачем. Для HitMo
+    # запоминание адреса CDN — это и есть выигрыш повтора.
+    check("repeat: warm not slower", warm <= cold + 0.5)
+    speedup = cold / warm if warm > 0 else 0.0
+    cached_text = "yes" if cached else "no (редиректа нет)"
+    print(
+        f"     cold={cold:.2f}s warm={warm:.2f}s speedup={speedup:.1f}x final_cached={cached_text}"
+    )
+
+
 def run_case(db_path: Path, track_id: str, artist: str, title: str, duration: int) -> None:
-    """Один трек: поиск, кэш, первые байты. Метки в выводе — ASCII (имя кейса)."""
+    """Один трек: поиск, кэш, первые байты, повтор. Метки в выводе — ASCII (имя кейса)."""
     started = time.monotonic()
     try:
         stream = sources.resolve(db_path, track_id, artist, title, duration)
@@ -132,6 +172,7 @@ def run_case(db_path: Path, track_id: str, artist: str, title: str, duration: in
         bool(final_host) and sources.allowed_host(f"https://{final_host}/x"),
         final_host,
     )
+    repeat_measure(stream.url, sources.DEFAULT_HITMO_MIRRORS, sources.DEFAULT_HITMO_CDN)
 
 
 def main() -> int:

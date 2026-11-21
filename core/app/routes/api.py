@@ -10,7 +10,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -20,6 +20,7 @@ from ..sharing import visible_peer_condition
 from ..subsonic import SubsonicError, current_user
 from ..tracks import TrackCard, ensure_track
 from ..users import Principal
+from . import player
 
 router = APIRouter()
 
@@ -43,6 +44,16 @@ class WantItem(TrackCard):
     Поля — общие с `/api/play` (`tracks.TrackCard`): каталог один, разница
     только в том, что здесь добавляются лайк и задание воркеру.
     """
+
+
+class WarmRequest(BaseModel):
+    """Треки волны, которые клиент просит прогреть.
+
+    Карточки те же, что у `/api/play`: сервер сам заводит их в каталог, поэтому
+    клиенту не нужно ничего досылать отдельно.
+    """
+
+    tracks: list[TrackCard] = []
 
 
 class JobResult(BaseModel):
@@ -168,6 +179,25 @@ async def my_wave(
         )
     except catalog.CatalogError as exc:
         return _error(str(exc))
+
+
+@router.post("/warm")
+async def warm(
+    request: Request,
+    body: WarmRequest,
+    background: BackgroundTasks,
+    user: Principal = Depends(current_user),
+) -> object:
+    """Заранее ищет ссылки первых треков волны.
+
+    Ответ уходит сразу, поиск идёт фоном: на 1 vCPU он держит единственное ядро,
+    поэтому очередь короткая (`player.WARM_LIMIT`). Ошибки прогрева клиенту не
+    нужны — те же ошибки он получит при клике, но уже с понятным сообщением.
+    """
+    cards = list(body.tracks or [])[: player.WARM_LIMIT]
+    if cards:
+        background.add_task(player.warm_tracks, request.app.state.settings, cards)
+    return {"status": "ok", "queued": len(cards)}
 
 
 @router.get("/artist/{artist_id}")

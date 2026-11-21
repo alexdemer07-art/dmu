@@ -1,13 +1,17 @@
 // Обвязка интерфейса. Логика — в lib.mjs (там же её тесты), здесь только DOM.
 
 import {
+  AUTOSAVE_LIMIT,
   apiUrl,
+  copyDownloadAllowed,
   enqueuePending,
   errorMessage,
+  estimateCopySize,
   favoriteFits,
   favoriteKey,
   formatDuration,
   isAuthFailure,
+  missingCopies,
   pickMatched,
   playbackFallback,
   playableQueue,
@@ -18,6 +22,7 @@ import {
   summarizeResolve,
   trackCard,
   trackKey,
+  warmCards,
 } from './lib.mjs';
 import { deleteFavorite, getFavorite, listFavorites, putFavorite } from './cache.mjs';
 
@@ -392,13 +397,23 @@ async function hasRoomFor(size) {
  *
  * Лайк к этому моменту уже стоит: любая ошибка здесь — это тост, а не откат
  * лайка. Копия нужна, чтобы любимый трек играл без сети.
+ *
+ * `quiet` — для докачки пачкой: три тоста подряд читать невозможно, итог
+ * сообщает вызывающий. Возвращает `true`, только если копия действительно лежит
+ * в базе.
  */
-async function saveFavoriteCopy(item, trackId) {
+async function saveFavoriteCopy(item, trackId, { quiet = false } = {}) {
+  const say = (text) => {
+    if (!quiet) toast(text);
+  };
+
   try {
     const key = favoriteKey(item);
-    if (await getFavorite(key)) {
-      toast('Копия уже сохранена на устройство');
-      return;
+    const existing = await getFavorite(key);
+    // Запись без аудио — не копия: её надо дополнить, а не считать готовой.
+    if (existing && existing.blob) {
+      say('Копия уже сохранена на устройство');
+      return true;
     }
 
     // Cookie сессии прикладывается сама: `credentials` по умолчанию same-origin,
@@ -410,8 +425,8 @@ async function saveFavoriteCopy(item, trackId) {
 
     const blob = await response.blob();
     if (!(await hasRoomFor(blob.size))) {
-      toast('Мало места: лайк сохранён, копия не поместилась');
-      return;
+      say('Мало места: лайк сохранён, копия не поместилась');
+      return false;
     }
 
     await putFavorite({
@@ -421,9 +436,65 @@ async function saveFavoriteCopy(item, trackId) {
       size: blob.size,
       addedAt: Date.now(),
     });
-    toast('Сохранено на устройство');
+    say('Сохранено на устройство');
+    return true;
   } catch {
-    toast('Лайк поставлен, но сохранить не вышло');
+    say('Лайк поставлен, но сохранить не вышло');
+    return false;
+  }
+}
+
+let filling = false;
+
+/** Сеть, о которой браузер готов рассказать: у Firefox и Safari такого API нет. */
+function connectionInfo() {
+  return navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+}
+
+/**
+ * Докачивает любимое, поставленное на другом устройстве.
+ *
+ * Лайк живёт на сервере, копия — на устройстве, поэтому телефон узнаёт о
+ * вчерашнем лайке с ПК только здесь. Ограничения осознанные: не больше
+ * `AUTOSAVE_LIMIT` за заход, только при месте под копию и никогда на мобильном
+ * трафике без спроса — иначе «синхронизация» тихо съест гигабайты.
+ */
+async function fillMissingCopies() {
+  if (filling) return;
+  if (!copyDownloadAllowed(connectionInfo(), navigator.onLine !== false)) return;
+
+  filling = true;
+  try {
+    let entries = [];
+    try {
+      entries = await listFavorites();
+    } catch {
+      return; // IndexedDB недоступен: докачивать некуда.
+    }
+
+    // Копия — это запись с аудио: `size` есть только у неё, метаданные весят 0.
+    const cached = new Set(
+      entries.filter((entry) => Number(entry.size) > 0).map((entry) => entry.key),
+    );
+    const plan = missingCopies(state.data.likes, cached, AUTOSAVE_LIMIT);
+    if (!plan.length) return;
+
+    let saved = 0;
+    for (const track of plan) {
+      const trackId = state.liked.get(keyOf(track));
+      if (!trackId || String(trackId).startsWith('pending:')) continue;
+
+      // Оценка до скачивания: узнать настоящий размер — это уже потраченный трафик.
+      if (!(await hasRoomFor(estimateCopySize(track.duration)))) {
+        toast('Мало места: копии любимого не докачиваю');
+        break;
+      }
+      if (await saveFavoriteCopy(track, trackId, { quiet: true })) saved += 1;
+    }
+
+    if (saved) toast(`Докачано на устройство: ${saved}`);
+  } finally {
+    filling = false;
   }
 }
 
@@ -684,6 +755,20 @@ function setHint(text) {
 }
 
 /**
+ * Просит сервер заранее найти ссылки первых треков волны.
+ *
+ * Клик по волне сейчас ждёт поиск источника 7–16 с. Прогрев идёт фоном на
+ * сервере, поэтому к клику ссылка обычно уже в кэше. Намеренно без await:
+ * интерфейс не должен ждать этой роскоши, а ошибку прогрева человек всё равно
+ * увидит при клике — уже с понятным сообщением.
+ */
+function warmWave(tracks) {
+  const cards = warmCards(tracks);
+  if (!cards.length) return;
+  api('warm', { method: 'POST', body: { tracks: cards } }).catch(() => {});
+}
+
+/**
  * «Моя волна»: сервер собирает её из истории, клиент ничего не досчитывает.
  * `seed` показываем строкой — иначе непонятно, откуда вообще взялись треки.
  */
@@ -697,6 +782,7 @@ async function loadWave() {
         ? `Волна по мотивам: ${names.join(', ')}. Обновится сама, когда появятся новые лайки.`
         : 'Волна по глобальному чарту: личной истории пока мало. Лайкни пару треков — станет точнее.',
     );
+    warmWave(state.data.wave);
   } catch (err) {
     if (err instanceof AuthRequired) throw err;
     toast(err.message);
@@ -800,6 +886,7 @@ $('loginForm').addEventListener('submit', async (event) => {
     hideLogin();
     await loadLikes();
     render();
+    fillMissingCopies();
     toast('Зашёл. Ищи музыку.');
   } catch (err) {
     if (err instanceof AuthRequired) {
@@ -856,6 +943,8 @@ async function boot() {
       render();
       // Недосланные офлайн-лайки: досылаем молча, интерфейс уже готов.
       flushPending();
+      // Лайки с других устройств: копий здесь ещё нет, докачиваем понемногу.
+      fillMissingCopies();
       return;
     }
     // Сети нет: показываем сохранённые копии, а не пустой экран.
@@ -875,6 +964,7 @@ window.addEventListener('online', async () => {
     if (!(await loadLikes())) return;
     setHint('');
     render();
+    fillMissingCopies();
   } catch (err) {
     if (!(err instanceof AuthRequired)) toast(err.message);
   }
