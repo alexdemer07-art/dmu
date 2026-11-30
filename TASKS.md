@@ -19,7 +19,10 @@
 
 ## Фаза B. Клиент (форк SimpMusic)
 
-- [ ] **B1. Клон SimpMusic + baseline-сборка** as-is (Android + Windows).
+- [~] **B1. Клон SimpMusic + baseline-сборка** as-is (Android + Windows).
+  Клон `dev` (GPL-3.0) в `02_Projects/Dmu/client` (в `.gitignore` воркспейса), подмодуль `core`
+  подтянут, `local.properties` → `S:\Android\Sdk`. Конфигурация Gradle 9.8.1 зелёная.
+  Android FOSS `assembleDebug` — собирается (фон).
 - [ ] **B2. Модуль `DmuClient`** — REST к нашему VPS: каталог, волна, лайки, `/api/source`,
   `/api/auth/token`.
 - [ ] **B3. Источник каталога = наш REST** (primary вместо YouTube Music).
