@@ -1,63 +1,64 @@
 # Dmu v2 — технические задачи
 
 Живой чеклист. Статусы: `[ ]` todo · `[~]` в работе · `[x]` готово · `[!]` нужен Demer.
-Дизайн — [2026-12-01-dmu-v2-device-architecture-design.md](docs/plans/2026-12-01-dmu-v2-device-architecture-design.md).
+Дизайн — [2026-12-01-dmu-v2-device-architecture-design.md](docs/plans/2026-12-01-dmu-v2-device-architecture-design.md)
+(на пункт «Subsonic вырезаем» **устарел** — см. ниже, обновим позже).
 
 Обновлено: 2026-12-01.
 
+## База клиента: NaviCloud
+
+- **NaviCloud** (`akinozgen/navicloud`, GPL-3.0, Kotlin Multiplatform), клон в `02_Projects/Dmu/client`:
+  - `:shared` — общая логика: Subsonic-клиент, репозитории, очередь, `ForYouMixer`, скачивание/офлайн.
+  - `:sharedUi` — Compose UI, разделён на commonMain/androidMain/desktopMain → разные представления.
+  - `:desktop` — Windows (libmpv/JNA, трей, SMTC).
+- Проверено: Android `:app:assembleDebug` — **BUILD SUCCESSFUL** (APK 74.9 МБ);
+  `:desktop:compileKotlin` — **BUILD SUCCESSFUL**. Полная Windows-упаковка требует JDK 21 + `libmpv-2.dll`.
+- **Решение: Subsonic остаётся** (сервер уже его отдаёт; клиенты с офлайном — готовые).
+  Обратимый пароль (`subsonic_password_enc`) возвращается как цена протокола.
+
 ## Фаза A. Сервер (`core/`)
 
-- [x] **A1. `GET /api/source/{track_id}`** — прямая ссылка HitMo без байтов через сервер
-  (`{provider, url, mime, expires_at}`). Опирается на существующий резолв + `source_streams`.
-- [x] **A2. YouTube в `/api/source`** — отдавать маркер `resolve: "client"` (ссылку достаёт
-  устройство, IP-привязка), сервер её не проксирует.
-- [x] **A3. `POST /api/auth/token`** — device-токен для нативных клиентов (долгоживущий,
-  хранится хешем, отзывается; `Authorization: Bearer`).
-- [x] **A4. `/api/stream/{id}` как резервный прокси** — оставлен, проброс `Range`.
-- [x] **A5. Тесты** — `/api/source` (HitMo прямая, кэш, протухание, youtube-маркер), токен,
-  «байты не идут через сервер». Полный прогон `scripts/test.ps1` зелёный.
+- [x] **A1. `GET /api/source/{track_id}`** — прямая ссылка HitMo без байтов через сервер.
+- [x] **A2. YouTube в `/api/source`** — маркер `resolve: "client"`.
+- [x] **A3. `POST /api/auth/token`** — device-токен (на будущее; NaviCloud ходит по `u`+`t+s`).
+- [x] **A4. `/api/stream/{id}`** — резервный прокси (оставлен).
+- [x] **A5. Тесты** — полный `scripts/test.ps1` зелёный.
 
-## Фаза B. Клиент (форк SimpMusic)
+## Фаза B. Клиент (NaviCloud)
 
-- [x] **B1. Клон SimpMusic + baseline-сборка** as-is.
-  Клон `dev` (GPL-3.0) в `02_Projects/Dmu/client` (в `.gitignore` воркспейса), подмодуль `core`
-  подтянут, `local.properties` → `S:\Android\Sdk`. Конфигурация Gradle 9.8.1 — ок.
-  **Android FOSS `assembleDebug` собран** (`androidApp/build/outputs/apk/debug/`, arm64 68 МБ,
-  universal 96 МБ). Windows-desktop baseline — отдельным шагом (libmpv natives, Full-сборка).
-- [ ] **B2. Модуль `DmuClient`** — REST к нашему VPS: каталог, волна, лайки, `/api/source`,
-  `/api/auth/token`.
-- [ ] **B3. Источник каталога = наш REST** (primary вместо YouTube Music).
-- [ ] **B4. Экран настроек сервера + вход** (адрес, логин, токен).
-- [ ] **B5. Сборка Android + Windows, логин + каталог** — первый «оно работает».
-- [ ] **B6. Фолбэк-резолвер**: YouTube через `kotlinYtmusicScraper` (уже есть) + парсер
-  HitMo на Kotlin (Jsoup).
-- [ ] **B7. «Лайк → скачивание»** + очередь офлайн-лайков.
-- [ ] **B8. Политика памяти** — не занимать последние ~10% места, любимое не вытеснять.
+- [x] **B1. Клон NaviCloud + baseline-сборка** (Android APK + desktop compile).
+- [ ] **B2. Подключить к нашему серверу**: вход `demer`, каталог, поиск, стрим — проверить на проде.
+- [ ] **B3. Офлайн**: «лайк → скачивание на устройство», игра с локальной копии.
+- [ ] **B4. Волна**: наш `/api/wave` как radio/similar или адаптировать `ForYouMixer` под наши рекомендации.
+- [ ] **B5. UI Android/desktop под себя** (брендинг, нужные экраны, разное представление).
+- [ ] **B6. Windows-сборка**: JDK 21 + `libmpv-2.dll` → runnable installer.
 
-## Фаза C. Воспроизведение и офлайн
+## Фаза C. Воспроизведение и офлайн (проверка)
 
-- [ ] **C1. HitMo**: сервер-ссылка → стрим с CDN.
-- [ ] **C2. YouTube**: клиент-резолв → стрим.
-- [ ] **C3. Лайк → скачалось → офлайн-игра** с диска.
-- [ ] **C4. Сервер выключен**: любимое играет, поиск и волна идут через интернет.
-- [ ] **C5. Приёмка руками** на телефоне и ПК.
+- [ ] **C1.** Стрим трека с сервера (Subsonic `/rest/stream`).
+- [ ] **C2.** HitMo напрямую (302), YouTube через прокси.
+- [ ] **C3.** Лайк → скачано → офлайн-игра с устройства.
+- [ ] **C4.** Сервер выключен → любимое играет с диска.
+- [ ] **C5.** Приёмка руками на телефоне и ПК.
 
-## Фаза D. Документация
+## Фаза D. Документация (позже — сейчас не трогаем)
 
-- [ ] **D1. Переписать** `STATUS.md`, `plan.md`, `decisions.md` под v2.
-- [ ] **D2. Удалить** `tempus-contract.md` (Subsonic больше не нужен).
-- [ ] **D3. Переписать** `android/README.md` под форк SimpMusic.
-- [ ] **D4. Обновить** `HANDOFF.md`.
+- [ ] **D1.** Переписать `STATUS.md`, `plan.md`, `decisions.md` под v2 (Subsonic + NaviCloud).
+- [ ] **D2.** `tempus-contract.md` → заменить на актуальный Subsonic-контракт.
+- [ ] **D3.** `android/README.md` → под NaviCloud.
+- [ ] **D4.** Обновить `HANDOFF.md`.
 
-## Фаза E. Чистка кода (после первого рабочего релиза)
+## Фаза E. Серверные доработки под Subsonic-клиент
 
-- [ ] **E1.** Удалить Subsonic `/rest/*` + `subsonic_password_enc` + обратимый пароль.
-- [ ] **E2.** Удалить WebRTC/`/api/rtc/*`/`/api/network/*`/`peers`/`peer_blobs`/туннель.
-- [ ] **E3.** Убрать python-воркер как держателя; `hitmo.py` → `core/`.
-- [ ] **E4.** Миграция БД: убрать неиспользуемые таблицы/колонки.
+- [ ] **E0.** `/rest/stream` и `/rest/download`: для HitMo — **302** на прямую ссылку (клиент качает
+  напрямую), для YouTube — прокси.
+- [ ] **E1.** Волна в Subsonic (`getSimilarSongs2`/radio), чтобы NaviCloud показывал «для тебя».
+- [ ] **E2.** Убрать P2P/WebRTC/`/api/rtc/*`/`/api/network/*`/туннель/python-воркер как держатель.
+- **Не удалять:** Subsonic `/rest/*` и обратимый пароль — это нужно клиентам.
 
 ## Где нужен Demer
 
-- [ ] **Demer-1.** Деплой на VPS (после фазы A) — подтвердить и/или дать доступ.
-- [ ] **Demer-2.** Установка клиента на телефон (после B5) — adb или вручную APK.
+- [ ] **Demer-1.** Деплой на VPS (после B2/E0) — подтвердить и/или доступ.
+- [ ] **Demer-2.** Установка клиента на телефон и ПК (adb/вручную APK, exe).
 - [ ] **Demer-3.** Смена засветившегося пароля + `worker/.env`.
