@@ -20,7 +20,12 @@ from .csrf import CsrfError, csrf_ok, needs_csrf
 from .db import connect
 from .limits import client_host
 from .security import SecretKeyError, decrypt_secret, load_key, subsonic_token, verify_password
-from .sessions import SESSION_COOKIE, session_principal
+from .sessions import (
+    SESSION_COOKIE,
+    SESSION_KIND_DEVICE,
+    SESSION_KIND_WEB,
+    session_principal,
+)
 from .users import Principal, owner_row, principal, user_by_username
 
 logger = logging.getLogger("dmu.core.auth")
@@ -168,7 +173,7 @@ def make_auth_dependency(settings: Settings):
         return getattr(request.app.state, "rest_login_limiter", None)
 
     def _resolve(request: Request) -> tuple[Principal, str]:
-        who = _from_api_token(request)
+        who = _from_bearer(request)
         if who is not None:
             return who, AUTH_TOKEN
 
@@ -195,23 +200,37 @@ def make_auth_dependency(settings: Settings):
             raise SubsonicError(40)
         return who
 
-    def _from_api_token(request: Request) -> Principal | None:
-        """Сервисный токен: воркер и веб могут не тащить пароль в query string."""
-        header = request.headers.get("authorization") or ""
-        if not (settings.api_token and header.lower().startswith("bearer ")):
-            return None
-        if not safe_eq(header[7:].strip(), settings.api_token):
-            raise SubsonicError(40)
+    def _from_bearer(request: Request) -> Principal | None:
+        """`Authorization: Bearer` — сервисный токен владельца или токен устройства.
 
-        # Сервисный токен — это сам владелец сервера, а не «кто-то безымянный»:
-        # иначе его записи нельзя было бы привязать к пользователю.
+        Нативные клиенты (Android/Windows) входят один раз и носят device-токен
+        вместо пароля в каждом запросе: он живёт в `sessions` (`kind=device`),
+        отзывается удалением строки и не требует обратимого пароля.
+        """
+        header = request.headers.get("authorization") or ""
+        if not header.lower().startswith("bearer "):
+            return None
+        token = header[7:].strip()
+
+        if settings.api_token and safe_eq(token, settings.api_token):
+            # Сервисный токен — это сам владелец сервера, а не «кто-то безымянный»:
+            # иначе его записи нельзя было бы привязать к пользователю.
+            with connect(settings.db_path) as conn:
+                row = owner_row(conn)
+            # Отключённого владельца токен не воскрешает: иначе `disabled_at`
+            # обходился бы одним заголовком.
+            if row is None or row["disabled_at"]:
+                raise SubsonicError(40)
+            return principal(row)
+
+        # Не сервисный — значит токен нативного клиента.
         with connect(settings.db_path) as conn:
-            row = owner_row(conn)
-        # Отключённого владельца токен не воскрешает: иначе `disabled_at`
-        # обходился бы одним заголовком.
-        if row is None or row["disabled_at"]:
+            who = session_principal(
+                conn, token, kinds=(SESSION_KIND_WEB, SESSION_KIND_DEVICE)
+            )
+        if who is None:
             raise SubsonicError(40)
-        return principal(row)
+        return who
 
     def _from_credentials(request: Request) -> Principal:
         username = request.query_params.get("u")

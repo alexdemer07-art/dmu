@@ -358,4 +358,53 @@ async def stream(
     return await _play_from_source(request, track_id)
 
 
+@router.get("/source/{track_id}")
+async def source(
+    request: Request, track_id: str, user: Principal = Depends(current_user)
+) -> object:
+    """Прямая ссылка на звук для клиента, без транзита байтов через сервер.
+
+    HitMo отдаёт mp3 с любого IP, поэтому сервер резолвит и возвращает адрес —
+    клиент качает напрямую с CDN. YouTube так нельзя: его ссылка привязана к
+    IP сервера, поэтому клиенту отдаётся маркер `resolve: client`, а устройство
+    резолвит само (встроенный YouTube-экстрактор). Так VPS не гоняет звук вовсе.
+    """
+    settings = request.app.state.settings
+    with connect(settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT t.title, COALESCE(a.name, '') AS artist, t.duration FROM tracks t "
+            "LEFT JOIN artists a ON a.id = t.artist_id WHERE t.id = ?",
+            (track_id,),
+        ).fetchone()
+    if row is None:
+        # Клиент обязан сначала завести карточку через `/api/play`.
+        raise SubsonicError(70, f"Song not found: {track_id}")
+
+    try:
+        found = await asyncio.to_thread(
+            sources.resolve,
+            settings.db_path,
+            track_id,
+            row["artist"],
+            row["title"],
+            row["duration"],
+            mirrors=settings.hitmo_mirrors,
+            cdn=settings.hitmo_cdn,
+            providers=(sources.PROVIDER_HITMO,),
+        )
+    except sources.SourceError:
+        # HitMo не нашёл — это не ошибка запроса: YouTube-ссылку клиент достанет
+        # сам, она всё равно привязана к его IP, а не к серверному.
+        return {"status": "ok", "provider": sources.PROVIDER_YOUTUBE, "resolve": "client"}
+
+    return {
+        "status": "ok",
+        "provider": found.provider,
+        "url": found.url,
+        "mime": found.mime,
+        "expires_at": found.expires_at,
+        "headers": {},
+    }
+
+
 __all__ = ["router"]

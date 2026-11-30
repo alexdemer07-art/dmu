@@ -287,16 +287,28 @@ def _cached(
     moment: dt.datetime,
     mirrors: tuple[str, ...] | list[str],
     cdn: tuple[str, ...] | list[str],
+    *,
+    providers: tuple[str, ...] | None = None,
 ) -> Stream | None:
-    """Живая ссылка из `source_streams`. Протухшую не отдаём: клиент получит 403."""
+    """Живая ссылка из `source_streams`. Протухшую не отдаём: клиент получит 403.
+
+    `providers` сужает выдачу до заданных источников. Это нужно `/api/source`:
+    он отдаёт клиенту только прямую ссылку HitMo, а закэшированная ссылка
+    YouTube ему не годится — она привязана к IP сервера.
+    """
     stamp = moment.strftime(_SQL_TIME)
+    query = (
+        "SELECT provider, url, mime, size, bitrate, expires_at FROM source_streams "
+        "WHERE track_id = ? AND (expires_at IS NULL OR expires_at > ?)"
+    )
+    args: list[object] = [track_id, stamp]
+    if providers is not None:
+        marks = ",".join("?" for _ in providers)
+        query += f" AND provider IN ({marks})"
+        args.extend(providers)
+    query += " ORDER BY last_ok_at DESC, provider"
     with connect(db_path) as conn:
-        rows = conn.execute(
-            "SELECT provider, url, mime, size, bitrate, expires_at FROM source_streams "
-            "WHERE track_id = ? AND (expires_at IS NULL OR expires_at > ?) "
-            "ORDER BY last_ok_at DESC, provider",
-            (track_id, stamp),
-        ).fetchall()
+        rows = conn.execute(query, args).fetchall()
 
     for row in rows:
         # Строка могла остаться от прежнего конфига зеркал: проксировать её нельзя.
@@ -324,6 +336,7 @@ def resolve(
     mirrors: tuple[str, ...] | list[str] = DEFAULT_HITMO_MIRRORS,
     cdn: tuple[str, ...] | list[str] = DEFAULT_HITMO_CDN,
     ytdlp_timeout: float = YTDLP_TIMEOUT,
+    providers: tuple[str, ...] | None = None,
     now: dt.datetime | None = None,
 ) -> Stream:
     """Прямая ссылка на аудио: из кэша, иначе поиском по источникам.
@@ -335,9 +348,15 @@ def resolve(
     `mirrors` и `cdn` — зеркала HitMo и домены его CDN из настроек: маршрут
     передаёт их, чтобы список доменов правился через `DMU_HITMO_CDN`, а не
     релизом.
+
+    `providers` ограничивает поиск заданными источниками. `/api/source` просит
+    только HitMo: YouTube-ссылку клиенту отдавать нельзя (она привязана к IP
+    сервера), поэтому для YouTube он резолвит сам. Неудачу такого узкого поиска
+    не запоминаем: иначе промах HitMo на пять минут закрыл бы и полный
+    `/api/stream`, где YouTube мог бы сработать.
     """
     moment = now or _now()
-    cached = _cached(db_path, track_id, moment, mirrors, cdn)
+    cached = _cached(db_path, track_id, moment, mirrors, cdn, providers=providers)
     if cached is not None:
         return cached
 
@@ -347,7 +366,7 @@ def resolve(
 
     # Ждём семафор только те, кому действительно надо искать.
     with _RESOLVE_LOCK:
-        cached = _cached(db_path, track_id, moment, mirrors, cdn)
+        cached = _cached(db_path, track_id, moment, mirrors, cdn, providers=providers)
         if cached is not None:
             return cached
 
@@ -357,6 +376,8 @@ def resolve(
             raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
 
         for provider in provider_order(artist, title):
+            if providers is not None and provider not in providers:
+                continue
             try:
                 if provider == PROVIDER_HITMO:
                     found = _resolve_hitmo(
@@ -401,8 +422,11 @@ def resolve(
             return stream
 
         # Ни один источник не дал ссылки: помним это пять минут, чтобы не
-        # повторять двадцатисекундный поиск на каждый клик.
-        _remember_failure(track_id, moment)
+        # повторять двадцатисекундный поиск на каждый клик. Узкий поиск
+        # (`providers`) не запоминаем: его промах не должен закрывать полный
+        # `/api/stream`, где сработал бы другой источник.
+        if providers is None:
+            _remember_failure(track_id, moment)
 
     raise SourceError(f"источник для трека {track_id} не найден")
 

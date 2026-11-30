@@ -26,9 +26,16 @@ from .users import Principal, principal
 
 SESSION_COOKIE = "dmu_session"
 SESSION_KIND_WEB = "web"
+# Токен нативного клиента (Android/Windows): тот же `sessions`, другой вид.
+# Приходит в `Authorization: Bearer`, живёт дольше веб-сессии: телефон в кармане
+# не должен просить пароль каждые 30 дней.
+SESSION_KIND_DEVICE = "device"
 # Тридцать дней: телефон в кармане не должен просить пароль каждое утро,
 # а украденную cookie всё же можно отозвать на сервере.
 SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
+# Нативное приложение переустанавливают редко: полгода — разумный срок, всё
+# равно отзывается удалением строки сессии.
+DEVICE_TTL_SECONDS = 180 * 24 * 60 * 60
 # Как часто обновляем `last_seen`. Каждый запрос — запись в SQLite, а их много.
 LAST_SEEN_TOUCH_SECONDS = 300
 TOKEN_BYTES = 32
@@ -52,11 +59,16 @@ def create_session(
     conn: sqlite3.Connection,
     user_id: str,
     *,
+    kind: str = SESSION_KIND_WEB,
     user_agent: str | None = None,
     ttl_seconds: int = SESSION_TTL_SECONDS,
     now: datetime | None = None,
 ) -> str:
-    """Заводит сессию и возвращает токен. Токен в базу не попадает — только хеш."""
+    """Заводит сессию и возвращает токен. Токен в базу не попадает — только хеш.
+
+    `kind` отличает веб-cookie от токена нативного клиента: отзыв и проверка
+    работают одинаково, но cookie-путь принимает только `web`.
+    """
     token = secrets.token_urlsafe(TOKEN_BYTES)
     created = now or _now()
     conn.execute(
@@ -65,7 +77,7 @@ def create_session(
         (
             f"s_{secrets.token_hex(8)}",
             user_id,
-            SESSION_KIND_WEB,
+            kind,
             hash_token(token),
             _stamp(created),
             _stamp(created),
@@ -76,20 +88,27 @@ def create_session(
     return token
 
 
-def session_principal(conn: sqlite3.Connection, token: str | None) -> Principal | None:
-    """Кто владелец cookie. Просроченную и битую сессию убираем по ходу дела.
+def session_principal(
+    conn: sqlite3.Connection,
+    token: str | None,
+    *,
+    kinds: tuple[str, ...] = (SESSION_KIND_WEB,),
+) -> Principal | None:
+    """Кто владелец токена. Просроченную и битую сессию убираем по ходу дела.
 
-    Отключённый пользователь теряет и веб, и Subsonic одинаково: `disabled_at`
-    в базе — это про человека, а не про способ входа.
+    `kinds` — какие виды сессий принимает вызывающий. Cookie-путь просит только
+    `web`, а `Authorization: Bearer` — и веб, и токен устройства: отозванная
+    сессия теряет доступ одинаково, откуда бы ни пришла.
     """
     if not token:
         return None
 
+    marks = ",".join("?" for _ in kinds)
     row = conn.execute(
         "SELECT s.id AS session_id, s.expires_at, u.* FROM sessions s "
         "JOIN users u ON u.id = s.user_id "
-        "WHERE s.token_hash = ? AND s.kind = ?",
-        (hash_token(token), SESSION_KIND_WEB),
+        f"WHERE s.token_hash = ? AND s.kind IN ({marks})",
+        (hash_token(token), *kinds),
     ).fetchone()
     if row is None:
         return None
@@ -128,8 +147,10 @@ def purge_expired(conn: sqlite3.Connection) -> int:
 
 
 __all__ = [
+    "DEVICE_TTL_SECONDS",
     "LAST_SEEN_TOUCH_SECONDS",
     "SESSION_COOKIE",
+    "SESSION_KIND_DEVICE",
     "SESSION_KIND_WEB",
     "SESSION_TTL_SECONDS",
     "create_session",

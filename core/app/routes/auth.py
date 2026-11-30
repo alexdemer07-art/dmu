@@ -37,7 +37,9 @@ from ..invites import (
 from ..limits import client_host
 from ..security import SecretKeyError, hash_password, load_key, verify_password
 from ..sessions import (
+    DEVICE_TTL_SECONDS,
     SESSION_COOKIE,
+    SESSION_KIND_DEVICE,
     SESSION_TTL_SECONDS,
     create_session,
     delete_session,
@@ -131,6 +133,55 @@ def login(request: Request, body: LoginRequest) -> object:
 
     logger.info("вход в веб: %r", row["username"])
     return _with_cookie({"user": {"username": row["username"], "role": row["role"]}}, token)
+
+
+@router.post("/auth/token")
+def device_token(request: Request, body: LoginRequest) -> object:
+    """Вход нативного клиента: device-токен в JSON вместо cookie.
+
+    Вебу токен в JSON не дублируется — он утёк бы в логи прокси, как пароль.
+    Но клиенту Android/Windows cookie неудобен: он носит `Authorization: Bearer`
+    и хранит токен в защищённом хранилище. Здесь токен — цель запроса, а не
+    побочный эффект; отзывается он удалением строки `sessions`, как cookie.
+    """
+    check_origin(request, request.app.state.settings.public_url)
+
+    username = (body.username or "").strip()
+    password = body.password or ""
+    if not username or not password:
+        raise SubsonicError(10, "Нужны логин и пароль")
+
+    # Тот же счётчик, что у входа в веб: перебор одного аккаунта не должен
+    # обходить лимит сменой двери.
+    limiter = request.app.state.login_limiter
+    attempt_key = username.casefold()
+    if not limiter.allow(attempt_key):
+        raise SubsonicError(50, "Слишком много попыток входа, попробуй позже")
+
+    with connect(request.app.state.settings.db_path) as conn:
+        purge_expired(conn)
+        row = user_by_username(conn, username)
+        stored = row["password_hash"] if row is not None else _dummy_hash()
+        matched = verify_password(password, stored)
+        if row is None or row["disabled_at"] or not matched:
+            raise SubsonicError(40, LOGIN_FAILED)
+
+        limiter.forget(attempt_key)
+        session_token = create_session(
+            conn,
+            row["id"],
+            kind=SESSION_KIND_DEVICE,
+            ttl_seconds=DEVICE_TTL_SECONDS,
+            user_agent=request.headers.get("user-agent"),
+        )
+
+    logger.info("вход с устройства: %r", row["username"])
+    return ok(
+        {
+            "token": session_token,
+            "user": {"username": row["username"], "role": row["role"]},
+        }
+    )
 
 
 @router.post("/auth/logout")
