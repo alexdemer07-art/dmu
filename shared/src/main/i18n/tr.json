@@ -237,6 +237,7 @@
   "settingsDownloadWifiOnly": "Sadece Wi-Fi'de indir",
   "settingsDownloadWifiOnlyDesc": "Hücresel ağda indirmeler Wi-Fi'yi bekler",
   "settingsDownloadDeleteAll": "Tümünü sil",
+  "settingsDownloadsOfFavourites": "{total} favoriden {done} tanesi",
   "settingsRemoteControlSection": "Uzaktan kumanda",
   "settingsRemoteControlDesc": "Tüm cihazlarına aynı parolayı gir; birbirine tek dokunuşla bağlanır. Boş bırakırsan bağlanırken kod sorulur.",
   "settingsAboutSection": "Hakkında",

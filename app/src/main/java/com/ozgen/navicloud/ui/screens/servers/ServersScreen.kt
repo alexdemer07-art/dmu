@@ -77,9 +77,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+/** Всё, что настройкам нужно знать о скачанном, одним потоком. */
+private data class DownloadInfo(
+    val count: Int,
+    val bytes: Long,
+    val favourites: Int,
+    val internetLyrics: Boolean,
+    val appearance: AppearancePreferences,
+)
 
 data class SettingsUiState(
     val servers: List<Server> = emptyList(),
@@ -88,6 +98,8 @@ data class SettingsUiState(
     val offlineMode: Boolean = false,
     val downloadCount: Int = 0,
     val downloadBytes: Long = 0L,
+    /** Сколько любимых на сервере: с ним «9 треков» читается как «9 из 293». */
+    val favouritesCount: Int = 0,
     val streamCacheMaxMb: Int = 512,
     val downloadWifiOnly: Boolean = true,
     val prefetchEnabled: Boolean = true,
@@ -106,6 +118,14 @@ class SettingsViewModel @Inject constructor(
     private val streamCache: com.ozgen.navicloud.playback.StreamCache,
 ) : ViewModel() {
 
+    /**
+     * Любимое с сервера — только ориентир для «N из M». Сеть может не ответить:
+     * настройки должны открываться и без сервера, поэтому ошибку глотаем.
+     */
+    private val favouritesCount: StateFlow<Int> = flow {
+        emit(runCatching { music.starred().songs.size }.getOrDefault(0))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
     val state: StateFlow<SettingsUiState> = combine(
         serverRepo.servers,
         serverRepo.activeServer,
@@ -114,23 +134,25 @@ class SettingsViewModel @Inject constructor(
         combine(
             downloads.totalCount,
             downloads.totalSizeBytes,
+            favouritesCount,
             settings.internetLyricsEnabled,
             settings.appearance,
-        ) { c, b, il, appearance -> Triple(c, b, il to appearance) },
+        ) { c, b, fav, il, appearance -> DownloadInfo(c, b, fav, il, appearance) },
     ) { servers, active, playback, net, dl ->
         SettingsUiState(
             servers = servers,
             activeId = active?.id,
             quality = playback.first,
             offlineMode = playback.second,
-            downloadCount = dl.first,
-            downloadBytes = dl.second,
+            downloadCount = dl.count,
+            downloadBytes = dl.bytes,
+            favouritesCount = dl.favourites,
             streamCacheMaxMb = playback.third,
             downloadWifiOnly = net.first,
             prefetchEnabled = net.second,
             prefetchWifiOnly = net.third,
-            internetLyrics = dl.third.first,
-            appearance = dl.third.second,
+            internetLyrics = dl.internetLyrics,
+            appearance = dl.appearance,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
 
@@ -409,7 +431,20 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
         SettingRow(
             icon = { Icon(Icons.Rounded.DownloadForOffline, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
             title = strings.commonSongCount(state.downloadCount),
-            subtitle = formatBytes(state.downloadBytes),
+            // «22 МБ · 9 из 293 любимых»: без второй половины непонятно, идёт ли
+            // докачка любимого или всё уже лежит молча.
+            subtitle = buildString {
+                append(formatBytes(state.downloadBytes))
+                if (state.favouritesCount > 0) {
+                    append(" · ")
+                    append(
+                        strings.settingsDownloadsOfFavourites(
+                            state.downloadCount,
+                            state.favouritesCount,
+                        )
+                    )
+                }
+            },
             onClick = {},
             trailing = {
                 if (state.downloadCount > 0) {

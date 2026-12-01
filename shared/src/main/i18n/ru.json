@@ -237,6 +237,7 @@
   "settingsDownloadWifiOnly": "Скачивать только по Wi-Fi",
   "settingsDownloadWifiOnlyDesc": "По мобильному интернету скачивание ждёт Wi-Fi",
   "settingsDownloadDeleteAll": "Удалить всё",
+  "settingsDownloadsOfFavourites": "{done} из {total} любимых",
   "settingsRemoteControlSection": "Удалённое управление",
   "settingsRemoteControlDesc": "Введи одинаковый пароль на всех устройствах — они соединятся в одно касание. Оставь пустым, и при подключении спросят код.",
   "settingsAboutSection": "О приложении",

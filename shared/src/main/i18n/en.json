@@ -237,6 +237,7 @@
   "settingsDownloadWifiOnly": "Download on Wi-Fi only",
   "settingsDownloadWifiOnlyDesc": "On cellular, downloads wait for Wi-Fi",
   "settingsDownloadDeleteAll": "Delete all",
+  "settingsDownloadsOfFavourites": "{done} of {total} favourites",
   "settingsRemoteControlSection": "Remote control",
   "settingsRemoteControlDesc": "Enter the same password on all your devices; they connect to each other with one tap. Leave it blank and you'll be asked for a code when connecting.",
   "settingsAboutSection": "About",

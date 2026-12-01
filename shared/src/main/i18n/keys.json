@@ -322,6 +322,12 @@
   "settingsDownloadWifiOnly": {},
   "settingsDownloadWifiOnlyDesc": {},
   "settingsDownloadDeleteAll": {},
+  "settingsDownloadsOfFavourites": {
+    "params": [
+      "done:Int",
+      "total:Int"
+    ]
+  },
   "settingsRemoteControlSection": {},
   "settingsRemoteControlDesc": {},
   "settingsAboutSection": {},
