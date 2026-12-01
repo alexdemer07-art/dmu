@@ -119,6 +119,7 @@ async def search3(
     request: Request,
     query: str = "",
     songCount: int = 20,
+    songOffset: int = 0,
     albumCount: int = 20,
     artistCount: int = 20,
     user: Principal = Depends(current_user),
@@ -130,17 +131,35 @@ async def search3(
     заводятся в каталог через `ensure_track`, поэтому их сразу можно играть и
     скачивать: `song.id` = `tr_<deezer_id>`, тот же, что ждёт `/rest/stream`.
 
+    Пустой запрос — это не «ничего»: так все Subsonic-клиенты просят экран
+    «Треки», то есть всю библиотеку. Раньше здесь оставался пустой список, и
+    вкладка «Треки» была пустой даже при пятистах треках в каталоге.
+    Пагинация — `songCount`/`songOffset`, порядок устойчивый (новые сверху,
+    затем id), иначе вторая страница повторяла бы первую.
+
     Deezer недоступен — честно отдаём то, что уже есть в локальном каталоге.
     """
     settings = request.app.state.settings
     q = (query or "").strip()
-    limit = max(1, min(songCount or 20, 50))
+    # Пустая выборка — это «вся библиотека», ей нужны страницы по 200; поиск
+    # у Deezer живёт в пределах полусотни, больше не просим.
+    limit = max(1, min(songCount or 20, 500 if not q else 50))
+    offset = max(0, songOffset or 0)
 
     songs: list[dict] = []
     albums: list[dict] = []
     artists: list[dict] = []
 
-    if q:
+    if not q:
+        with connect(settings.db_path) as conn:
+            rows = conn.execute(
+                _TRACK_SELECT
+                + " ORDER BY t.created_at DESC, t.id LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+            liked = _liked(conn, user.user_id)
+        songs = _songs(rows, liked)
+    elif q:
         try:
             found = await catalog.search(settings.db_path, q, limit=limit)
         except catalog.CatalogError:

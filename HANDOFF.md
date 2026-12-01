@@ -102,6 +102,8 @@
   [make_adaptive_icon.py](scripts/make_adaptive_icon.py),
   [build_apk.ps1](scripts/build_apk.ps1) — собирает APK в `build/DMU.apk`, `-Publish` выкладывает
   его и `version.json` в `/home/demer/dmu/web` на сервере.
+- Пользователи: `core/app/scripts_users.py` — `list` / `add` / `passwd` / `disable` / `enable` /
+  `remove`. На сервере: `cd /home/demer/dmu && .venv/bin/python -m app.scripts_users list`.
 - Деплой: `scp core/app/wave.py demer-ee:/home/demer/dmu/app/`, файлы роутов — в
   `/home/demer/dmu/app/routes/`, потом `sudo systemctl restart dmu-core`. **Старт занимает ~20 с**
   (импорты на 1 vCPU): `curl` сразу после рестарта отдаёт 000 — это не падение, подожди.

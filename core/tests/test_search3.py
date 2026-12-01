@@ -76,6 +76,55 @@ def test_search3_uses_deezer_and_persists_track(tmp_path, secret_key, monkeypatc
     assert row["title"] == "Billie Jean"
 
 
+def test_search3_with_empty_query_returns_the_library(tmp_path, secret_key):
+    """Пустой запрос — это «вся библиотека»: экран «Треки» у клиентов так и просит.
+
+    Баг 2026-12-01: при пустой строке сервер отдавал пустой список, и вкладка
+    «Треки» была пустой даже когда в каталоге сотни треков.
+    """
+    client, settings = make_client(tmp_path, secret_key)
+    with connect(settings.db_path) as conn:
+        conn.execute("INSERT INTO artists(id, name) VALUES('ar_1', 'Сплин')")
+        conn.execute("INSERT INTO albums(id, artist_id, name) VALUES('al_1', 'ar_1', 'Альбом')")
+        conn.execute(
+            "INSERT INTO tracks(id, album_id, artist_id, title, duration) "
+            "VALUES('tr_1', 'al_1', 'ar_1', 'Романс', 205)"
+        )
+        conn.execute(
+            "INSERT INTO tracks(id, album_id, artist_id, title, duration) "
+            "VALUES('tr_2', 'al_1', 'ar_1', 'Выхода нет', 200)"
+        )
+
+    body = client.get("/rest/search3.view", params={**auth(), "query": ""}).json()
+    songs = body["subsonic-response"]["searchResult3"]["song"]
+
+    assert {s["id"] for s in songs} == {"tr_1", "tr_2"}
+    assert songs[0]["artist"] == "Сплин"
+
+
+def test_search3_empty_query_pages_with_song_offset(tmp_path, secret_key):
+    """Вторая страница не повторяет первую: клиент просит по 200, но сервер обязан
+    уважать songCount/songOffset, иначе «Треки» бесконечно крутят одно и то же."""
+    client, settings = make_client(tmp_path, secret_key)
+    with connect(settings.db_path) as conn:
+        for index in range(3):
+            conn.execute(
+                "INSERT INTO tracks(id, title, created_at) VALUES(?, ?, ?)",
+                (f"tr_{index}", f"Трек {index}", f"2026-12-01 10:00:0{index}"),
+            )
+
+    first = client.get(
+        "/rest/search3.view", params={**auth(), "query": "", "songCount": 2, "songOffset": 0}
+    ).json()["subsonic-response"]["searchResult3"]["song"]
+    second = client.get(
+        "/rest/search3.view", params={**auth(), "query": "", "songCount": 2, "songOffset": 2}
+    ).json()["subsonic-response"]["searchResult3"]["song"]
+
+    assert len(first) == 2
+    assert len(second) == 1
+    assert {s["id"] for s in first}.isdisjoint({s["id"] for s in second})
+
+
 def test_search3_falls_back_to_local_on_deezer_error(tmp_path, secret_key, monkeypatch):
     """Deezer лёг — не 500, а поиск по тому, что уже есть в локальном каталоге."""
     client, settings = make_client(tmp_path, secret_key)
