@@ -133,6 +133,11 @@ data class RemotePlayQueue(
 private const val TTL_HOME = 30L * 60 * 1000
 private const val TTL_LISTS = 6L * 60 * 60 * 1000
 private const val TTL_STABLE = 24L * 60 * 60 * 1000
+/**
+ * Списки библиотеки (артисты, все треки): меняются редко, но не «навсегда» —
+ * исправление на сервере должно доезжать в тот же день, а не через сутки.
+ */
+private const val TTL_LIBRARY = 2L * 60 * 60 * 1000
 private const val TTL_SEARCH = 15L * 60 * 1000
 private const val TTL_LYRICS = 7L * 24 * 60 * 60 * 1000
 
@@ -167,8 +172,15 @@ class MusicRepository @Inject constructor(
     private val _starredVersion = MutableStateFlow(0)
     val starredVersion: StateFlow<Int> = _starredVersion
 
+    /**
+     * Префикс ключей кэша. Версия в нём — рубильник: когда сервер получает
+     * исправление, которое клиент кэшировал (пустой список треков, обложки
+     * артистов), старые записи иначе живут до истечения TTL и человек видит
+     * «не работает» даже после обновления приложения. Поднимать при таких
+     * изменениях — старые ключи просто перестают читаться.
+     */
     private suspend fun serverPrefix(): String =
-        "${servers.activeServer.first()?.id ?: 0}:"
+        "${servers.activeServer.first()?.id ?: 0}:c2:"
 
     /**
      * Offline-first okuma: TTL içinde cache'ten (ağa hiç çıkmadan), bayatsa
@@ -241,7 +253,7 @@ class MusicRepository @Inject constructor(
         }
 
     suspend fun artists(force: Boolean = false): List<Artist> =
-        cached("artists", TTL_STABLE, force) {
+        cached("artists", TTL_LIBRARY, force) {
             api().getArtists().unwrap().artists?.index.orEmpty()
                 .flatMap { it.artist }.map { it.toModel() }
         }
@@ -317,7 +329,7 @@ class MusicRepository @Inject constructor(
 
     /** Full library song list, paged. Navidrome returns everything for an empty query. */
     suspend fun allSongs(offset: Int, size: Int = 200, force: Boolean = false): List<Song> =
-        cached("allsongs:$offset:$size", TTL_STABLE, force) {
+        cached("allsongs:$offset:$size", TTL_LIBRARY, force) {
             api().search3("", artistCount = 0, albumCount = 0, songCount = size, songOffset = offset)
                 .unwrap().searchResult3?.song.orEmpty().map { it.toModel() }
         }
