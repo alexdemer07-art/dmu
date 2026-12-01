@@ -298,9 +298,56 @@ _LISTEN_STATEMENTS = (
 
 _LISTEN_TABLES = "".join(statement.strip() + ";\n" for statement in _LISTEN_STATEMENTS)
 
-SCHEMA = SCHEMA + "\n" + _SOURCE_STREAM_TABLES + _LISTEN_TABLES
+# Рекомендации: метки жанров, «не нравится» и живая сессия волны. Похожесть
+# артистов и их идентификаторы в MusicBrainz живут в `catalog_cache` — это кэш,
+# а не данные, и отдельной таблицы ему не нужно.
+_RECOMMEND_TABLE_STATEMENTS = (
+    # До десяти меток артиста одной строкой JSON: таблица на метку была бы в
+    # десять раз больше, а по отдельным меткам мы не ищем.
+    """
+    CREATE TABLE IF NOT EXISTS artist_tags (
+        artist_id  TEXT PRIMARY KEY REFERENCES artists(id) ON DELETE CASCADE,
+        tags       TEXT NOT NULL,
+        fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+    """,
+    # Дизлайк отдельно от лайка: это не «минус лайк», а постоянный запрет.
+    """
+    CREATE TABLE IF NOT EXISTS dislikes (
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        track_id   TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, track_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_dislikes_track ON dislikes(track_id)",
+    # Живая сессия волны: состояние целиком одной строкой JSON. Одна строка на
+    # человека, старше четырёх часов не читается. Отдельные колонки под якорь и
+    # штрафы не нужны: их никто не выбирает SQL-ом, а форму состояния ещё
+    # придётся менять.
+    """
+    CREATE TABLE IF NOT EXISTS wave_sessions (
+        user_id    TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        state      TEXT NOT NULL,
+        started_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+    """,
+)
 
-SCHEMA_VERSION = 8
+_RECOMMEND_TABLES = "".join(
+    statement.strip() + ";\n" for statement in _RECOMMEND_TABLE_STATEMENTS
+)
+
+SCHEMA = (
+    SCHEMA
+    + "\n"
+    + _SOURCE_STREAM_TABLES
+    + _LISTEN_TABLES
+    + _RECOMMEND_TABLES
+)
+
+SCHEMA_VERSION = 9
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -739,6 +786,9 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     # v7 → v8: журнал прослушиваний для дашборда. Шаги идемпотентны, данные
     # `plays` не трогаются: у волны свой срок жизни и своя таблица.
     8: list(_LISTEN_STATEMENTS),
+    # v8 → v9: таблицы рекомендаций. Только создание таблиц, ничего не
+    # переписывается: старые данные волне нужны как есть.
+    9: list(_RECOMMEND_TABLE_STATEMENTS),
 }
 
 

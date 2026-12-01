@@ -99,7 +99,7 @@ def test_schema_creates_listens(tmp_path, secret_key):
             for row in conn.execute("PRAGMA index_list(listens)").fetchall()
         }
 
-    assert version == SCHEMA_VERSION == 8
+    assert version == SCHEMA_VERSION
     assert {"user_id", "track_id", "played_at", "seconds", "completed", "source", "device"} <= columns
     assert {"idx_listens_user_time", "idx_listens_time"} <= indexes
 

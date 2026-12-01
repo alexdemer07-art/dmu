@@ -76,7 +76,7 @@ Deezer, как сейчас. Вкус считаем сами из четырё�
 |---|---|---|
 | `artist_tags(artist_id, tags, fetched_at)` | до 10 меток артиста одной строкой JSON | ~200 байт |
 | `dislikes(user_id, track_id, created_at)` | жёсткий запрет, навсегда | по факту |
-| `wave_sessions(user_id, anchor, boosts, penalties, skips, streak, started_at)` | живая сессия: что сработало и что просело | 1 строка на человека |
+| `wave_sessions(user_id, state, started_at, updated_at)` | живая сессия: состояние целиком одной JSON-строкой | 1 строка на человека |
 
 Отдельной таблицы под связку «наш артист → MusicBrainz» не нужно: имя ищется по
 ключу `lb:mbid:<имя>` и кладётся в существующий `catalog_cache` (`catalog.py:33`) с
