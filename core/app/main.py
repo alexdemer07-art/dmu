@@ -26,6 +26,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
 from .config import Settings, load_settings
 from .csrf import CsrfError
 from .db import init_db
+from .wave import prune_plays
 from .limits import (
     DEFAULT_LOGIN_LIMIT,
     DEFAULT_LOGIN_WINDOW,
@@ -59,12 +60,21 @@ logger = logging.getLogger("dmu.core")
 
 
 @asynccontextmanager
-async def _lifespan(_app: FastAPI):
-    """Остановка закрывает общий keep-alive клиент источника.
+async def _lifespan(app: FastAPI):
+    """Старт: чистка старых прослушиваний. Стоп: закрыть клиент источника.
+
+    `plays` растёт на две строки за каждый трек, а волне нужны окна 30 и 14
+    дней. Удаление при рестарте дешевле таймера и не мешает запросам.
 
     Иначе uvicorn оставляет живые сокеты и пишет предупреждения: пул соединений
     с зеркалом и CDN — это ресурс, который надо отдать явно.
     """
+    try:
+        removed = prune_plays(app.state.settings.db_path)
+        if removed:
+            logger.info("чистка plays: удалено %s старых записей", removed)
+    except Exception as exc:  # noqa: BLE001 — чистка не повод не подниматься
+        logger.warning("чистка plays не удалась: %s", type(exc).__name__)
     try:
         yield
     finally:

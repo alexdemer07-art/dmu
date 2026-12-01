@@ -20,11 +20,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 from typing import Any, Iterable, Sequence
 
 from . import catalog
 from .db import connect
+from .tracks import TrackCard, ensure_track
+
+log = logging.getLogger("dmu.wave")
 
 # Deezer про артиста отвечает медленно меняющимися данными: час кэша экономит
 # и запросы, и терпение пользователя. Обычный TTL каталога (10 минут) для волны
@@ -44,6 +48,8 @@ CHART_LIMIT = 50
 # Окна истории: семена берём за месяц, а «недавно играл» — за две недели.
 SEED_PLAY_DAYS = 30
 RECENT_PLAY_DAYS = 14
+# Дольше волне не нужно ничего: чистка идёт на старте сервиса, а не в запросе.
+PLAYS_KEEP_DAYS = 180
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50
@@ -214,6 +220,75 @@ def to_song(track: dict) -> dict:
         # Лайкнутые треки в волну не попадают, поэтому звёздочки тут не бывает.
         "starred": None,
     }
+
+
+# --- каталог и история ----------------------------------------------------
+
+
+def _card(track: dict) -> TrackCard | None:
+    """Карточка Deezer → `TrackCard`. Нечисловой id — не наш трек, пропускаем."""
+    deezer_id = str(track.get("id") or "")
+    title = track.get("title") or ""
+    if not deezer_id.isdigit() or not title:
+        return None
+    return TrackCard(
+        id=deezer_id,
+        title=title,
+        artist=track.get("artist"),
+        artist_id=track.get("artist_id"),
+        album=track.get("album"),
+        album_id=track.get("album_id"),
+        duration=track.get("duration"),
+        explicit=bool(track.get("explicit")),
+        cover=track.get("cover"),
+        preview=track.get("preview"),
+        source=track.get("source") or "deezer",
+    )
+
+
+def persist_tracks(db_path, tracks: Iterable[dict]) -> int:
+    """Заводит треки волны в каталог — одной транзакцией на всю волну.
+
+    Без этого волна неиграбельна и ничему не учится: `/rest/stream` и
+    `scrobble` ищут трек в таблице `tracks`, а карточки Deezer туда попадали
+    только через поиск или лайк. Цена по отдельности — около 15 мс на трек
+    (коммит на медленном диске), поэтому все карточки идут в одном соединении
+    и одном коммите: у 30 треков это один fsync, а не тридцать.
+
+    Сбой базы не должен лишать человека музыки: возвращаем сколько завели, а
+    причину пишем в лог — клиент всё равно получит список песен.
+    """
+    saved = 0
+    try:
+        with connect(db_path) as conn:
+            for track in tracks:
+                card = _card(track)
+                if card is None:
+                    continue
+                try:
+                    ensure_track(conn, card)
+                except sqlite3.Error as exc:  # один кривой трек не рушит волну
+                    log.warning("волна: трек %s не заведён: %s", card.id, type(exc).__name__)
+                    continue
+                saved += 1
+    except sqlite3.Error as exc:
+        log.warning("волна: каталог не обновлён: %s", type(exc).__name__)
+    return saved
+
+
+def prune_plays(db_path, keep_days: int = PLAYS_KEEP_DAYS) -> int:
+    """Выкидывает прослушивания старше окна волны.
+
+    `plays` растёт на две строки за каждый трек, а волне нужны только 30 и 14
+    дней. Чистим на старте сервиса, а не в запросе: так редкая запись не
+    конкурирует с чтением истории и не требует отдельного таймера.
+    """
+    with connect(db_path) as conn:
+        cursor = conn.execute(
+            "DELETE FROM plays WHERE played_at < datetime('now', ?)",
+            (f"-{max(1, int(keep_days))} days",),
+        )
+        return cursor.rowcount or 0
 
 
 # --- история пользователя -------------------------------------------------
@@ -443,11 +518,14 @@ __all__ = [
     "DEFAULT_LIMIT",
     "MAX_LIMIT",
     "MAX_PER_ARTIST",
+    "PLAYS_KEEP_DAYS",
     "WAVE_CACHE_TTL",
     "build_wave",
     "deezer_artist_id",
     "history_seeds",
     "interleave",
+    "persist_tracks",
+    "prune_plays",
     "read_history",
     "to_song",
     "track_key",

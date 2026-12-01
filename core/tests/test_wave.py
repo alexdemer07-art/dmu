@@ -487,3 +487,178 @@ def test_similar_songs2_failure_is_subsonic_error(client, monkeypatch):
     assert response.status_code == 200
     assert body["status"] == "failed"
     assert body["error"]["code"] == 0
+
+
+# --- волна для бесконечного радио -----------------------------------------
+
+
+def test_wave_endpoint_returns_song_list(client, monkeypatch):
+    routes = {"/chart/0/tracks": {"data": [raw_track(10, 5, "Chart One", "Hit")]}}
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    body = client.get("/rest/wave", params={**auth(), "count": 5}).json()
+    songs = body["subsonic-response"]["wave"]["song"]
+
+    assert songs[0]["id"] == "tr_10"
+    assert songs[0]["title"] == "Hit"
+    assert songs[0]["artistId"] == "ar_5"
+
+
+def test_wave_requires_auth(client):
+    body = client.get("/rest/wave").json()
+
+    # Код 10 — та же дверь, что у `/api/wave`: сервер не подсказывает,
+    # что именно не так с учётными данными.
+    assert body["subsonic-response"]["error"]["code"] == 10
+
+
+def test_wave_lands_tracks_in_catalog(client, monkeypatch):
+    """Трек волны должен быть в `tracks`: иначе он не играет и не скробблится.
+
+    Это и есть разница между «список песен» и «радио»: `/rest/stream` и
+    `/rest/scrobble` ищут трек в каталоге, а карточки Deezer сами туда не
+    попадают.
+    """
+    routes = {"/chart/0/tracks": {"data": [raw_track(10, 5, "Chart One", "Hit")]}}
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    client.get("/rest/wave", params={**auth(), "count": 5})
+
+    with connect(client.app.state.settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT id, title FROM tracks WHERE id = 'tr_10'"
+        ).fetchone()
+        album = conn.execute("SELECT name FROM albums WHERE id = 'al_1010'").fetchone()
+    assert row["title"] == "Hit"
+    assert album["name"] == "Album"
+
+    # Лайк не появился: прослушивание не должно наполнять библиотеку.
+    with connect(client.app.state.settings.db_path) as conn:
+        likes = conn.execute("SELECT COUNT(*) AS n FROM likes").fetchone()["n"]
+    assert likes == 0
+
+
+def test_scrobble_works_for_wave_track(client, monkeypatch):
+    """После волны скробблинг пишет `plays` — на этом волна и учится."""
+    routes = {"/chart/0/tracks": {"data": [raw_track(10, 5, "Chart One", "Hit")]}}
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    client.get("/rest/wave", params={**auth(), "count": 5})
+    body = client.get("/rest/scrobble", params={**auth(), "id": "tr_10"}).json()
+
+    assert body["subsonic-response"]["status"] == "ok"
+    with connect(client.app.state.settings.db_path) as conn:
+        plays = conn.execute("SELECT track_id FROM plays").fetchall()
+    assert [row["track_id"] for row in plays] == ["tr_10"]
+
+
+def test_wave_stream_is_not_song_not_found(client, monkeypatch, no_server_source):
+    """Стрим трека волны доходит до источника, а не падает на «нет в каталоге»."""
+    routes = {"/chart/0/tracks": {"data": [raw_track(10, 5, "Chart One", "Hit")]}}
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    client.get("/rest/wave", params={**auth(), "count": 5})
+    body = client.get("/rest/stream", params={**auth(), "id": "tr_10"}).json()
+    message = body["subsonic-response"]["error"]["message"]
+
+    assert "Song not found" not in message
+    assert "Источник не найден" in message
+
+
+def test_wave_seed_is_sent_to_deezer(client, monkeypatch):
+    calls: list[str] = []
+    routes = {
+        "/artist/99/top": {"data": [raw_track(20, 99, "Anchor", "Song")]},
+        "/chart/0/tracks": {"data": [raw_track(10, 5, "Chart One", "Hit")]},
+    }
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes, calls))
+
+    body = client.get(
+        "/rest/wave", params={**auth(), "seed": "ar_99", "count": 5}
+    ).json()
+
+    assert "/artist/99/top" in calls
+    assert body["subsonic-response"]["wave"]["song"][0]["id"] == "tr_20"
+
+
+def test_warm_resolves_upcoming_tracks(client, monkeypatch):
+    """Прогрев: клиент отдаёт ids следующих треков, сервер резолвит их фоном."""
+    from app.routes import player
+
+    with connect(client.app.state.settings.db_path) as conn:
+        conn.execute("INSERT INTO artists(id, name) VALUES('ar_1', 'Artist')")
+        conn.execute("INSERT INTO albums(id, artist_id, name) VALUES('al_1', 'ar_1', 'Album')")
+        conn.execute(
+            "INSERT INTO tracks(id, album_id, artist_id, title, duration) "
+            "VALUES('tr_1', 'al_1', 'ar_1', 'Track', 200)"
+        )
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        player.sources,
+        "resolve",
+        lambda *args, **kwargs: calls.append(args[1]) or None,
+    )
+
+    body = client.get("/rest/warm", params={**auth(), "ids": "tr_1,tr_404"}).json()
+
+    assert body["subsonic-response"]["status"] == "ok"
+    assert body["subsonic-response"]["warm"]["queued"] == 2
+    # Неизвестный трек пропускаем: резолвить нечего, но и падать не за что.
+    assert calls == ["tr_1"]
+
+
+def test_warm_caps_the_queue(client, monkeypatch):
+    """Прогрев не должен занимать ядро больше, чем на несколько треков."""
+    from app.routes import player
+
+    body = client.get("/rest/warm", params={**auth(), "ids": "a,b,c,d,e,f,g"}).json()
+
+    assert body["subsonic-response"]["warm"]["queued"] == player.WARM_LIMIT
+
+
+def test_persist_tracks_skips_non_numeric_ids(tmp_path):
+    """Нечисловой id Deezer в каталог не заводим: `tr_abc` не разрешится."""
+    from app.db import init_db
+
+    db_path = tmp_path / "persist.db"
+    init_db(db_path)
+
+    saved = wave.persist_tracks(
+        db_path,
+        [
+            {"id": "abc", "title": "Bogus"},
+            {"id": "", "title": "Empty"},
+            {"id": "7", "title": "Good", "artist": "A", "artist_id": "8"},
+        ],
+    )
+
+    assert saved == 1
+    with connect(db_path) as conn:
+        ids = [row["id"] for row in conn.execute("SELECT id FROM tracks")]
+    assert ids == ["tr_7"]
+
+
+def test_prune_plays_drops_old_rows(settings):
+    TestClient(create_app(settings))
+    with connect(settings.db_path) as conn:
+        conn.execute("INSERT INTO artists(id, name) VALUES('ar_1', 'A')")
+        conn.execute("INSERT INTO albums(id, artist_id, name) VALUES('al_1', 'ar_1', 'A')")
+        conn.execute("INSERT INTO tracks(id, album_id, artist_id, title) VALUES('tr_1', 'al_1', 'ar_1', 'T')")
+        user_id = conn.execute("SELECT id FROM users LIMIT 1").fetchone()["id"]
+        conn.execute(
+            "INSERT INTO plays(user_id, track_id, played_at) VALUES(?, 'tr_1', datetime('now', '-400 days'))",
+            (user_id,),
+        )
+        conn.execute(
+            "INSERT INTO plays(user_id, track_id, played_at) VALUES(?, 'tr_1', datetime('now', '-1 days'))",
+            (user_id,),
+        )
+
+    removed = wave.prune_plays(settings.db_path)
+
+    assert removed == 1
+    with connect(settings.db_path) as conn:
+        left = conn.execute("SELECT COUNT(*) AS n FROM plays").fetchone()["n"]
+    assert left == 1
+

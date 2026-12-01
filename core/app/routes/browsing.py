@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
 from .. import catalog, models, wave
 from ..db import connect
@@ -193,19 +193,82 @@ async def get_similar_songs2(
     Subsonic (HTTP 200 + `failed`), а не пустым списком: «Deezer недоступен» и
     «похожего нет» — разные вещи.
     """
+    songs = await _wave_songs(
+        request, user, max(1, min(count, wave.MAX_LIMIT)), seed_artist=id
+    )
+    return ok({"similarSongs2": {"song": songs}})
+
+
+@router.get("/wave.view")
+@router.get("/wave")
+async def my_wave(
+    request: Request,
+    count: int = wave.DEFAULT_LIMIT,
+    seed: str = "",
+    id: str = "",
+    user: Principal = Depends(current_user),
+) -> object:
+    """«Волна» для бесконечного радио: список песен в Subsonic-форме.
+
+    Отдельный метод, а не `getSimilarSongs2`, потому что у волны свой смысл:
+    клиент просит её без артиста (по истории) и с `seed` — когда очередь
+    кончилась и нужен следующий кусок от конкретного артиста. `id` принимаем
+    как синоним `seed`: так клиенту не надо помнить два имени одного поля.
+    """
+    songs = await _wave_songs(
+        request, user, max(1, min(count, wave.MAX_LIMIT)), seed_artist=seed or id
+    )
+    return ok({"wave": {"song": songs}})
+
+
+@router.get("/warm.view")
+@router.get("/warm")
+def warm(
+    request: Request,
+    background: BackgroundTasks,
+    ids: str = "",
+    user: Principal = Depends(current_user),
+) -> object:
+    """Прогрев ссылок для треков, которые клиент сыграет следующими.
+
+    Клиент знает очередь волны заранее, поэтому «следующий» резолвится, пока
+    играет текущий: холодный поиск — это 4–13 секунд тишины, кэш — сотая
+    секунды. Ответ уходит сразу, работа идёт фоном и уступает настоящим кликам.
+
+    `ids` — список через запятую. Больше `player.WARM_LIMIT` не берём: на одном
+    ядре прогрев иначе съел бы процессор у того самого прослушивания.
+    """
+    from . import player  # внутри функции: `player` импортирует `media`, а та — этот пакет
+
+    track_ids = [part.strip() for part in (ids or "").split(",") if part.strip()]
+    track_ids = track_ids[: player.WARM_LIMIT]
+    if track_ids:
+        background.add_task(player.warm_ids, request.app.state.settings, track_ids)
+    return ok({"warm": {"queued": len(track_ids)}})
+
+
+async def _wave_songs(
+    request: Request, user: Principal, limit: int, *, seed_artist: str = ""
+) -> list[dict]:
+    """Волна → карточки `Child`, уже заведённые в каталог.
+
+    Порядок важен: сначала `persist_tracks`, потом карточки. Иначе клиент
+    получил бы песни, на которые `/rest/stream` и `scrobble` отвечают кодом 70
+    «Song not found» — то есть волну, которая не играет и ничему не учится.
+    """
     limiter = getattr(request.app.state, "wave_limiter", None)
     if limiter is not None and not limiter.allow(user.user_id):
         raise SubsonicError(50, wave.LIMIT_MESSAGE)
 
+    db_path = request.app.state.settings.db_path
     try:
         result = await wave.wave_for_user(
-            request.app.state.settings.db_path,
-            user.user_id,
-            max(1, min(count, wave.MAX_LIMIT)),
-            seed_artist=id,
+            db_path, user.user_id, limit, seed_artist=seed_artist or None
         )
     except catalog.CatalogError as exc:
         raise SubsonicError(0, str(exc)) from None
 
-    return ok({"similarSongs2": {"song": [wave.to_song(track) for track in result["tracks"]]}})
+    wave.persist_tracks(db_path, result["tracks"])
+    return [wave.to_song(track) for track in result["tracks"]]
+
 

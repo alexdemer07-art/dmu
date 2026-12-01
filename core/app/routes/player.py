@@ -201,6 +201,47 @@ def play(request: Request, card: TrackCard, user: Principal = Depends(current_us
     return {"status": "ok", "track_id": track, "stream": f"/api/stream/{track}"}
 
 
+def warm_ids(settings, track_ids, limit: int = WARM_LIMIT) -> int:
+    """Готовит ссылки для треков, которые клиент сыграет следующими.
+
+    Зачем: холодный поиск источника — это 4–13 секунд тишины между треками
+    (замер на боевом VPS), а из кэша — сотая секунды. Волна знает очередь
+    заранее, поэтому «следующий» можно резолвить, пока играет текущий.
+
+    Уступает человеку: если идёт настоящий поиск по клику, фон останавливается,
+    иначе очередь прогрева встала бы поперёк кнопки «играть».
+    """
+    ready = 0
+    with connect(settings.db_path) as conn:
+        for track_id in [str(item) for item in track_ids or []][:limit]:
+            if sources.is_resolving():
+                break
+            row = conn.execute(
+                "SELECT t.id, t.title, COALESCE(a.name, '') AS artist, t.duration "
+                "FROM tracks t LEFT JOIN artists a ON a.id = t.artist_id WHERE t.id = ?",
+                (track_id,),
+            ).fetchone()
+            if row is None:
+                continue
+            try:
+                sources.resolve(
+                    settings.db_path,
+                    row["id"],
+                    row["artist"],
+                    row["title"],
+                    row["duration"],
+                    mirrors=settings.hitmo_mirrors,
+                    cdn=settings.hitmo_cdn,
+                )
+            except sources.SourceError:
+                continue
+            except Exception as exc:  # noqa: BLE001 — фон не должен ронять поток
+                log.warning("прогрев %s: %s", track_id, type(exc).__name__)
+                continue
+            ready += 1
+    return ready
+
+
 async def _resolve_source(settings, track: str) -> sources.Stream:
     """Прямая ссылка с сервера: артист и название берутся из каталога.
 
