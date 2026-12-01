@@ -22,6 +22,10 @@ mimetypes.add_type("text/javascript", ".mjs")
 mimetypes.add_type("text/javascript", ".js", strict=True)
 # Манифест PWA: без application/manifest+json браузер ругается, а иногда и игнорирует.
 mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
+# Обновление из приложения: APK лежит в той же статике (`web/DMU.apk`). Без
+# этой строки он уедет как octet-stream — скачается, но браузер не предложит
+# установку, а человек решит, что кнопка «сломалась».
+mimetypes.add_type("application/vnd.android.package-archive", ".apk", strict=True)
 
 from .config import Settings, load_settings
 from .csrf import CsrfError

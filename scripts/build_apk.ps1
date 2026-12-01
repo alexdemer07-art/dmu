@@ -1,14 +1,24 @@
 # Сборка итогового APK DMU и раскладка прямо в проект.
 #
-# Запуск: pwsh -File scripts\build_apk.ps1          (debug)
-#         pwsh -File scripts\build_apk.ps1 -Release (release, без подписи)
+# Запуск: pwsh -File scripts\build_apk.ps1                 (debug, только локально)
+#         pwsh -File scripts\build_apk.ps1 -Release        (release, та же debug-подпись)
+#         pwsh -File scripts\build_apk.ps1 -Publish        (debug + выложить на сервер)
 #
 # Готовый файл: 02_Projects/Dmu/build/DMU.apk — стабильный путь для телефона.
 # Папка `build/` в гите не лежит (см. .gitignore воркспейса): APK — артефакт,
 # а не исходник. Раньше сборка копировалась в C:\Users\Demer\Downloads руками,
 # и «какой из них свежий» приходилось угадывать по дате.
+#
+# `-Publish` кладёт APK и version.json в статику сервера
+# (`/home/demer/dmu/web` → https://music.demerdxbx.ru/DMU.apk). Приложение само
+# увидит новую версию в «Настройки → О приложении» и предложит обновиться.
 
-param([switch]$Release)
+param(
+    [switch]$Release,
+    [switch]$Publish,
+    [string]$RemoteHost = 'demer-ee',
+    [string]$RemoteWeb = '/home/demer/dmu/web'
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -38,6 +48,32 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $out = Join-Path $outDir 'DMU.apk'
 Copy-Item -Force $built $out
 
-$sizeMb = [math]::Round((Get-Item $out).Length / 1MB, 1)
-$sha = (Get-FileHash -Algorithm SHA256 $out).Hash.Substring(0, 12)
-Write-Host "APK: $out ($sizeMb МБ, sha256 $sha…)" -ForegroundColor Green
+# Версия — из тех же файлов, что читает Gradle: иначе телефон и version.json
+# разойдутся, и обновление либо не придёт, либо придёт «назад».
+$versionName = ((Select-String -Path (Join-Path $client 'gradle.properties') -Pattern '^navicloudVersion=(.+)$').Matches[0].Groups[1].Value).Trim()
+$versionCode = [int]((Select-String -Path (Join-Path $client 'app\build.gradle.kts') -Pattern 'versionCode\s*=\s*(\d+)').Matches[0].Groups[1].Value)
+$hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLowerInvariant()
+$sizeBytes = (Get-Item $out).Length
+
+$manifest = [ordered]@{
+    versionCode = $versionCode
+    versionName = $versionName
+    sha256      = $hash
+    sizeBytes   = $sizeBytes
+    url         = 'DMU.apk'
+}
+$versionFile = Join-Path $outDir 'version.json'
+$manifest | ConvertTo-Json -Compress | Set-Content -Path $versionFile -Encoding utf8 -NoNewline
+
+$sizeMb = [math]::Round($sizeBytes / 1MB, 1)
+Write-Host "APK: $out ($sizeMb МБ, $versionName / code $versionCode, sha256 $($hash.Substring(0, 12))…)" -ForegroundColor Green
+
+if ($Publish) {
+    Write-Host "=== publish -> ${RemoteHost}:$RemoteWeb" -ForegroundColor Cyan
+    # -O на scp: не полагаемся на права каталога, просто перезаписываем два файла.
+    & scp $out "${RemoteHost}:${RemoteWeb}/DMU.apk"
+    if ($LASTEXITCODE -ne 0) { throw 'scp APK не прошёл' }
+    & scp $versionFile "${RemoteHost}:${RemoteWeb}/version.json"
+    if ($LASTEXITCODE -ne 0) { throw 'scp version.json не прошёл' }
+    Write-Host "Опубликовано: https://<сервер>/version.json и /DMU.apk" -ForegroundColor Green
+}
