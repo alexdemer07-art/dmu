@@ -22,12 +22,15 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.ui.platform.LocalUriHandler
 import com.ozgen.navicloud.AppInfo
+import com.ozgen.navicloud.BuildConfig
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.WifiOff
@@ -91,6 +94,18 @@ private data class DownloadInfo(
     val appearance: AppearancePreferences,
 )
 
+/** Состояние строки «Обновление» в «О приложении». */
+sealed interface UpdateUi {
+    /** Ещё не проверяли (экран только открылся). */
+    data object Idle : UpdateUi
+    data object Checking : UpdateUi
+    data class Latest(val version: String) : UpdateUi
+    data class Available(val version: String, val code: Int) : UpdateUi
+    data class Downloading(val version: String, val percent: Int) : UpdateUi
+    data class NeedsPermission(val version: String) : UpdateUi
+    data class Failed(val reason: String) : UpdateUi
+}
+
 data class SettingsUiState(
     val servers: List<Server> = emptyList(),
     val activeId: Long? = null,
@@ -116,6 +131,7 @@ class SettingsViewModel @Inject constructor(
     private val downloads: DownloadRepository,
     private val music: MusicRepository,
     private val streamCache: com.ozgen.navicloud.playback.StreamCache,
+    private val appUpdater: com.ozgen.navicloud.update.AppUpdater,
 ) : ViewModel() {
 
     /**
@@ -157,6 +173,61 @@ class SettingsViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
 
     val activeDownload: StateFlow<ActiveDownload?> = downloads.active
+
+    // --- Обновление приложения -------------------------------------------------
+    // Проверяем один раз при открытии настроек: это дешёвый GET статики, но и он
+    // не должен повторяться на каждую рекомпозицию.
+    private val _update = MutableStateFlow<UpdateUi>(UpdateUi.Idle)
+    val update: StateFlow<UpdateUi> = _update
+    /** Что сервер рассказал про свежую сборку: нужно для скачивания после проверки. */
+    private var pendingRemote: com.ozgen.navicloud.update.AppUpdater.Remote? = null
+
+    fun checkForUpdate() {
+        if (_update.value is UpdateUi.Checking || _update.value is UpdateUi.Downloading) return
+        viewModelScope.launch {
+            _update.value = UpdateUi.Checking
+            when (val result = appUpdater.check(BuildConfig.VERSION_CODE, AppInfo.VERSION)) {
+                is com.ozgen.navicloud.update.AppUpdater.Check.UpToDate -> {
+                    pendingRemote = null
+                    _update.value = UpdateUi.Latest(result.version)
+                }
+                is com.ozgen.navicloud.update.AppUpdater.Check.Available -> {
+                    pendingRemote = result.remote
+                    _update.value = UpdateUi.Available(result.remote.versionName, result.remote.versionCode)
+                }
+                is com.ozgen.navicloud.update.AppUpdater.Check.Failed ->
+                    _update.value = UpdateUi.Failed(result.reason)
+            }
+        }
+    }
+
+    /** Скачать и передать установщику; при отсутствии права — сначала его экран. */
+    fun downloadAndInstall() {
+        val remote = pendingRemote ?: return checkForUpdate()
+        if (!appUpdater.canInstall()) {
+            _update.value = UpdateUi.NeedsPermission(remote.versionName)
+            runCatching { context.startActivity(appUpdater.installPermissionIntent()) }
+            return
+        }
+        if (_update.value is UpdateUi.Downloading) return
+        viewModelScope.launch {
+            var shown = -1
+            try {
+                val apk = appUpdater.download(remote) { progress ->
+                    val percent = (progress * 100).toInt().coerceIn(0, 100)
+                    // Не дёргаем UI на каждый 64 КБ: шаг в 1% уже плавный.
+                    if (percent != shown) {
+                        shown = percent
+                        _update.value = UpdateUi.Downloading(remote.versionName, percent)
+                    }
+                }
+                appUpdater.install(apk)
+                _update.value = UpdateUi.Idle
+            } catch (e: Exception) {
+                _update.value = UpdateUi.Failed(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
 
     // Önbellek boyutları — disk ölçümü IO'da, ekrana girişte tazelenir
     private val _streamCacheBytes = MutableStateFlow(0L)
@@ -239,6 +310,7 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
     val state by vm.state.collectAsStateWithLifecycle()
     val active by vm.activeDownload.collectAsStateWithLifecycle()
     val scan by vm.scanning.collectAsStateWithLifecycle()
+    val update by vm.update.collectAsStateWithLifecycle()
     val streamCacheBytes by vm.streamCacheBytes.collectAsStateWithLifecycle()
     val imageCacheBytes by vm.imageCacheBytes.collectAsStateWithLifecycle()
     var adding by remember { mutableStateOf(false) }
@@ -251,6 +323,9 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
     val language by vm.language.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { vm.refreshCacheSizes() }
+    // Один дешёвый GET version.json за вход в настройки. Тихо: если сервер
+    // молчит, строка скажет «не удалось проверить», остальное не страдает.
+    LaunchedEffect(Unit) { vm.checkForUpdate() }
 
     // Sunucu ekleme formundayken geri tuşu formu kapatır, Ayarlar'dan çıkarmaz
     androidx.activity.compose.BackHandler(enabled = adding) { adding = false }
@@ -537,6 +612,58 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
             title = "${AppInfo.NAME} ${AppInfo.VERSION}",
             subtitle = "${AppInfo.LICENSE} · ${strings.settingsSourceCode}",
             onClick = { runCatching { uriHandler.openUri(AppInfo.REPO_URL) } },
+        )
+        // Обновление из приложения: проверяем при входе в настройки, качаем по тапу.
+        val updateState = update
+        SettingRow(
+            icon = {
+                Icon(
+                    if (updateState is UpdateUi.Available || updateState is UpdateUi.NeedsPermission) {
+                        Icons.Rounded.FileDownload
+                    } else {
+                        Icons.Rounded.SystemUpdate
+                    },
+                    null,
+                    tint = if (updateState is UpdateUi.Available || updateState is UpdateUi.NeedsPermission) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            },
+            title = when (val u = updateState) {
+                is UpdateUi.Idle -> strings.settingsUpdateCheck
+                is UpdateUi.Checking -> strings.settingsUpdateChecking
+                is UpdateUi.Latest -> strings.settingsUpdateLatest
+                is UpdateUi.Available -> strings.settingsUpdateAvailable(u.version)
+                is UpdateUi.Downloading -> strings.settingsUpdateDownloading(u.version, u.percent)
+                is UpdateUi.NeedsPermission -> strings.settingsUpdatePermission
+                is UpdateUi.Failed -> strings.settingsUpdateFailed
+            },
+            subtitle = when (val u = updateState) {
+                is UpdateUi.Idle -> AppInfo.VERSION
+                is UpdateUi.Checking -> AppInfo.VERSION
+                is UpdateUi.Latest -> u.version
+                is UpdateUi.Available -> strings.settingsUpdateAvailableDesc
+                is UpdateUi.Downloading -> "${u.percent}%"
+                is UpdateUi.NeedsPermission -> strings.settingsUpdatePermissionDesc
+                is UpdateUi.Failed -> strings.settingsUpdateRetry
+            },
+            onClick = {
+                when (updateState) {
+                    is UpdateUi.Idle, is UpdateUi.Latest, is UpdateUi.Failed -> vm.checkForUpdate()
+                    is UpdateUi.Available, is UpdateUi.NeedsPermission -> vm.downloadAndInstall()
+                    else -> Unit
+                }
+            },
+            trailing = {
+                if (updateState is UpdateUi.Downloading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                }
+            },
         )
         SettingRow(
             icon = { Icon(Icons.Rounded.Description, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },

@@ -55,6 +55,14 @@ dependencies {
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.cio)
     implementation(libs.ktor.server.websockets)
+
+    // Чистая логика обновления приложения проверяется без Android и без сети.
+    testImplementation(kotlin("test"))
+}
+
+tasks.test {
+    // Kotlin/JVM тянет kotlin-test-junit: JUnit 4 — без платформы и лишних раннеров.
+    useJUnit()
 }
 
 // ---------------------------------------------------------------------------

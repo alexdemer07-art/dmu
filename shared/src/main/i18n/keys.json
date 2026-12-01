@@ -328,6 +328,25 @@
       "total:Int"
     ]
   },
+  "settingsUpdateCheck": {},
+  "settingsUpdateChecking": {},
+  "settingsUpdateLatest": {},
+  "settingsUpdateAvailable": {
+    "params": [
+      "version:String"
+    ]
+  },
+  "settingsUpdateAvailableDesc": {},
+  "settingsUpdateDownloading": {
+    "params": [
+      "version:String",
+      "percent:Int"
+    ]
+  },
+  "settingsUpdatePermission": {},
+  "settingsUpdatePermissionDesc": {},
+  "settingsUpdateFailed": {},
+  "settingsUpdateRetry": {},
   "settingsRemoteControlSection": {},
   "settingsRemoteControlDesc": {},
   "settingsAboutSection": {},
