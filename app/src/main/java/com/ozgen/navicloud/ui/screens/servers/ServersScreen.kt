@@ -102,6 +102,7 @@ sealed interface UpdateUi {
     data class Latest(val version: String) : UpdateUi
     data class Available(val version: String, val code: Int) : UpdateUi
     data class Downloading(val version: String, val percent: Int) : UpdateUi
+    data class Ready(val version: String) : UpdateUi
     data class NeedsPermission(val version: String) : UpdateUi
     data class Failed(val reason: String) : UpdateUi
 }
@@ -132,6 +133,7 @@ class SettingsViewModel @Inject constructor(
     private val music: MusicRepository,
     private val streamCache: com.ozgen.navicloud.playback.StreamCache,
     private val appUpdater: com.ozgen.navicloud.update.AppUpdater,
+    private val updateDownloads: com.ozgen.navicloud.update.UpdateDownloads,
 ) : ViewModel() {
 
     /**
@@ -182,6 +184,25 @@ class SettingsViewModel @Inject constructor(
     /** Что сервер рассказал про свежую сборку: нужно для скачивания после проверки. */
     private var pendingRemote: com.ozgen.navicloud.update.AppUpdater.Remote? = null
 
+    init {
+        // Прогресс приходит из сервиса: экран может быть свёрнут или погашен, а
+        // состояние живёт в синглтоне и догоняет интерфейс, когда тот вернётся.
+        viewModelScope.launch {
+            updateDownloads.state.collect { state ->
+                val version = pendingRemote?.versionName.orEmpty()
+                when (state) {
+                    is com.ozgen.navicloud.update.UpdateDownloads.State.Downloading ->
+                        _update.value = UpdateUi.Downloading(version, state.percent)
+                    com.ozgen.navicloud.update.UpdateDownloads.State.Ready ->
+                        _update.value = UpdateUi.Ready(version)
+                    is com.ozgen.navicloud.update.UpdateDownloads.State.Failed ->
+                        _update.value = UpdateUi.Failed(state.reason)
+                    com.ozgen.navicloud.update.UpdateDownloads.State.Idle -> Unit
+                }
+            }
+        }
+    }
+
     fun checkForUpdate() {
         if (_update.value is UpdateUi.Checking || _update.value is UpdateUi.Downloading) return
         viewModelScope.launch {
@@ -203,6 +224,20 @@ class SettingsViewModel @Inject constructor(
 
     /** Скачать и передать установщику; при отсутствии права — сначала его экран. */
     fun downloadAndInstall() {
+        // Уже скачано: только отдать установщику.
+        val apk = updateDownloads.apk
+        if (_update.value is UpdateUi.Ready && apk.exists()) {
+            if (!appUpdater.canInstall()) {
+                _update.value = UpdateUi.NeedsPermission(pendingRemote?.versionName.orEmpty())
+                runCatching { context.startActivity(appUpdater.installPermissionIntent()) }
+                return
+            }
+            runCatching { appUpdater.install(apk) }
+                .onSuccess { updateDownloads.reset(); _update.value = UpdateUi.Idle }
+                .onFailure { _update.value = UpdateUi.Failed(it.message ?: it.javaClass.simpleName) }
+            return
+        }
+
         val remote = pendingRemote ?: return checkForUpdate()
         if (!appUpdater.canInstall()) {
             _update.value = UpdateUi.NeedsPermission(remote.versionName)
@@ -210,22 +245,18 @@ class SettingsViewModel @Inject constructor(
             return
         }
         if (_update.value is UpdateUi.Downloading) return
+
+        // Качает сервис, а не экран: погаснет экран — загрузка продолжится.
         viewModelScope.launch {
-            var shown = -1
-            try {
-                val apk = appUpdater.download(remote) { progress ->
-                    val percent = (progress * 100).toInt().coerceIn(0, 100)
-                    // Не дёргаем UI на каждый 64 КБ: шаг в 1% уже плавный.
-                    if (percent != shown) {
-                        shown = percent
-                        _update.value = UpdateUi.Downloading(remote.versionName, percent)
-                    }
-                }
-                appUpdater.install(apk)
-                _update.value = UpdateUi.Idle
-            } catch (e: Exception) {
-                _update.value = UpdateUi.Failed(e.message ?: e.javaClass.simpleName)
+            val url = appUpdater.absoluteUrl(remote)
+            if (url == null) {
+                _update.value = UpdateUi.Failed("нет активного сервера")
+                return@launch
             }
+            _update.value = UpdateUi.Downloading(remote.versionName, 0)
+            com.ozgen.navicloud.update.UpdateService.start(
+                context, url, remote.sha256, remote.versionName,
+            )
         }
     }
 
@@ -618,13 +649,17 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
         SettingRow(
             icon = {
                 Icon(
-                    if (updateState is UpdateUi.Available || updateState is UpdateUi.NeedsPermission) {
+                    if (updateState is UpdateUi.Available || updateState is UpdateUi.NeedsPermission ||
+                        updateState is UpdateUi.Ready
+                    ) {
                         Icons.Rounded.FileDownload
                     } else {
                         Icons.Rounded.SystemUpdate
                     },
                     null,
-                    tint = if (updateState is UpdateUi.Available || updateState is UpdateUi.NeedsPermission) {
+                    tint = if (updateState is UpdateUi.Available || updateState is UpdateUi.NeedsPermission ||
+                        updateState is UpdateUi.Ready
+                    ) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -637,6 +672,7 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
                 is UpdateUi.Latest -> strings.settingsUpdateLatest
                 is UpdateUi.Available -> strings.settingsUpdateAvailable(u.version)
                 is UpdateUi.Downloading -> strings.settingsUpdateDownloading(u.version, u.percent)
+                is UpdateUi.Ready -> strings.settingsUpdateReady
                 is UpdateUi.NeedsPermission -> strings.settingsUpdatePermission
                 is UpdateUi.Failed -> strings.settingsUpdateFailed
             },
@@ -646,13 +682,15 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
                 is UpdateUi.Latest -> u.version
                 is UpdateUi.Available -> strings.settingsUpdateAvailableDesc
                 is UpdateUi.Downloading -> "${u.percent}%"
+                is UpdateUi.Ready -> u.version
                 is UpdateUi.NeedsPermission -> strings.settingsUpdatePermissionDesc
                 is UpdateUi.Failed -> strings.settingsUpdateRetry
             },
             onClick = {
                 when (updateState) {
                     is UpdateUi.Idle, is UpdateUi.Latest, is UpdateUi.Failed -> vm.checkForUpdate()
-                    is UpdateUi.Available, is UpdateUi.NeedsPermission -> vm.downloadAndInstall()
+                    is UpdateUi.Available, is UpdateUi.NeedsPermission, is UpdateUi.Ready ->
+                        vm.downloadAndInstall()
                     else -> Unit
                 }
             },

@@ -17,7 +17,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,10 +27,9 @@ import javax.inject.Singleton
  * адресу, что и музыка: `https://<сервер>/version.json` и `https://<сервер>/DMU.apk`.
  * Авторизация не нужна — это публичные файлы, ровно как сама веб-оболочка.
  *
- * Здесь три шага и ничего больше: узнать версию, скачать файл, отдать его
- * системному установщику. Установка «поверх» сохраняет данные, потому что
- * подпись та же (debug keystore в `app/build.gradle.kts`); если подпись когда-то
- * сменится, Android откажет — и это будет честная ошибка, а не тихая поломка.
+ * Здесь два шага: узнать версию и отдать скачанный APK системному установщику.
+ * Само скачивание живёт в [UpdateService] — иначе экран погаснет и процесс
+ * заморозят посреди загрузки.
  */
 @Singleton
 class AppUpdater @Inject constructor(
@@ -78,6 +76,13 @@ class AppUpdater @Inject constructor(
         }
     }
 
+    /** Полный адрес APK для [UpdateService]: относительный путь из манифеста + база. */
+    suspend fun absoluteUrl(remote: Remote): String? {
+        if (remote.url.startsWith("http://") || remote.url.startsWith("https://")) return remote.url
+        val base = baseUrl() ?: return null
+        return "$base/${remote.url.trimStart('/')}"
+    }
+
     private fun fetchManifest(base: String): Remote {
         val request = Request.Builder().url("$base/version.json").build()
         okHttp.newCall(request).execute().use { response ->
@@ -92,57 +97,6 @@ class AppUpdater @Inject constructor(
             return Remote(versionCode = code, versionName = name, sha256 = sha, url = url)
         }
     }
-
-    /**
-     * Качает APK и сверяет sha256. Не сошлось — файл удаляется: ставить битый
-     * или чужой APK нельзя, а «почти скачалось» на телефоне выглядит как рабочий
-     * установщик, который падает на проверке подписи.
-     */
-    suspend fun download(remote: Remote, onProgress: (Float) -> Unit): File =
-        withContext(Dispatchers.IO) {
-            val base = baseUrl() ?: error("нет активного сервера")
-            val target = urlOf(base, remote.url)
-            val dir = File(context.cacheDir, "update").apply { mkdirs() }
-            val apk = File(dir, "DMU.apk")
-            val tmp = File(dir, "DMU.apk.tmp")
-
-            val request = Request.Builder().url(target).build()
-            val digest = MessageDigest.getInstance("SHA-256")
-            okHttp.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("HTTP ${response.code}")
-                val body = response.body ?: error("пустой ответ")
-                val total = body.contentLength()
-                body.byteStream().use { input ->
-                    tmp.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var copied = 0L
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            digest.update(buffer, 0, read)
-                            copied += read
-                            if (total > 0) onProgress(copied.toFloat() / total)
-                        }
-                    }
-                }
-            }
-
-            val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            if (remote.sha256.isNotEmpty() && actual != remote.sha256) {
-                tmp.delete()
-                error("sha256 не сошёлся")
-            }
-            if (!tmp.renameTo(apk)) {
-                tmp.delete()
-                error("не удалось сохранить файл")
-            }
-            apk
-        }
-
-    private fun urlOf(base: String, path: String): String =
-        if (path.startsWith("http://") || path.startsWith("https://")) path
-        else "$base/${path.trimStart('/')}"
 
     /** Есть ли право ставить APK из этого приложения. */
     fun canInstall(): Boolean = context.packageManager.canRequestPackageInstalls()

@@ -348,6 +348,21 @@
   "settingsUpdatePermissionDesc": {},
   "settingsUpdateFailed": {},
   "settingsUpdateRetry": {},
+  "settingsUpdateReady": {},
+  "updateChannel": {},
+  "updateChannelDesc": {},
+  "updateNotifDownloading": {
+    "params": [
+      "version:String",
+      "percent:Int"
+    ]
+  },
+  "updateNotifReady": {
+    "params": [
+      "version:String"
+    ]
+  },
+  "updateNotifFailed": {},
   "settingsRemoteControlSection": {},
   "settingsRemoteControlDesc": {},
   "settingsAboutSection": {},

@@ -46,6 +46,13 @@
             </intent-filter>
         </service>
 
+        <!-- Обновление приложения скачивается в фоне: экран гаснет — процесс не
+             замораживают, и 75 МБ докачиваются. -->
+        <service
+            android:name=".update.UpdateService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Загрузки любимого в фоне: сервис живёт, пока очередь не пуста.
              `stopWithTask=false` — смахивание приложения из недавних не должно
              обрывать загрузку на середине библиотеки. -->
