@@ -730,7 +730,10 @@ async def wave_for_user(
             errors.append(exc)
             chart_tracks = []
         if chart_tracks:
-            tracks = rank(candidates + chart_tracks)
+            # Чарт — добор в конец, а не участник баланса 40/60. Иначе при пустом
+            # пуле похожих он занимает все «новые» слоты, и волна превращается в
+            # глобальный топ, никак не связанный со вкусом.
+            tracks += rank(chart_tracks)[: limit - len(tracks)]
 
     if not tracks and errors:
         # Честная ошибка вместо пустого ответа: «Deezer недоступен» — это не «музыки нет».

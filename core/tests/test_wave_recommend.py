@@ -194,6 +194,26 @@ async def test_listenbrainz_neighbours_become_candidates(ready, monkeypatch):
     assert artists == {"Daft Punk", "Kavinsky"}
 
 
+async def test_chart_only_fills_the_tail(ready, monkeypatch):
+    """Чарт — последний довод: он не должен лезть между треками по вкусу.
+
+    Раньше он участвовал в балансе 40/60 и при пустом пуле похожих занимал
+    половину волны чужим топом.
+    """
+    add_like(ready, "tr_1")
+
+    routes = {
+        "/artist/27/top": {"data": [raw_track(1, 27, "Daft Punk", "Aerodynamic")]},
+        "/chart/0/tracks": {"data": [raw_track(10, 5, "Chart", "Hit")]},
+    }
+    monkeypatch.setattr(catalog, "deezer", deezer_routes(routes))
+
+    result = await wave.wave_for_user(ready.db_path, owner(ready), 5)
+
+    assert [item["id"] for item in result["tracks"]] == ["1", "10"]
+    assert result["tracks"][-1]["origin"] == "chart"
+
+
 def test_endpoint_sends_the_explanation_to_the_client(ready, monkeypatch):
     """`seed` обязан доехать до клиента: иначе строка объяснения не появится."""
     add_like(ready, "tr_1")
