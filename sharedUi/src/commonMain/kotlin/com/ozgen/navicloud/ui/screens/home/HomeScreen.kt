@@ -44,6 +44,7 @@ import com.ozgen.navicloud.core.model.HomeSection
 import com.ozgen.navicloud.core.model.Song
 import com.ozgen.navicloud.data.MixResult
 import com.ozgen.navicloud.data.MusicRepository
+import com.ozgen.navicloud.data.WAVE_WARM_AHEAD
 import com.ozgen.navicloud.i18n.Strings
 import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlayerController
@@ -175,9 +176,9 @@ class HomeViewModel(
                 waveRefreshing = false,
             )
         }
-        // Первые карточки — прогреваем сразу: холодный резолв 4–13 с, и первый тап
-        // иначе встречает тишину. Дальше очередь прогревает PlayerController.
-        val head = _state.value.wave.take(3).map { it.id }
+        // Голову волны прогреваем сразу: холодный резолв — 4–13 с, и первый тап
+        // иначе встречает тишину. Дальше очередь держит PlayerController.
+        val head = _state.value.wave.take(WAVE_WARM_AHEAD).map { it.id }
         if (head.isNotEmpty()) viewModelScope.launch { repo.warm(head) }
     }
 

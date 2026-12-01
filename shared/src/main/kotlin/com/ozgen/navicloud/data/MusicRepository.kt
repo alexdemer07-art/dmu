@@ -136,6 +136,13 @@ private const val TTL_STABLE = 24L * 60 * 60 * 1000
 private const val TTL_SEARCH = 15L * 60 * 1000
 private const val TTL_LYRICS = 7L * 24 * 60 * 60 * 1000
 
+/**
+ * How many upcoming wave tracks we ask the server to pre-resolve. A cold source lookup costs
+ * 4-13 s (measured), a cached one ~10 ms, and a source URL lives 6 h. Ten ahead is about two
+ * minutes of single-core work spread over playback; the server also caps it at `WARM_LIMIT`.
+ */
+const val WAVE_WARM_AHEAD = 10
+
 @Singleton
 class MusicRepository @Inject constructor(
     private val servers: ServerSource,

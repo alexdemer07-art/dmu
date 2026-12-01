@@ -12,6 +12,7 @@ import com.ozgen.navicloud.audio.SleepTimerState
 import com.ozgen.navicloud.core.model.Song
 import com.ozgen.navicloud.data.DownloadRepository
 import com.ozgen.navicloud.data.MusicRepository
+import com.ozgen.navicloud.data.WAVE_WARM_AHEAD
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -411,7 +412,7 @@ class Media3PlayerController @Inject constructor(
         val player = _controller.value ?: return
         val start = player.currentMediaItemIndex + 1
         if (start >= player.mediaItemCount) return
-        val ids = (start until minOf(player.mediaItemCount, start + 3)).mapNotNull {
+        val ids = (start until minOf(player.mediaItemCount, start + WAVE_WARM_AHEAD)).mapNotNull {
             player.getMediaItemAt(it).mediaId
         }
         if (ids.isEmpty()) return
