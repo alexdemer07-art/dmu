@@ -11,7 +11,9 @@
 >   секунды и признак «дослушал», то есть нужный сигнал приходит из чужой работы;
 > - **T10** (сборка волны) ждёт T1 и T3.
 >
-> Свободны и не конфликтуют: **T2 (сделана), T4, T5, T8**.
+> Свободны и не конфликтуют: **T2, T4, T5, T6, T8 — все сделаны 2026-12-02**.
+> Остальное ждёт дашборда: T1 → v9, T3 → `listens`, T7 → `annotation.py`,
+> T9 → `main.py`, T10 → T1/T3, T11–T12 → T7.
 
 ---
 
@@ -87,6 +89,7 @@
 **Verify:** `.\.venv\Scripts\python.exe -m pytest core/tests/test_recommend_profile.py -q` → all passed.
 **Depends on:** T1
 **Risk / rollback:** веса — настройка, не архитектура: вынести в константы модуля.
+**Сделано 2026-12-02:** `core/app/recommend.py`, 13 тестов, коммит `a533a3a`.
 
 ### T5 — Оценка кандидатов и порядок волны (чистая функция)
 
@@ -101,6 +104,7 @@
 **Verify:** `.\.venv\Scripts\python.exe -m pytest core/tests/test_recommend_order.py -q` → all passed.
 **Depends on:** T4
 **Risk / rollback:** «знакомое» — артист из лайков или игранный за 90 дней; если правило окажется слишком строгим, вынести в константу.
+**Сделано 2026-12-02:** 13 тестов, коммит `2c97d17`.
 
 ### T6 — Сессия: якорь, штрафы, смена направления
 
@@ -115,6 +119,7 @@
 **Verify:** `.\.venv\Scripts\python.exe -m pytest core/tests/test_recommend_session.py -q` → all passed.
 **Depends on:** T3, T4
 **Risk / rollback:** хранится в `wave_sessions` одной строкой JSON — сломали формат, чистим строку, волна работает без сессии.
+**Сделано 2026-12-02:** чистая машина состояний в `recommend.py`, 15 тестов, коммит `967e328`. Чтение/запись строки в базе — вместе с T1.
 
 ### T7 — Дизлайк на сервере
 
@@ -142,7 +147,8 @@
 - [ ] `pytest core/tests/test_listenbrainz.py -q` зелёный (HTTP подменён).
 **Verify:** `.\.venv\Scripts\python.exe -m pytest core/tests/test_listenbrainz.py -q` → all passed.
 **Depends on:** T1
-**Risk / rollback:** неверное сопоставление имён. Ручная правка строки в `artist_links`; вредит только точности меток.
+**Risk / rollback:** неверное сопоставление имён. Ручная правка ключа `lb:mbid:<имя>` в `catalog_cache`; вредит только точности меток.
+**Сделано 2026-12-02:** `core/app/listenbrainz.py`, 10 тестов, коммит `42683fa`. Кэш — в `catalog_cache`, отдельная таблица не понадобилась; дизайн обновлён.
 
 ### T9 — Метки артистов догружаются фоном
 

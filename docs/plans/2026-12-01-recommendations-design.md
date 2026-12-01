@@ -74,10 +74,14 @@ Deezer, как сейчас. Вкус считаем сами из четырё�
 
 | Таблица | Зачем | Объём |
 |---|---|---|
-| `artist_links(artist_id, mbid, resolved_at)` | наш `ar_123` ↔ MusicBrainz, чтобы не искать имя каждый раз | 1 строка на артиста |
 | `artist_tags(artist_id, tags, fetched_at)` | до 10 меток артиста одной строкой JSON | ~200 байт |
 | `dislikes(user_id, track_id, created_at)` | жёсткий запрет, навсегда | по факту |
-| `wave_sessions(user_id, anchor_track_id, boosts, penalties, skips, started_at)` | живая сессия: что сработало и что просело | 1 строка на человека |
+| `wave_sessions(user_id, anchor, boosts, penalties, skips, streak, started_at)` | живая сессия: что сработало и что просело | 1 строка на человека |
+
+Отдельной таблицы под связку «наш артист → MusicBrainz» не нужно: имя ищется по
+ключу `lb:mbid:<имя>` и кладётся в существующий `catalog_cache` (`catalog.py:33`) с
+TTL в десять лет. Промах кэшируется так же, как успех, — «артиста нет» это тоже
+ответ. Похожие артисты лежат там же с суточным TTL.
 
 `plays` уже имеет колонку `seconds` (`db.py:110`), её просто никто не заполняет. Заполнять
 будет закрытие записи. Там же появляется колонка `signal` (`skip` / `half` / `full` /
