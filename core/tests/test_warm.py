@@ -77,7 +77,9 @@ def test_warm_endpoint_queues_only_the_first_tracks(client, monkeypatch):
     )
 
     body = client.post(
-        "/api/warm", params=auth(), json={"tracks": [card(index) for index in range(5)]}
+        "/api/warm",
+        params=auth(),
+        json={"tracks": [card(index) for index in range(player.WARM_LIMIT + 2)]},
     ).json()
 
     assert body["queued"] == player.WARM_LIMIT

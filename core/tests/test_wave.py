@@ -612,9 +612,40 @@ def test_warm_caps_the_queue(client, monkeypatch):
     """Прогрев не должен занимать ядро больше, чем на несколько треков."""
     from app.routes import player
 
-    body = client.get("/rest/warm", params={**auth(), "ids": "a,b,c,d,e,f,g"}).json()
+    body = client.get(
+        "/rest/warm",
+        params={**auth(), "ids": ",".join(f"tr_{i}" for i in range(1, 16))},
+    ).json()
 
     assert body["subsonic-response"]["warm"]["queued"] == player.WARM_LIMIT
+
+
+def test_warm_stops_when_a_real_click_interrupts(client, monkeypatch):
+    """Живой клик отменяет остаток прогрева: очередь за семафором — это тишина."""
+    from app import sources
+    from app.routes import player
+
+    with connect(client.app.state.settings.db_path) as conn:
+        conn.execute("INSERT INTO artists(id, name) VALUES('ar_9', 'Artist')")
+        conn.execute("INSERT INTO albums(id, artist_id, name) VALUES('al_9', 'ar_9', 'Album')")
+        for track_id in ("tr_91", "tr_92", "tr_93"):
+            conn.execute(
+                "INSERT INTO tracks(id, album_id, artist_id, title, duration) "
+                "VALUES(?, 'al_9', 'ar_9', 'Track', 200)",
+                (track_id,),
+            )
+
+    calls: list[str] = []
+
+    def resolve(*args, **kwargs):
+        calls.append(args[1])
+        sources.abandon_warm()  # человек нажал «играть» посреди прогрева
+        return None
+
+    monkeypatch.setattr(player.sources, "resolve", resolve)
+    client.get("/rest/warm", params={**auth(), "ids": "tr_91,tr_92,tr_93"})
+
+    assert calls == ["tr_91"]
 
 
 def test_persist_tracks_skips_non_numeric_ids(tmp_path):

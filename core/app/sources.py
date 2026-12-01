@@ -275,6 +275,24 @@ _FAILURES_LOCK = threading.Lock()
 # а два процесса, дерущихся за ядро. Остальные ждут здесь же.
 _RESOLVE_LOCK = threading.Lock()
 
+# Поколение прогрева: растёт, когда человек нажимает «играть». Фон видит смену
+# и бросает остаток очереди — прогревать то, что уже не сыграет, незачем.
+_WARM_EPOCH = 0
+_WARM_EPOCH_LOCK = threading.Lock()
+
+
+def warm_epoch() -> int:
+    """Текущее поколение прогрева: фон запоминает его на старте и сверяет шаги."""
+    with _WARM_EPOCH_LOCK:
+        return _WARM_EPOCH
+
+
+def abandon_warm() -> None:
+    """Человек начал играть: очередь прогрева устарела, остаток не нужен."""
+    global _WARM_EPOCH
+    with _WARM_EPOCH_LOCK:
+        _WARM_EPOCH += 1
+
 
 def _now() -> dt.datetime:
     """UTC без зоны: SQLite хранит время текстом, сравнение строк — уже UTC."""

@@ -148,9 +148,13 @@ async def aclose_client() -> None:
         await client.aclose()
 
 
-# Сколько треков волны прогреваем. Больше — значит первый же клик человека
-# встанет в очередь за прогревом: поиск на 1 ядре строго один.
-WARM_LIMIT = 3
+# Сколько треков прогреваем за один запрос.
+# Замер: холодный резолв 4–13 с, кэш — 0.01 с, ссылка живёт 6 ч. Пока играет
+# трёхминутный трек, сервер успевает резолвить 4–5 штук, поэтому десяток
+# вперёд — это ~2 минуты работы ядра, размазанные по прослушиванию.
+# Больше не берём: резолв идёт по одному (семафор), и глубокая очередь
+# задерживала бы кнопку «играть» ровно на время одного поиска.
+WARM_LIMIT = 10
 
 
 def warm_tracks(settings, cards) -> int:
@@ -212,8 +216,12 @@ def warm_ids(settings, track_ids, limit: int = WARM_LIMIT) -> int:
     иначе очередь прогрева встала бы поперёк кнопки «играть».
     """
     ready = 0
+    epoch = sources.warm_epoch()
     with connect(settings.db_path) as conn:
         for track_id in [str(item) for item in track_ids or []][:limit]:
+            # Человек нажал «играть» — его поиск важнее остатка нашей очереди.
+            if sources.warm_epoch() != epoch:
+                break
             if sources.is_resolving():
                 break
             row = conn.execute(
@@ -353,6 +361,10 @@ async def _play_from_source(request: Request, track: str) -> object:
     headers: dict[str, str] = {}
     if range_header := request.headers.get("range"):
         headers["range"] = range_header
+
+    # Живой клик: остаток фонового прогрева больше не нужен, а очередь за
+    # семафором — это секунды тишины у человека.
+    sources.abandon_warm()
 
     started = time.monotonic()
     found = await _resolve_source(settings, track)
