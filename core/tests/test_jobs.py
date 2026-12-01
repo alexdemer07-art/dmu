@@ -294,11 +294,12 @@ def test_cover_art_falls_back_to_redirect(client, monkeypatch):
 
 
 def test_cover_art_unknown_item(client):
+    """Обложки отвечают 404, а не 200 с конвертом: иначе загрузчик картинок
+    кэширует «ошибку» как картинку, и плитка остаётся пустой навсегда."""
     body = client.get(
         "/rest/getCoverArt.view", params={**auth(), "id": "al_nope"}, follow_redirects=False
     )
-    assert body.status_code == 200
-    assert body.json()["subsonic-response"]["error"]["code"] == 70
+    assert body.status_code == 404
 
 
 def test_availability_of_queued_track(client):

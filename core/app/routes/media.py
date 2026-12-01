@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
 from .. import covers
@@ -314,9 +314,15 @@ async def get_cover_art(request: Request, id: str | None = None, size: int | Non
     Первый запрос скачивает картинку из каталога, дальше она лежит на VPS.
     `id` может быть и ссылкой на обложку каталога: у треков «волны» и похожих
     песен альбома в библиотеке ещё нет, а картинку клиент просит по `coverArt`.
+
+    Ошибки — **404, а не 200 с конвертом**, как у остального Subsonic. Причина
+    бытовая: загрузчики картинок (Coil в клиенте) считают 2xx успехом и кладут
+    ответ в дисковый кэш. 200 с JSON внутри превращался в «битую картинку»,
+    закэшированную навсегда: сервер потом чинился, а у человека плитки так и
+    оставались пустыми. 404 не кэшируется, и следующий показ честно пробует ещё.
     """
     if not id:
-        raise SubsonicError(10, "Required parameter is missing: id")
+        return Response(status_code=404)
 
     if id.startswith(("http://", "https://")):
         # Ссылку принимаем только от каталога: иначе сервер стал бы открытым
@@ -351,11 +357,11 @@ async def get_cover_art(request: Request, id: str | None = None, size: int | Non
         cover = row["cover_art"] if row else None
 
     if not cover:
-        raise SubsonicError(70, "No cover art for this item")
+        return Response(status_code=404)
 
     if not cover.startswith(("http://", "https://")):
         # Локальный файл или идентификатор — пока не поддерживаем, честно говорим.
-        raise SubsonicError(70, "No cover art for this item")
+        return Response(status_code=404)
 
     settings = request.app.state.settings
     try:

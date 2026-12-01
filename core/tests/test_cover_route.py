@@ -116,7 +116,7 @@ def test_foreign_url_is_not_proxied(client, fetched):
         "/rest/getCoverArt", params={**auth(), "id": "https://evil.example/cover.jpg"}
     )
 
-    assert error_code(response) == 70
+    assert response.status_code == 404
     assert fetched == [], "чужие адреса сервер качать не должен"
 
 
@@ -125,16 +125,20 @@ def test_plain_http_catalog_lookalike_is_rejected(client, fetched):
     url = "http://e-cdns-images.dzcdn.net/images/cover/500x500.jpg"
     response = client.get("/rest/getCoverArt", params={**auth(), "id": url})
 
-    assert error_code(response) == 70
+    assert response.status_code == 404
     assert fetched == []
 
 
-def test_missing_cover_is_reported_not_500(client, fetched):
+def test_missing_cover_is_404_not_a_cached_empty_image(client, fetched):
+    """Промах обложки — 404, а не 200 с ошибкой внутри.
+
+    Клиентские загрузчики картинок кэшируют любой 2xx: 200 с JSON превращался
+    в навсегда «битую» плитку артиста, даже после того как сервер научился
+    отдавать обложку.
+    """
     response = client.get("/rest/getCoverArt", params={**auth(), "id": "al_empty"})
 
-    # Subsonic всегда отвечает 200, ошибка внутри конверта.
-    assert response.status_code == 200
-    assert error_code(response) == 70
+    assert response.status_code == 404
 
 
 def test_catalog_cover_check_is_strict_about_host():
