@@ -62,6 +62,61 @@ def unstar(
     return ok()
 
 
+def _require_track(conn, track_id: str) -> None:
+    """Неизвестный трек — это ошибка 70, как у скроббла и потока.
+
+    Иначе клиент не отличит «сервер забыл про трек» от «сервер принял запрет».
+    """
+    if conn.execute("SELECT 1 FROM tracks WHERE id = ?", (track_id,)).fetchone() is None:
+        raise SubsonicError(70, f"Song not found: {track_id}")
+
+
+@router.get("/dislike.view")
+@router.get("/dislike")
+def dislike(
+    request: Request,
+    id: str | None = None,
+    user: Principal = Depends(current_user),
+) -> object:
+    """«Не нравится» — постоянный запрет, а не минус-лайк.
+
+    Идемпотентно: второе нажатие не создаёт вторую строку и не падает. Снятие
+    запрета — отдельный метод, чтобы клиент не угадывал по состоянию.
+    """
+    if not id:
+        raise SubsonicError(10, "Required parameter is missing: id")
+
+    with connect(request.app.state.settings.db_path) as conn:
+        _require_track(conn, id)
+        conn.execute(
+            "INSERT INTO dislikes(user_id, track_id) VALUES(?, ?) ON CONFLICT DO NOTHING",
+            (user.user_id, id),
+        )
+
+    return ok()
+
+
+@router.get("/undislike.view")
+@router.get("/undislike")
+def undislike(
+    request: Request,
+    id: str | None = None,
+    user: Principal = Depends(current_user),
+) -> object:
+    """Снимает запрет. Отсутствие строки — не ошибка: цель достигнута."""
+    if not id:
+        raise SubsonicError(10, "Required parameter is missing: id")
+
+    with connect(request.app.state.settings.db_path) as conn:
+        _require_track(conn, id)
+        conn.execute(
+            "DELETE FROM dislikes WHERE user_id = ? AND track_id = ?",
+            (user.user_id, id),
+        )
+
+    return ok()
+
+
 def _close_previous_phone_play(conn, request: Request, user: Principal, current_id: str) -> None:
     """Закрывает предыдущий телефонный скробл, когда начался новый трек.
 
