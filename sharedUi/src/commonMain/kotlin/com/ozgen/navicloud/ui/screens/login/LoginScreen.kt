@@ -16,8 +16,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -26,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ozgen.navicloud.ui.containerViewModel
 import com.ozgen.navicloud.ui.i18n.LocalStrings
+import com.ozgen.navicloud.AppInfo
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,10 +67,15 @@ class LoginViewModel(
 fun LoginScreen(vm: LoginViewModel = containerViewModel { LoginViewModel(it.servers) }) {
     val strings = LocalStrings.current
     val state by vm.state.collectAsStateWithLifecycle()
-    val name = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
-    val url = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    // Адрес сервера и имя по умолчанию — из сборки: под этот сервер приложение
+    // и сделано. Поля показываем только по кнопке «Другой сервер».
+    val name = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(AppInfo.NAME) }
+    val url = androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(AppInfo.DEFAULT_SERVER_URL)
+    }
     val username = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
     val password = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    var advanced by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -77,7 +86,7 @@ fun LoginScreen(vm: LoginViewModel = containerViewModel { LoginViewModel(it.serv
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("NaviCloud", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
+        Text(AppInfo.NAME, style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(4.dp))
         Text(
             strings.loginSubtitle,
@@ -86,24 +95,26 @@ fun LoginScreen(vm: LoginViewModel = containerViewModel { LoginViewModel(it.serv
         )
         Spacer(Modifier.height(32.dp))
 
-        OutlinedTextField(
-            value = name.value,
-            onValueChange = { name.value = it },
-            label = { Text(strings.loginServerName) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = url.value,
-            onValueChange = { url.value = it },
-            label = { Text(strings.loginServerUrl) },
-            placeholder = { Text(strings.loginServerUrlHint) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(12.dp))
+        if (advanced) {
+            OutlinedTextField(
+                value = name.value,
+                onValueChange = { name.value = it },
+                label = { Text(strings.loginServerName) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = url.value,
+                onValueChange = { url.value = it },
+                label = { Text(strings.loginServerUrl) },
+                placeholder = { Text(strings.loginServerUrlHint) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+        }
         OutlinedTextField(
             value = username.value,
             onValueChange = { username.value = it },
@@ -137,6 +148,13 @@ fun LoginScreen(vm: LoginViewModel = containerViewModel { LoginViewModel(it.serv
                 CircularProgressIndicator(modifier = Modifier.height(20.dp).fillMaxWidth(0.1f), strokeWidth = 2.dp)
             } else {
                 Text(strings.loginConnect)
+            }
+        }
+        // Свой сервер — редкий случай, но совсем без него нельзя: спрятан за
+        // текстовой кнопкой, чтобы обычный вход оставался в два поля.
+        if (!advanced) {
+            TextButton(onClick = { advanced = true }) {
+                Text(strings.loginOtherServer, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
