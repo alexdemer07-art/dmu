@@ -28,6 +28,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
 mimetypes.add_type("application/vnd.android.package-archive", ".apk", strict=True)
 
 from .config import Settings, load_settings
+from . import covers
 from .csrf import CsrfError
 from .db import init_db
 from .wave import prune_plays
@@ -83,6 +84,7 @@ async def _lifespan(app: FastAPI):
         yield
     finally:
         await player.aclose_client()
+        await covers.aclose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
