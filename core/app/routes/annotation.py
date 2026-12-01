@@ -111,13 +111,29 @@ def _close_previous_phone_play(conn, request: Request, user: Principal, current_
     if closed is not None:
         return
 
+    # Сколько человек реально проиграл: от старта до следующего скробла. Раньше
+    # здесь писалась полная длительность — «верхняя оценка» для дашборда, но для
+    # волны она вредна: скип на пятой секунде становился прослушиванием.
+    # Разрыв при этом уже посчитан выше — глупо его выбрасывать.
+    gap_row = conn.execute(
+        "SELECT julianday('now') - julianday(?) AS gap", (previous["played_at"],)
+    ).fetchone()
+    raw_seconds = max(0.0, float(gap_row["gap"] or 0.0) * 86400)
+    listened = int(min(raw_seconds, float(duration)))
+    # Дослушанным считаем только правдоподобный разрыв: пауза на полчаса
+    # посреди трека — это не «дослушал», это «ушёл».
+    completed = listened >= duration - 5 and raw_seconds <= duration * 1.5
+
+    if listened <= 0:
+        return
+
     stamp = dt.datetime.strptime(previous["played_at"][:19], "%Y-%m-%d %H:%M:%S")
     listens.record(
         conn,
         user.user_id,
         track_id=previous["track_id"],
-        seconds=duration,
-        completed=False,
+        seconds=listened,
+        completed=completed,
         source=listens.SOURCE_PHONE,
         device=listens.device_label(request.headers.get("user-agent")),
         now=stamp.replace(tzinfo=dt.timezone.utc),

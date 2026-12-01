@@ -325,17 +325,24 @@ def test_scrobble_without_duration_records_nothing(tmp_path, secret_key):
 
 
 def test_phone_next_track_closes_previous(tmp_path, secret_key):
-    """Tempus шлёт только `submission=false`: трек закрывается следующим стартом."""
+    """Tempus шлёт только `submission=false`: трек закрывается следующим стартом.
+
+    Время — реальный разрыв между скроблами, а не длительность трека: по нему
+    волна отличает скип на пятой секунде от дослушанного трека.
+    """
     client, settings = make_client(tmp_path, secret_key)
 
     _scrobble(client, "false", "tr_1")
+    with connect(settings.db_path) as conn:
+        conn.execute("UPDATE plays SET played_at = datetime('now', '-120 seconds')")
+
     _scrobble(client, "false", "tr_2")
 
     rows = listen_rows(settings)
     assert len(rows) == 1
     assert rows[0]["track_id"] == "tr_1"
-    assert rows[0]["seconds"] == 205
-    assert rows[0]["completed"] == 0
+    assert 118 <= rows[0]["seconds"] <= 122, rows[0]["seconds"]
+    assert rows[0]["completed"] == 0, "120 из 205 секунд — это не дослушал"
     assert rows[0]["source"] == "phone"
 
     with connect(settings.db_path) as conn:
@@ -350,11 +357,14 @@ def test_phone_duplicate_start_counts_once(tmp_path, secret_key):
     client, settings = make_client(tmp_path, secret_key)
 
     _scrobble(client, "false", "tr_1")
-    _scrobble(client, "false", "tr_1")
+    _scrobble(client, "false", "tr_1")  # дубль на старте того же трека
+    with connect(settings.db_path) as conn:
+        conn.execute("UPDATE plays SET played_at = datetime('now', '-60 seconds')")
     _scrobble(client, "false", "tr_2")
 
     rows = listen_rows(settings)
-    assert [row["track_id"] for row in rows] == ["tr_1"]
+    assert [row["track_id"] for row in rows] == ["tr_1"], "одна строка, не две"
+    assert rows[0]["seconds"] == pytest.approx(60, abs=3)
 
 
 def test_phone_completed_scrobble_is_not_double_counted(tmp_path, secret_key):
