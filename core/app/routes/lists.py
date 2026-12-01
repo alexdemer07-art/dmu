@@ -6,9 +6,10 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, Request
 
-from .. import models
+from .. import catalog, models
 from ..db import connect
 from ..subsonic import current_user, ok
+from ..tracks import TrackCard, ensure_track
 from ..users import Principal
 
 router = APIRouter()
@@ -114,7 +115,7 @@ def get_random_songs(request: Request, size: int = 20, user: Principal = Depends
 
 @router.get("/search3.view")
 @router.get("/search3")
-def search3(
+async def search3(
     request: Request,
     query: str = "",
     songCount: int = 20,
@@ -122,46 +123,64 @@ def search3(
     artistCount: int = 20,
     user: Principal = Depends(current_user),
 ) -> object:
-    pattern = f"%{query.strip()}%"
-    with connect(request.app.state.settings.db_path) as conn:
-        songs = conn.execute(
-            _TRACK_SELECT + " WHERE t.title LIKE ? OR ar.name LIKE ? LIMIT ?",
-            (pattern, pattern, max(0, songCount)),
-        ).fetchall()
-        albums = conn.execute(
-            "SELECT id, name, artist_id, year, cover_art, created_at FROM albums "
-            "WHERE name LIKE ? LIMIT ?",
-            (pattern, max(0, albumCount)),
-        ).fetchall()
-        artists = conn.execute(
-            "SELECT id, name, cover_art, created_at FROM artists WHERE name LIKE ? LIMIT ?",
-            (pattern, max(0, artistCount)),
-        ).fetchall()
-        liked = _liked(conn, user.user_id)
+    """Поиск треков: живой каталог Deezer, а не только уже проиндексированное.
 
-    return ok(
-        {
-            "searchResult3": {
-                "song": _songs(songs, liked),
-                "album": [
-                    {
-                        "id": row["id"],
-                        "name": row["name"],
-                        "artistId": row["artist_id"],
-                        "coverArt": row["id"],
-                        "year": row["year"],
-                        "created": row["created_at"],
-                    }
-                    for row in albums
-                ],
-                "artist": [
-                    {
-                        "id": row["id"],
-                        "name": row["name"],
-                        "coverArt": row["cover_art"] or row["id"],
-                    }
-                    for row in artists
-                ],
-            }
-        }
-    )
+    Раньше искали `LIKE` по таблице `tracks` — там лежит только то, что человек
+    уже слушал, и на новом аккаунте это пусто. Теперь треки берутся из Deezer и
+    заводятся в каталог через `ensure_track`, поэтому их сразу можно играть и
+    скачивать: `song.id` = `tr_<deezer_id>`, тот же, что ждёт `/rest/stream`.
+
+    Deezer недоступен — честно отдаём то, что уже есть в локальном каталоге.
+    """
+    settings = request.app.state.settings
+    q = (query or "").strip()
+    limit = max(1, min(songCount or 20, 50))
+
+    songs: list[dict] = []
+    albums: list[dict] = []
+    artists: list[dict] = []
+
+    if q:
+        try:
+            found = await catalog.search(settings.db_path, q, limit=limit)
+        except catalog.CatalogError:
+            found = None
+
+        if found is not None:
+            with connect(settings.db_path) as conn:
+                ids: list[str] = []
+                for item in (found.get("tracks") or [])[:limit]:
+                    card = TrackCard(
+                        id=str(item.get("id")),
+                        title=item.get("title") or "",
+                        artist=item.get("artist"),
+                        artist_id=item.get("artist_id"),
+                        album=item.get("album"),
+                        album_id=item.get("album_id"),
+                        duration=item.get("duration"),
+                        explicit=bool(item.get("explicit")),
+                        cover=item.get("cover"),
+                        preview=item.get("preview"),
+                        source=item.get("source") or "deezer",
+                    )
+                    ids.append(ensure_track(conn, card))
+                if ids:
+                    marks = ",".join("?" for _ in ids)
+                    rows = conn.execute(
+                        _TRACK_SELECT + f" WHERE t.id IN ({marks})", ids
+                    ).fetchall()
+                    liked = _liked(conn, user.user_id)
+                    by_id = {row["id"]: row for row in rows}
+                    # Порядок Deezer сохраняем: релевантность важнее id.
+                    songs = [models.child(by_id[i], i in liked) for i in ids if i in by_id]
+        else:
+            pattern = f"%{q}%"
+            with connect(settings.db_path) as conn:
+                rows = conn.execute(
+                    _TRACK_SELECT + " WHERE t.title LIKE ? OR ar.name LIKE ? LIMIT ?",
+                    (pattern, pattern, limit),
+                ).fetchall()
+                liked = _liked(conn, user.user_id)
+            songs = _songs(rows, liked)
+
+    return ok({"searchResult3": {"song": songs, "album": albums, "artist": artists}})

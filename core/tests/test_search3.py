@@ -1,0 +1,110 @@
+"""`/rest/search3`: поиск треков идёт в живой Deezer, а не только в локальной БД.
+
+Раньше поиск был `LIKE` по `tracks`, где лежит лишь прослушанное; на новом
+аккаунте это пусто. Теперь треки берутся из Deezer и заводятся в каталог, чтобы
+их можно было сразу играть/скачивать (`song.id` = `tr_<deezer_id>`).
+"""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from app import catalog
+from app.catalog import CatalogError
+from app.config import Settings
+from app.db import connect
+from app.main import create_app
+
+USER = "tester"
+PASSWORD = "secret-pass"
+
+DEEZER_TRACK = {
+    "id": "123",
+    "title": "Billie Jean",
+    "artist": "Michael Jackson",
+    "artist_id": "42",
+    "album": "Thriller",
+    "album_id": "7",
+    "duration": 294,
+    "explicit": False,
+    "preview": "https://cdnt-preview.dzcdn.net/api/1/1/x.mp3",
+    "cover": "https://e-cdns-images.dzcdn.net/images/cover/x.jpg",
+    "source": "deezer",
+}
+
+
+def make_client(tmp_path, secret_key) -> tuple[TestClient, Settings]:
+    settings = Settings(
+        db_path=tmp_path / "data" / "dmu.db",
+        user=USER,
+        password=PASSWORD,
+        host="127.0.0.1",
+        port=8080,
+        secret_key=secret_key,
+    )
+    return TestClient(create_app(settings), base_url="https://testserver"), settings
+
+
+def auth() -> dict:
+    return {"u": USER, "p": PASSWORD, "v": "1.15.0", "c": "test", "f": "json"}
+
+
+def test_search3_uses_deezer_and_persists_track(tmp_path, secret_key, monkeypatch):
+    """Трек из Deezer попадает в ответ и в каталог под тем же id, что ждёт stream."""
+    client, settings = make_client(tmp_path, secret_key)
+
+    async def fake_search(_db_path, _query, limit=25):
+        return {"query": "michael", "tracks": [DEEZER_TRACK], "albums": [], "artists": []}
+
+    monkeypatch.setattr(catalog, "search", fake_search)
+
+    body = client.get(
+        "/rest/search3.view", params={**auth(), "query": "michael"}
+    ).json()
+
+    songs = body["subsonic-response"]["searchResult3"]["song"]
+    assert songs, "поиск должен вернуть хотя бы один трек"
+    assert songs[0]["id"] == "tr_123"
+    assert songs[0]["title"] == "Billie Jean"
+    assert songs[0]["artist"] == "Michael Jackson"
+
+    with connect(settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT id, title FROM tracks WHERE id = 'tr_123'"
+        ).fetchone()
+    assert row is not None, "трек должен быть заведён, иначе stream его не найдёт"
+    assert row["title"] == "Billie Jean"
+
+
+def test_search3_falls_back_to_local_on_deezer_error(tmp_path, secret_key, monkeypatch):
+    """Deezer лёг — не 500, а поиск по тому, что уже есть в локальном каталоге."""
+    client, settings = make_client(tmp_path, secret_key)
+    with connect(settings.db_path) as conn:
+        conn.execute("INSERT INTO artists(id, name) VALUES('ar_1', 'Сплин')")
+        conn.execute("INSERT INTO albums(id, artist_id, name) VALUES('al_1', 'ar_1', 'Альбом')")
+        conn.execute(
+            "INSERT INTO tracks(id, album_id, artist_id, title, duration) "
+            "VALUES('tr_9', 'al_1', 'ar_1', 'Романс', 205)"
+        )
+
+    async def boom(_db_path, _query, limit=25):
+        raise CatalogError("deezer down")
+
+    monkeypatch.setattr(catalog, "search", boom)
+
+    body = client.get("/rest/search3.view", params={**auth(), "query": "Романс"}).json()
+    songs = body["subsonic-response"]["searchResult3"]["song"]
+    assert songs and songs[0]["id"] == "tr_9"
+
+
+def test_search3_empty_query_returns_empty(tmp_path, secret_key, monkeypatch):
+    """Пустой запрос не ходит в сеть и не падает."""
+    client, _ = make_client(tmp_path, secret_key)
+
+    async def should_not_run(*args, **kwargs):
+        raise AssertionError("для пустого запроса Deezer трогать не нужно")
+
+    monkeypatch.setattr(catalog, "search", should_not_run)
+
+    body = client.get("/rest/search3.view", params={**auth(), "query": "  "}).json()
+    assert body["subsonic-response"]["searchResult3"]["song"] == []
