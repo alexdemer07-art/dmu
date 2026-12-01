@@ -45,7 +45,7 @@ def no_server_source(monkeypatch):
     from app.routes import player
     from app.subsonic import SubsonicError
 
-    async def missing(_request, track: str):
+    async def missing(_request, track: str, **_kwargs):
         raise SubsonicError(70, f"Источник не найден: {track}")
 
     monkeypatch.setattr(player, "_play_from_source", missing)

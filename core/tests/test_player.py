@@ -727,20 +727,48 @@ def test_rest_stream_gives_up_on_hanging_tunnel(client, settings, source, monkey
     monkeypatch.setattr(media, "PEER_TIMEOUT", 0.05)
 
     started = time.monotonic()
-    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"})
+    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}, follow_redirects=False)
     elapsed = time.monotonic() - started
 
-    assert response.content == b"ID3", "после таймаута должен играть серверный источник"
+    assert response.status_code == 302, "после таймаута должен играть серверный источник"
+    assert response.headers["location"] == SOURCE_URL
     assert elapsed < 1.0, f"запрос держался {elapsed:.1f} с"
 
 
-def test_rest_stream_plays_from_the_server_without_a_pc(client, monkeypatch):
-    """ПК выключен, файла нет ни у кого — Subsonic-клиент всё равно играет."""
+def test_rest_stream_redirects_hitmo_to_the_cdn(client, monkeypatch):
+    """HitMo отдаётся 302-м: звук идёт телефон → CDN, мимо VPS (E0).
+
+    YouTube так нельзя — его адрес привязан к IP сервера, поэтому для него
+    остаётся прокси (см. соседний тест).
+    """
+
+    async def fake_open(url: str, headers: dict[str, str]):
+        return FakeUpstream(chunks=(b"PROBE",))
+
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", fake_open)
+
+    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}, follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers["location"] == SOURCE_URL
+
+
+def test_rest_stream_proxies_youtube_from_the_server(client, monkeypatch):
+    """YouTube-ссылку клиенту отдавать нельзя: она живёт только с IP сервера."""
+
+    async def youtube_source(_settings, track):
+        return sources.Stream(
+            track_id=track,
+            provider="youtube",
+            url="https://rr1.googlevideo.com/videoplayback?x=1",
+            mime="audio/mp4",
+        )
 
     async def fake_open(url: str, headers: dict[str, str]):
         return FakeUpstream(chunks=(b"FULL",))
 
-    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_resolve_source", youtube_source)
     monkeypatch.setattr(player, "_open_source", fake_open)
 
     response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"})
@@ -751,7 +779,7 @@ def test_rest_stream_plays_from_the_server_without_a_pc(client, monkeypatch):
 
 
 def test_rest_download_also_uses_the_server_source(client, monkeypatch):
-    """`download` нужен Tempus для офлайн-кэша: без ПК он тоже должен работать."""
+    """`download` нужен для офлайн-кэша: HitMo — 302 на CDN, YouTube — прокси."""
 
     async def fake_open(url: str, headers: dict[str, str]):
         return FakeUpstream(chunks=(b"FILE",))
@@ -759,10 +787,10 @@ def test_rest_download_also_uses_the_server_source(client, monkeypatch):
     monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
     monkeypatch.setattr(player, "_open_source", fake_open)
 
-    response = client.get("/rest/download.view", params={**auth(), "id": "tr_1"})
+    response = client.get("/rest/download.view", params={**auth(), "id": "tr_1"}, follow_redirects=False)
 
-    assert response.status_code == 200
-    assert response.content == b"FILE"
+    assert response.status_code == 302
+    assert response.headers["location"] == SOURCE_URL
 
 
 def test_rest_stream_still_prefers_the_pc(client, settings, source, monkeypatch):

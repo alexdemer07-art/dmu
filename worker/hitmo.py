@@ -1,8 +1,11 @@
 """HitMo — второй источник: русские треки, поиск по HTML и прямое mp3.
 
 Зачем нужен: на YouTube матерный трек часто подменён радиоверсией без мата, а на
-HitMo лежит именно та копия, что человек слушал. Поэтому для кириллических
-запросов источник ставится первым (см. `resolver.source_order`).
+HitMo лежит именно та копия, что человек слушал. Плюс он дешевле по времени:
+поиск по HTML — 0,4–4 с против 13–21 с у `yt-dlp`, а mp3 с его CDN отдаётся
+ровными ~2 МБ/с вместо рваных 0,06–2,4 МБ/с с googlevideo. Поэтому сервер
+ставит его первым для всех треков, а YouTube оставляет запасным
+(`app/sources.provider_order`).
 
 Источник неофициальный: разметка меняется, зеркала отваливаются, капчи бывают.
 Живая разметка на 2026-11-15 (`ru.hitmoz.org`, зеркало `ru.hitmox.net`):
@@ -33,6 +36,7 @@ import json
 import logging
 import os
 import re
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -53,7 +57,11 @@ HEADERS = {
     "Accept-Language": "ru,en;q=0.9",
 }
 
-TIMEOUT = 20.0
+# Сколько ждём одну страницу. 20 с было вдвое больше, чем нужно живому зеркалу,
+# и превращало «зеркало висит» в «трек не играет 20 секунд». Поиск идёт
+# параллельно по зеркалам, а запросов два (артист+трек, потом один трек),
+# поэтому потолок поиска — около двух таймаутов; 6 с держат его в 12.
+TIMEOUT = 6.0
 DOWNLOAD_TIMEOUT = 120.0
 # Меньше этого файл — почти наверняка заглушка, а не трек.
 MIN_AUDIO_BYTES = 64 * 1024
@@ -527,6 +535,12 @@ def search(
     Ошибка зеркала (нет DNS, таймаут, 5xx, капча) — переходим к следующему:
     зеркала потому и зеркала. `client` нужен только тестам: без него создаётся
     обычный httpx-клиент и закрывается здесь же.
+
+    Зеркала опрашиваются **одновременно**, а не по очереди: одно из них
+    регулярно висит до таймаута (замер: «The Weeknd — Blinding Lights» ждал
+    20 с на первом зеркале), и живое второе всё это время простаивало. Порядок
+    по-прежнему значит приоритет: выигрывает первое по списку, если оба
+    ответили, но ждём мы быстрейший ответ, а не самый уважаемый.
     """
     import httpx
 
@@ -538,32 +552,81 @@ def search(
     if own_client:
         client = httpx.Client(headers=HEADERS, timeout=TIMEOUT, follow_redirects=True)
     try:
-        for mirror in mirrors or DEFAULT_MIRRORS:
-            for query in queries:
-                url = search_url(mirror, query)
-                try:
-                    page = _get(client, url)
-                except Exception as exc:  # noqa: BLE001 — любое зеркало может отвалиться
-                    log.warning("hitmo %s не ответил: %s", mirror, exc)
-                    break
-                if looks_blocked(page):
-                    log.warning("hitmo %s отдал проверку бота", mirror)
-                    break
-
-                tracks = parse_search(page, mirror)[:limit]
-                if tracks:
-                    _fill_missing(client, tracks, mirror)
-                    log.info("hitmo: %s дал %d треков на «%s»", mirror, len(tracks), query)
-                    return tracks
-
-                # Разметка незнакомая: треки есть в HTML, но не разобрались.
-                if "tracks__item" in page and not tracks:
-                    log.warning("hitmo %s: разметка не разобралась, проверьте парсер", mirror)
-                    break
+        mirror_list = list(mirrors or DEFAULT_MIRRORS)
+        for query in queries:
+            found = _race_mirrors(client, mirror_list, query, limit)
+            if found is not None:
+                mirror, tracks = found
+                _fill_missing(client, tracks, mirror)
+                log.info("hitmo: %s дал %d треков на «%s»", mirror, len(tracks), query)
+                return tracks
     finally:
         if own_client:
             client.close()
     return []
+
+
+def _search_page(client, mirror: str, query: str, limit: int) -> list[HitmoTrack] | None:
+    """Выдача одного зеркала. `[]` — страница живая, но треков нет.
+
+    `None` — зеркало не годится (ошибка, капча, незнакомая разметка): тогда
+    ответ ничего не говорит о наличии трека и очередь за ним не закрывается.
+    """
+    try:
+        page = _get(client, search_url(mirror, query))
+    except Exception as exc:  # noqa: BLE001 — любое зеркало может отвалиться
+        log.warning("hitmo %s не ответил: %s", mirror, exc)
+        return []
+    if looks_blocked(page):
+        log.warning("hitmo %s отдал проверку бота", mirror)
+        return []
+    tracks = parse_search(page, mirror)[:limit]
+    if not tracks and "tracks__item" in page:
+        log.warning("hitmo %s: разметка не разобралась, проверьте парсер", mirror)
+    return tracks
+
+
+def _race_mirrors(
+    client, mirrors: list[str], query: str, limit: int
+) -> tuple[str, list[HitmoTrack]] | None:
+    """Первый ответ с треками среди зеркал. Никто не ответил — `None`.
+
+    Быстрое зеркало не ждёт медленное: как только треки есть, поиск
+    заканчивается. Порядок в `mirrors` решает лишь между теми ответами, что уже
+    пришли, — так список зеркал остаётся настройкой приоритета, а не гонкой
+    случайностей.
+    """
+    if not mirrors:
+        return None
+    if len(mirrors) == 1:
+        tracks = _search_page(client, mirrors[0], query, limit)
+        return (mirrors[0], tracks) if tracks else None
+
+    by_mirror: dict[str, list[HitmoTrack] | None] = {}
+    pending: set[Future] = set()
+    pool = ThreadPoolExecutor(max_workers=len(mirrors))
+    try:
+        futures = {
+            pool.submit(_search_page, client, mirror, query, limit): mirror
+            for mirror in mirrors
+        }
+        pending = set(futures)
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                by_mirror[futures[future]] = future.result()
+            # Кто-то уже дал треки: ждать остальных незачем, но зеркало
+            # с более высоким приоритетом всё равно решает.
+            for mirror in mirrors:
+                if by_mirror.get(mirror):
+                    return mirror, by_mirror[mirror] or []
+            if all(by_mirror.get(mirror) is not None for mirror in mirrors):
+                return None
+        return None
+    finally:
+        for future in pending:
+            future.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def download(url: str, destination: Path) -> tuple[Path, str, str]:

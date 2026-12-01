@@ -46,21 +46,23 @@ def db(tmp_path, monkeypatch) -> Path:
 
 
 def test_provider_order():
-    """Кириллица — сначала HitMo, латиница — сначала YouTube.
+    """HitMo — первый для всех, YouTube — запасной.
 
-    Русский матерный трек на YouTube часто подменён радиоверсией, а HitMo
-    хранит ту копию, которую человек слушал (decisions.md, решение 16).
+    Раньше латиница шла в YouTube первым. Замер 2026-12-01: `yt-dlp` — 13–21 с
+    на поиск, а googlevideo отдаёт звук адресу VPS рывками (0,06–2,4 МБ/с),
+    поэтому треки не докачивались. HitMo: 0,4–4 с поиска и ровные ~2 МБ/с.
+    Кириллица была первой и раньше — там причина прежняя: матерный трек на
+    YouTube подменён радиоверсией (decisions.md, решение 16).
     """
     assert sources.provider_order("Сплин", "Романс") == [
         sources.PROVIDER_HITMO,
         sources.PROVIDER_YOUTUBE,
     ]
     assert sources.provider_order("Rammstein", "Sonne") == [
-        sources.PROVIDER_YOUTUBE,
         sources.PROVIDER_HITMO,
+        sources.PROVIDER_YOUTUBE,
     ]
-    # Письменность решает: одна кириллическая буква в названии уже перевешивает.
-    assert sources.provider_order("Rammstein", "Sonne (Живой)") == [
+    assert sources.provider_order("", "") == [
         sources.PROVIDER_HITMO,
         sources.PROVIDER_YOUTUBE,
     ]

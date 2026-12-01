@@ -347,6 +347,56 @@ def test_search_moves_to_the_next_mirror_when_queries_are_empty():
     assert len(tracks) == 8
 
 
+def test_search_does_not_wait_for_a_hanging_mirror():
+    """Живое зеркало отвечает сразу, а зависшее не должно держать поиск.
+
+    Раньше зеркала опрашивались по очереди: «The Weeknd — Blinding Lights»
+    висел 20 с на первом, пока второе было готово ответить.
+    """
+    import time
+
+    class SlowClient(FakeClient):
+        def get(self, url: str, params: dict | None = None) -> FakeResponse:
+            if url.startswith("https://slow.hitmoz.example"):
+                time.sleep(0.6)
+                raise RuntimeError("таймаут")
+            return super().get(url, params)
+
+    client = SlowClient({"https://ru.hitmox.net": read("hitmo_search.html")})
+    started = time.monotonic()
+    tracks = hitmo.search(
+        "Сплин",
+        "Романс",
+        mirrors=("https://slow.hitmoz.example", "https://ru.hitmox.net"),
+        client=client,
+    )
+
+    assert len(tracks) == 8
+    assert time.monotonic() - started < 0.5, "поиск ждал зависшее зеркало"
+
+
+def test_search_takes_the_faster_mirror():
+    """Выигрывает тот, кто ответил раньше: порядок в списке — не догма."""
+    import time
+
+    class SlowClient(FakeClient):
+        def get(self, url: str, params: dict | None = None) -> FakeResponse:
+            if url.startswith("https://ru.hitmoz.org"):
+                time.sleep(0.3)
+            return super().get(url, params)
+
+    client = SlowClient(
+        {
+            "https://ru.hitmoz.org": read("hitmo_search.html"),
+            "https://ru.hitmox.net": read("hitmo_search.html"),
+        }
+    )
+    tracks = hitmo.search(
+        "Сплин", "Романс", mirrors=("https://ru.hitmoz.org", "https://ru.hitmox.net"), client=client
+    )
+    assert tracks[0].url.startswith("https://ru.hitmox.net/")
+
+
 def test_search_fills_the_missing_link_from_the_song_page():
     """Если сайт спрятал ссылку из выдачи, карточка трека её отдаёт."""
     listing = (

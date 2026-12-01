@@ -24,7 +24,7 @@ from urllib.parse import urljoin
 
 import httpx
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 
 from .. import sources
 from ..db import connect
@@ -149,12 +149,12 @@ async def aclose_client() -> None:
 
 
 # Сколько треков прогреваем за один запрос.
-# Замер: холодный резолв 4–13 с, кэш — 0.01 с, ссылка живёт 6 ч. Пока играет
-# трёхминутный трек, сервер успевает резолвить 4–5 штук, поэтому десяток
-# вперёд — это ~2 минуты работы ядра, размазанные по прослушиванию.
-# Больше не берём: резолв идёт по одному (семафор), и глубокая очередь
-# задерживала бы кнопку «играть» ровно на время одного поиска.
-WARM_LIMIT = 10
+# Замер 2026-12-01: пока резолв шёл в YouTube, холодный старт стоил 4–13 с и
+# десяток вперёд — это две минуты работы ядра. Теперь первым ищется HitMo
+# (0,4–4 с, медиана 0,3 с по кэшу), поэтому пятнадцать вперёд — это меньше
+# десяти секунд и кнопка «играть» всё равно ждёт максимум один поиск.
+# Потолок нужен как страховка, а не как экономия: ссылка живёт 6 ч.
+WARM_LIMIT = 15
 
 
 def warm_tracks(settings, cards) -> int:
@@ -356,7 +356,27 @@ def _stream_response(upstream) -> StreamingResponse:
     )
 
 
-async def _play_from_source(request: Request, track: str) -> object:
+async def _probe(url: str, headers: dict[str, str], settings) -> str | None:
+    """Конечный адрес живого файла: открыли, убедились, закрыли.
+
+    Нужен для редиректа: клиенту отдаётся адрес CDN, и сервер больше не увидит
+    ответа. Поэтому живость проверяем здесь — одним запросом на первый байт,
+    а не полным потоком. `None` — ссылка протухла, её надо разрешить заново.
+    """
+    upstream = await _follow(url, headers, settings)
+    try:
+        if upstream.status_code in STALE_STATUSES:
+            return None
+        if upstream.status_code >= 400:
+            raise SubsonicError(70, f"Источник ответил {upstream.status_code}")
+        # Цепочка редиректов запомнена в `_follow`: отдаём конечный адрес,
+        # чтобы клиент не повторял её сам на каждый байт-запрос.
+        return cached_final(url) or url
+    finally:
+        await upstream.aclose()
+
+
+async def _play_from_source(request: Request, track: str, *, redirect: bool = False) -> object:
     settings = request.app.state.settings
     headers: dict[str, str] = {}
     if range_header := request.headers.get("range"):
@@ -368,6 +388,23 @@ async def _play_from_source(request: Request, track: str) -> object:
 
     started = time.monotonic()
     found = await _resolve_source(settings, track)
+
+    if redirect and found.provider == sources.PROVIDER_HITMO:
+        # HitMo отдаёт mp3 с любого IP, поэтому байты можно отправить прямо с
+        # CDN: сервер не гоняет звук через себя (это и есть E0). Заодно телефон
+        # качает параллельно сколько угодно треков, не деля одну трубу VPS.
+        alive = await _probe(found.url, {"Range": "bytes=0-0"}, settings)
+        if alive is None:
+            sources.invalidate(settings.db_path, track, found.provider)
+            found = await _resolve_source(settings, track)
+            if found.provider == sources.PROVIDER_HITMO:
+                alive = await _probe(found.url, {"Range": "bytes=0-0"}, settings)
+        if alive is not None:
+            log.debug(
+                "трек %s: 302 на CDN за %.2f с", track, time.monotonic() - started
+            )
+            return RedirectResponse(alive, status_code=302)
+
     upstream = await _follow(found.url, headers, settings)
 
     if upstream.status_code in STALE_STATUSES:
