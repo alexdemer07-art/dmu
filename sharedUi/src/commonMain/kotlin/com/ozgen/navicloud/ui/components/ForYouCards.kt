@@ -306,6 +306,64 @@ fun RadioCard(
     }
 }
 
+/** DMU "wave" kartı: kapak + parça + sanatçı. Dokunuş o parçadan başlatır. */
+@Composable
+fun WaveCard(
+    song: Song,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalStrings.current
+    Box(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Artwork(song.coverArt, sizePx = 400, cornerRadius = 0.dp, modifier = Modifier.fillMaxSize())
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.45f to Color.Black.copy(alpha = 0.2f),
+                        1f to Color.Black.copy(alpha = 0.82f),
+                    ),
+                ),
+        )
+        Icon(
+            Icons.Rounded.PlayArrow,
+            contentDescription = strings.commonPlay,
+            tint = Color.White,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .size(20.dp),
+        )
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(10.dp),
+        ) {
+            Text(
+                song.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                song.artist.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.75f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 /** Raf ghost'u: nabız atan yer tutucu (yükleniyorken raf boş/çirkin görünmesin). */
 @Composable
 fun GhostCard(modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(12.dp)) {

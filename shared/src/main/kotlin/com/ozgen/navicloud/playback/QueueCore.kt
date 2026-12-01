@@ -64,6 +64,15 @@ class QueueCore(
     suspend fun isOffline(): Boolean = offline.offlineMode.first()
 
     /**
+     * Pre-resolves the tracks the listener will hear next (server `/rest/warm`).
+     * A cold source lookup costs 4-13 s of silence between tracks; from cache it is ~10 ms.
+     */
+    suspend fun warm(ids: List<String>) {
+        if (ids.isEmpty()) return
+        runCatching { music.warm(ids) }
+    }
+
+    /**
      * Offline modda yalnız indirilenler çalınır. Boş dönerse çağıran
      * kullanıcıya söyler (platform bildirimi player tarafında).
      */
@@ -97,6 +106,11 @@ class QueueCore(
                 }
                 is PlaybackContext.Artist ->
                     music.similarSongs(context.artistId, chunk)
+                        .ifEmpty { music.randomSongs(chunk) }
+                // DMU wave: keep the stream going from the last artist, then from personal history.
+                is PlaybackContext.Wave ->
+                    music.wave(chunk, seedArtistId = context.seedArtistId)
+                        .ifEmpty { music.wave(chunk) }
                         .ifEmpty { music.randomSongs(chunk) }
                 is PlaybackContext.Playlist,
                 is PlaybackContext.Genre,

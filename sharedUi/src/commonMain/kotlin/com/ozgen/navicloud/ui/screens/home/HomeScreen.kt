@@ -56,6 +56,7 @@ import com.ozgen.navicloud.ui.components.MixHeroStrip
 import com.ozgen.navicloud.ui.components.NaviRefreshBox
 import com.ozgen.navicloud.ui.components.OverlayAlbumCard
 import com.ozgen.navicloud.ui.components.RadioCard
+import com.ozgen.navicloud.ui.components.WaveCard
 import com.ozgen.navicloud.ui.containerViewModel
 import com.ozgen.navicloud.ui.i18n.LocalStrings
 import com.ozgen.navicloud.ui.rememberToaster
@@ -81,6 +82,10 @@ data class HomeUiState(
     val similarLoading: Boolean = true,
     val rediscover: List<Album> = emptyList(),
     val rediscoverLoading: Boolean = true,
+    // DMU «Волна» — бесконечное радио; первый пакет кешируется на календарный день
+    val wave: List<Song> = emptyList(),
+    val waveLoading: Boolean = true,
+    val waveRefreshing: Boolean = false,
 )
 
 class HomeViewModel(
@@ -136,6 +141,7 @@ class HomeViewModel(
                 val v = runCatching { repo.rediscoverAlbums() }.getOrDefault(emptyList())
                 _state.update { it.copy(rediscover = v, rediscoverLoading = false) }
             }
+            launch { loadWave(force = false) }
             launch {
                 val v = runCatching { repo.naviCloudMix() }.getOrDefault(emptyList())
                 _state.update { it.copy(mix = v, mixLoading = false, mixPlaylistId = runCatching { repo.naviCloudMixPlaylistId() }.getOrNull()) }
@@ -153,6 +159,44 @@ class HomeViewModel(
         val songs = _state.value.mix
         if (songs.isEmpty()) return
         player.play(songs, context = _state.value.mixPlaylistId?.let { PlaybackContext.Playlist(it) }, contextLabel = label)
+    }
+
+    /**
+     * DMU «Волна»: первый пакет кешируется на день, кнопка «Обновить» пересобирает (`force`).
+     * Пустой ответ не должен стирать уже показанную строку.
+     */
+    private suspend fun loadWave(force: Boolean) {
+        _state.update { it.copy(waveLoading = it.wave.isEmpty() && !force, waveRefreshing = force) }
+        val songs = runCatching { repo.wave(force = force) }.getOrDefault(emptyList())
+        _state.update { s ->
+            s.copy(
+                wave = songs.ifEmpty { s.wave },
+                waveLoading = false,
+                waveRefreshing = false,
+            )
+        }
+        // Первые карточки — прогреваем сразу: холодный резолв 4–13 с, и первый тап
+        // иначе встречает тишину. Дальше очередь прогревает PlayerController.
+        val head = _state.value.wave.take(3).map { it.id }
+        if (head.isNotEmpty()) viewModelScope.launch { repo.warm(head) }
+    }
+
+    fun refreshWave() {
+        if (_state.value.waveRefreshing) return
+        viewModelScope.launch { loadWave(force = true) }
+    }
+
+    /** Тап по карточке: играем с неё, а дальше очередь держит серверная волна. */
+    fun playWave(index: Int, label: String) {
+        val songs = _state.value.wave
+        if (songs.isEmpty()) return
+        val start = index.coerceIn(0, songs.lastIndex)
+        player.play(
+            songs,
+            startIndex = start,
+            context = PlaybackContext.Wave(songs[start].artistId),
+            contextLabel = label,
+        )
     }
 
     /** Radyo: topSongs+benzerler kuyruğu — Artist bağlamıyla endless sürer. */
@@ -248,6 +292,47 @@ fun HomeScreen(
                                     onBadgeClick = state.mixPlaylistId?.let { id -> { navController.navigate("playlist/$id") } },
                                     modifier = Modifier.fillMaxWidth().aspectRatio(1.9f),
                                 )
+                            }
+                        }
+                    }
+                }
+                // --- DMU «Волна»: бесконечное радио, отдельной строкой ниже героя ---
+                if (state.waveLoading || state.wave.isNotEmpty()) {
+                    item(key = "wave-shelf", contentType = "foryou-shelf") {
+                        Column(Modifier.padding(top = 12.dp, bottom = 8.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    strings.homeWaveSection,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { vm.refreshWave() },
+                                    enabled = !state.waveRefreshing,
+                                ) {
+                                    Text(strings.commonRefresh)
+                                }
+                            }
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                if (state.wave.isEmpty()) {
+                                    items(4, key = { "wave-ghost-$it" }) { GhostCard(Modifier.size(160.dp)) }
+                                } else {
+                                    items(state.wave.size, key = { state.wave[it].id }) { j ->
+                                        WaveCard(
+                                            song = state.wave[j],
+                                            onClick = { vm.playWave(j, strings.homeWaveSection) },
+                                            modifier = Modifier.size(160.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

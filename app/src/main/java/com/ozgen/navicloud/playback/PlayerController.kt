@@ -108,6 +108,8 @@ class Media3PlayerController @Inject constructor(
                 // "Parça bitince dur": çalan parça doğal biterse (auto/repeat
                 // geçişi) duraklat. Son parçaysa AUTO geçiş olmaz → STATE_ENDED.
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    // Wave: while this track plays, resolve the next few sources (4-13 s cold).
+                    mediaItem?.let { _ -> warmAhead() }
                     val st = _sleepTimer.value
                     if (st.active && st.preset == SleepTimerPreset.EndOfTrack &&
                         (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -395,7 +397,37 @@ class Media3PlayerController @Inject constructor(
     }
 
     private suspend fun fetchContinuation(): List<Song> =
-        queueCore.fetchContinuation(playbackContext, continuationChunk)
+        queueCore.fetchContinuation(continuationContext(), continuationChunk)
+
+    /**
+     * Wave: pre-resolve the next three sources while the current track plays.
+     *
+     * A cold source lookup costs 4-13 s (measured on the VPS); from cache it is ~10 ms. Without
+     * this the listener presses "next" and sits in silence, which is exactly the thing that makes
+     * a radio feel broken. The server caps the queue and yields to real clicks.
+     */
+    private fun warmAhead() {
+        if (playbackContext !is PlaybackContext.Wave) return
+        val player = _controller.value ?: return
+        val start = player.currentMediaItemIndex + 1
+        if (start >= player.mediaItemCount) return
+        val ids = (start until minOf(player.mediaItemCount, start + 3)).mapNotNull {
+            player.getMediaItemAt(it).mediaId
+        }
+        if (ids.isEmpty()) return
+        scope.launch { queueCore.warm(ids) }
+    }
+
+    /**
+     * Wave refills are seeded with the artist actually playing: the listener drifts, and the
+     * server builds the next chunk from that artist plus their history instead of replaying the
+     * one we started with an hour ago.
+     */
+    private fun continuationContext(): PlaybackContext? =
+        when (val ctx = playbackContext) {
+            is PlaybackContext.Wave -> PlaybackContext.Wave(_state.value.currentTrack?.song?.artistId)
+            else -> ctx
+        }
 
     override fun toggleShuffle() {
         _controller.value?.run { shuffleModeEnabled = !shuffleModeEnabled }

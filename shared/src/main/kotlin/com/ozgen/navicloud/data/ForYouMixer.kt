@@ -67,6 +67,10 @@ object ForYouMixer {
 @Serializable
 data class DailyMix(val day: String, val songs: List<Song>)
 
+/** DMU "wave" ilk paketi — mix ile aynı kadans: gün değişince yeniden istenir. */
+@Serializable
+data class DailyWave(val day: String, val songs: List<Song>)
+
 /** Materyalize durumunun cache gövdesi ("foryou:mixstate" anahtarı). */
 @Serializable
 data class MixState(val playlistId: String? = null, val attemptDay: String? = null)

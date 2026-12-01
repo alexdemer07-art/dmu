@@ -599,6 +599,39 @@ class MusicRepository @Inject constructor(
         }.getOrElse { emptyList() }
 
     /**
+     * DMU "wave": server-side endless radio over likes and plays.
+     *
+     * Without a seed the first batch is cached for the calendar day (same cadence as the Mix) and
+     * the "Refresh" button passes `force`. With a seed it is a live refill for the queue — never
+     * cached, or every refill would replay yesterday's tail.
+     */
+    suspend fun wave(count: Int = 30, seedArtistId: String? = null, force: Boolean = false): List<Song> {
+        if (!seedArtistId.isNullOrBlank()) return fetchWave(count, seedArtistId)
+        val build: suspend () -> DailyWave = {
+            val songs = fetchWave(count, null)
+            // Boş sonucu gün boyu cache'lemeyiz: Deezer bir dakika sustu diye raf gün boyu kaybolmasın.
+            if (songs.isEmpty()) throw IllegalStateException("empty wave")
+            DailyWave(ForYouMixer.todayStamp(), songs)
+        }
+        val cachedWave = runCatching { cached("foryou:wave", TTL_STABLE * 2, force) { build() } }
+            .getOrElse { return emptyList() }
+        if (cachedWave.day == ForYouMixer.todayStamp()) return cachedWave.songs
+        return runCatching { cached("foryou:wave", TTL_STABLE * 2, force = true) { build() }.songs }
+            .getOrDefault(cachedWave.songs)
+    }
+
+    private suspend fun fetchWave(count: Int, seedArtistId: String?): List<Song> =
+        runCatching {
+            api().getWave(count, seedArtistId).unwrap().wave?.song.orEmpty().map { it.toModel() }
+        }.getOrDefault(emptyList())
+
+    /** Asks the server to resolve the sources of these tracks ahead of time (best effort). */
+    suspend fun warm(ids: List<String>) {
+        if (ids.isEmpty()) return
+        runCatching { api().warm(ids.joinToString(",")).unwrap() }
+    }
+
+    /**
      * Söz: önce sunucu (getLyricsBySongId = gömülü + Navidrome .lrc sidecar), yoksa internet
      * fallback (LRCLIB, ayar açıksa + online + sanatçı/başlık varsa). Yalnız POZİTİF sonuç
      * cache'lenir → ayar sonradan açılınca yeniden denenir. Sessiz fail (hata → null).

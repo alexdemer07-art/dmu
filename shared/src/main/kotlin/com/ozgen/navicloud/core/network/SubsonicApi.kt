@@ -126,6 +126,20 @@ interface SubsonicApi {
         @Query("count") count: Int = 25,
     ): SubsonicEnvelope
 
+    /**
+     * DMU "wave": server-side heuristics over likes and plays. No `seed` = personal wave,
+     * `seed` = continue from that artist (endless radio refill).
+     */
+    @GET("wave")
+    suspend fun getWave(
+        @Query("count") count: Int = 30,
+        @Query("seed") seedArtistId: String? = null,
+    ): SubsonicEnvelope
+
+    /** DMU extension: pre-resolve the sources of the next tracks so transitions are instant. */
+    @GET("warm")
+    suspend fun warm(@Query("ids") ids: String): SubsonicEnvelope
+
     // Kuyruk senkronu — savePlayQueue POST form (büyük kuyruk = uzun id listesi, URL limitini
     // aşmasın; auth interceptor query'ye eklendiği için gövde sadece kuyruk verisi taşır).
     @FormUrlEncoded

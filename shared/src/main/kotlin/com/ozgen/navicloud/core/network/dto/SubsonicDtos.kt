@@ -26,6 +26,8 @@ data class SubsonicResponse(
     val lyricsList: LyricsListDto? = null,
     val scanStatus: ScanStatusDto? = null,
     val similarSongs2: SongListDto? = null,
+    // DMU extension: `/rest/wave` — endless radio (not part of the Subsonic spec).
+    val wave: SongListDto? = null,
     val playQueue: PlayQueueDto? = null,
 )
 

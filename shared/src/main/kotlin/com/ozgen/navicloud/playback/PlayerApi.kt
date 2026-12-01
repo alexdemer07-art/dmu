@@ -25,6 +25,8 @@ sealed interface PlaybackContext {
     @Serializable data class Playlist(val playlistId: String) : PlaybackContext
     @Serializable data object AllSongs : PlaybackContext
     @Serializable data class Genre(val genre: String) : PlaybackContext
+    /** DMU wave: endless continuation asks the server for more, seeded by the last artist. */
+    @Serializable data class Wave(val seedArtistId: String? = null) : PlaybackContext
 }
 
 enum class RepeatMode { OFF, ALL, ONE }
