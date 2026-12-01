@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Color
 import com.ozgen.navicloud.audio.AudioEffectsController
 import com.ozgen.navicloud.audio.NoOpAudioEffectsController
 import com.ozgen.navicloud.data.DownloadsPort
+import com.ozgen.navicloud.data.LikeDownloads
 import com.ozgen.navicloud.data.MusicRepository
 import com.ozgen.navicloud.data.OfflineModeSource
 import com.ozgen.navicloud.data.RecentSearchesStore
@@ -35,7 +36,10 @@ class AppContainer(
     /** Seçili uygulama dili (SYSTEM/TR/EN). Kök bunu LocalStrings'e çevirir. */
     val language: kotlinx.coroutines.flow.Flow<com.ozgen.navicloud.i18n.AppLanguage> =
         kotlinx.coroutines.flow.flowOf(com.ozgen.navicloud.i18n.AppLanguage.SYSTEM),
-)
+) {
+    /** «Лайк = скачивание»: один координатор на всё приложение. */
+    val likeDownloads: LikeDownloads by lazy { LikeDownloads(downloads) }
+}
 
 val LocalAppContainer = staticCompositionLocalOf<AppContainer> {
     error("AppContainer sağlanmadı")

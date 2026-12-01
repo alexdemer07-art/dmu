@@ -16,9 +16,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Masaüstü indirme sistemi — Android DownloadRepository'nin JVM karşılığı.
@@ -51,6 +53,10 @@ class DesktopDownloads(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<Song>(Channel.UNLIMITED)
     private var queuedCount = 0
+
+    /** Отменённые треки: очередь их пропускает, а текущий запрос обрывается. */
+    private val cancelled = ConcurrentHashMap.newKeySet<String>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
 
     private val entries = MutableStateFlow(loadIndex())
 
@@ -91,8 +97,10 @@ class DesktopDownloads(
     init {
         scope.launch {
             for (song in queue) {
-                runCatching { download(song) }
-                    .onFailure { println("İndirme hatası: ${song.title} — ${it.message}") }
+                if (!cancelled.contains(song.id)) {
+                    runCatching { download(song) }
+                        .onFailure { println("İndirme hatası: ${song.title} — ${it.message}") }
+                }
                 queuedCount = (queuedCount - 1).coerceAtLeast(0)
                 if (queuedCount == 0) _active.value = null
             }
@@ -104,11 +112,17 @@ class DesktopDownloads(
             val have = entries.value.map { it.songId }.toSet()
             for (song in songs) {
                 if (song.id !in have) {
+                    cancelled.remove(song.id)
                     queuedCount++
                     queue.send(song)
                 }
             }
         }
+    }
+
+    override fun cancel(songId: String) {
+        cancelled.add(songId)
+        activeCalls.remove(songId)?.cancel()
     }
 
     override suspend fun delete(songId: String) {
@@ -137,7 +151,9 @@ class DesktopDownloads(
     }
 
     private suspend fun download(song: Song) {
+        if (cancelled.contains(song.id)) return
         awaitAllowedNetwork(song)
+        if (cancelled.contains(song.id)) return
         val server = servers.activeServer.first() ?: return
         val client = servers.clientFor(server)
         _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount)
@@ -147,28 +163,42 @@ class DesktopDownloads(
         val tmp = File(dir, "${song.id}.tmp")
 
         val request = Request.Builder().url(client.downloadUrl(song.id)).build()
-        client.okHttp.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("İndirme başarısız: HTTP ${response.code}")
-            val body = response.body ?: error("Boş yanıt")
-            val total = body.contentLength()
-            body.byteStream().use { input ->
-                tmp.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var copied = 0L
-                    var lastEmit = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        copied += read
-                        val now = System.currentTimeMillis()
-                        if (total > 0 && now - lastEmit > 150) {
-                            lastEmit = now
-                            _active.value = ActiveDownload(song.id, song.title, copied.toFloat() / total, queuedCount)
+        val call = client.okHttp.newCall(request)
+        activeCalls[song.id] = call
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) error("İndirme başarısız: HTTP ${response.code}")
+                val body = response.body ?: error("Boş yanıt")
+                val total = body.contentLength()
+                body.byteStream().use { input ->
+                    tmp.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var copied = 0L
+                        var lastEmit = 0L
+                        while (true) {
+                            if (cancelled.contains(song.id)) error("cancelled")
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            copied += read
+                            val now = System.currentTimeMillis()
+                            if (total > 0 && now - lastEmit > 150) {
+                                lastEmit = now
+                                _active.value = ActiveDownload(song.id, song.title, copied.toFloat() / total, queuedCount)
+                            }
                         }
                     }
                 }
             }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        } finally {
+            activeCalls.remove(song.id)
+        }
+        if (cancelled.contains(song.id)) {
+            tmp.delete()
+            return
         }
         tmp.copyTo(target, overwrite = true)
         tmp.delete()

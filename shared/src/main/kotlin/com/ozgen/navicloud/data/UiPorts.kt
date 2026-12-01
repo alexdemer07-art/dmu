@@ -27,6 +27,8 @@ interface DownloadsPort {
     suspend fun allDownloadedSongs(): List<Song>
     fun enqueue(songs: List<Song>)
     suspend fun delete(songId: String)
+    /** Прервать загрузку: убрать из очереди и оборвать текущий HTTP-запрос. */
+    fun cancel(songId: String)
     suspend fun clearAll()
 }
 

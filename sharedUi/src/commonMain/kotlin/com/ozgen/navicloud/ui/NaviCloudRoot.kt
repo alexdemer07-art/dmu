@@ -260,7 +260,7 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
                                 )
                             }
                             if (hasPlayer) {
-                                val npVm: NowPlayingViewModel = containerViewModel { NowPlayingViewModel(it.music, it.player) }
+                                val npVm: NowPlayingViewModel = containerViewModel { NowPlayingViewModel(it.music, it.player, it.likeDownloads) }
                                 // Rail'in sağındaki içerik alanına gömülü; bottom nav
                                 // olmadığı için mini bar en alta oturur
                                 PlayerSheet(vm = npVm, collapseTick = collapseTick, bottomBarHeight = 0.dp)
@@ -309,7 +309,7 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
 
                         // Persistent morphing player sheet (mini bar <-> full player)
                         if (hasPlayer) {
-                            val npVm: NowPlayingViewModel = containerViewModel { NowPlayingViewModel(it.music, it.player) }
+                            val npVm: NowPlayingViewModel = containerViewModel { NowPlayingViewModel(it.music, it.player, it.likeDownloads) }
                             PlayerSheet(vm = npVm, collapseTick = collapseTick)
                         }
                     }

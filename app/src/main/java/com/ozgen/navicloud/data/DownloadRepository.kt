@@ -21,8 +21,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -36,6 +38,10 @@ class DownloadRepository @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<Song>(Channel.UNLIMITED)
     private var queuedCount = 0
+
+    /** Отменённые треки: очередь их пропускает, а текущий запрос обрывается. */
+    private val cancelled = ConcurrentHashMap.newKeySet<String>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
 
     private val _active = MutableStateFlow<ActiveDownload?>(null)
     override val active: StateFlow<ActiveDownload?> = _active
@@ -59,9 +65,13 @@ class DownloadRepository @Inject constructor(
     init {
         scope.launch {
             for (song in queue) {
-                awaitAllowedNetwork(song)
-                runCatching { download(song) }
-                    .onFailure { android.util.Log.e("NaviDownload", "İndirme hatası: ${song.title}", it) }
+                if (!cancelled.contains(song.id)) {
+                    awaitAllowedNetwork(song)
+                    if (!cancelled.contains(song.id)) {
+                        runCatching { download(song) }
+                            .onFailure { android.util.Log.e("NaviDownload", "İndirme hatası: ${song.title}", it) }
+                    }
+                }
                 queuedCount = (queuedCount - 1).coerceAtLeast(0)
                 if (queuedCount == 0) _active.value = null
             }
@@ -72,11 +82,18 @@ class DownloadRepository @Inject constructor(
         scope.launch {
             for (song in songs) {
                 if (downloadDao.byId(song.id) == null) {
+                    // Новый лайк отменяет прежнюю отмену того же трека.
+                    cancelled.remove(song.id)
                     queuedCount++
                     queue.send(song)
                 }
             }
         }
+    }
+
+    override fun cancel(songId: String) {
+        cancelled.add(songId)
+        activeCalls.remove(songId)?.cancel()
     }
 
     /** Varsayılan ağın metered durumu; değişimlerde anında yeni değer basar. */
@@ -131,6 +148,7 @@ class DownloadRepository @Inject constructor(
     }
 
     private suspend fun download(song: Song) {
+        if (cancelled.contains(song.id)) return
         val server = servers.activeServer.first() ?: return
         val client = servers.clientFor(server)
         _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount)
@@ -140,32 +158,46 @@ class DownloadRepository @Inject constructor(
         val tmp = File(dir, "${song.id}.tmp")
 
         val request = Request.Builder().url(client.downloadUrl(song.id)).build()
-        client.okHttp.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("İndirme başarısız: HTTP ${response.code}")
-            val body = response.body ?: error("Boş yanıt")
-            val total = body.contentLength()
-            body.byteStream().use { input ->
-                tmp.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var copied = 0L
-                    var lastEmit = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        copied += read
-                        // Her 64KB'da state basmak UI'ı recomposition fırtınasına
-                        // boğuyordu — en fazla ~6 emisyon/sn
-                        val now = System.currentTimeMillis()
-                        if (total > 0 && now - lastEmit > 150) {
-                            lastEmit = now
-                            _active.value = ActiveDownload(
-                                song.id, song.title, copied.toFloat() / total, queuedCount,
-                            )
+        val call = client.okHttp.newCall(request)
+        activeCalls[song.id] = call
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) error("İndirme başarısız: HTTP ${response.code}")
+                val body = response.body ?: error("Boş yanıt")
+                val total = body.contentLength()
+                body.byteStream().use { input ->
+                    tmp.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var copied = 0L
+                        var lastEmit = 0L
+                        while (true) {
+                            if (cancelled.contains(song.id)) error("cancelled")
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            copied += read
+                            // Her 64KB'da state basmak UI'ı recomposition fırtınasına
+                            // boğuyordu — en fazla ~6 emisyon/sn
+                            val now = System.currentTimeMillis()
+                            if (total > 0 && now - lastEmit > 150) {
+                                lastEmit = now
+                                _active.value = ActiveDownload(
+                                    song.id, song.title, copied.toFloat() / total, queuedCount,
+                                )
+                            }
                         }
                     }
                 }
             }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        } finally {
+            activeCalls.remove(song.id)
+        }
+        if (cancelled.contains(song.id)) {
+            tmp.delete()
+            return
         }
         if (!tmp.renameTo(target)) {
             tmp.delete()

@@ -32,6 +32,7 @@ import androidx.navigation.NavController
 import com.ozgen.navicloud.core.model.Playlist
 import com.ozgen.navicloud.core.model.Song
 import com.ozgen.navicloud.data.DownloadsPort
+import com.ozgen.navicloud.data.LikeDownloads
 import com.ozgen.navicloud.data.MusicRepository
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.ui.rememberToaster
@@ -46,6 +47,7 @@ class SongMenuViewModel(
     val player: PlayerController,
     private val downloads: DownloadsPort,
     private val repo: MusicRepository,
+    private val likeDownloads: LikeDownloads,
 ) : ViewModel() {
 
     val downloadedIds: StateFlow<Set<String>> =
@@ -77,7 +79,11 @@ class SongMenuViewModel(
     }
 
     fun setStarred(song: Song, starred: Boolean) {
-        viewModelScope.launch { runCatching { repo.setStarred(starred, songId = song.id) } }
+        viewModelScope.launch {
+            val ok = runCatching { repo.setStarred(starred, songId = song.id) }.isSuccess
+            // «Лайк = скачивание»: качаем только после успешного лайка на сервере.
+            if (ok) likeDownloads.onChanged(song, starred)
+        }
     }
 
     fun download(song: Song) = downloads.enqueue(listOf(song))
@@ -95,7 +101,7 @@ fun SongMenuHost(
     onBeforeNavigate: () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
-    val vm: SongMenuViewModel = containerViewModel { SongMenuViewModel(it.player, it.downloads, it.music) }
+    val vm: SongMenuViewModel = containerViewModel { SongMenuViewModel(it.player, it.downloads, it.music, it.likeDownloads) }
     val toast = rememberToaster()
     val strings = LocalStrings.current
     val downloadedIds by vm.downloadedIds.collectAsStateWithLifecycle()

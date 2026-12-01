@@ -873,7 +873,7 @@ private fun FullPlayerContent(
                     starScale.snapTo(0.7f)
                     starScale.animateTo(1f, spring(dampingRatio = 0.45f))
                 }
-                IconButton(onClick = { item?.song?.id?.let { vm.toggleStar(it) } }) {
+                IconButton(onClick = { item?.song?.let { vm.toggleStar(it) } }) {
                     Icon(
                         if (starred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = strings.commonFavorite,

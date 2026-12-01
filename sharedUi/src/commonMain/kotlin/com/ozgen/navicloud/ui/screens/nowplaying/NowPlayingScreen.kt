@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ozgen.navicloud.core.model.Lyrics
 import com.ozgen.navicloud.core.model.Song
+import com.ozgen.navicloud.data.LikeDownloads
 import com.ozgen.navicloud.data.MusicRepository
 import com.ozgen.navicloud.playback.PlayerController
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,7 @@ data class NowPlayingUiState(
 class NowPlayingViewModel(
     private val repo: MusicRepository,
     val player: PlayerController,
+    private val likeDownloads: LikeDownloads,
 ) : ViewModel() {
     private val _state = MutableStateFlow(NowPlayingUiState())
     val state: StateFlow<NowPlayingUiState> = _state
@@ -34,12 +36,13 @@ class NowPlayingViewModel(
         }
     }
 
-    fun toggleStar(songId: String) {
+    fun toggleStar(song: Song) {
         val newValue = !_state.value.starred
         _state.value = _state.value.copy(starred = newValue)
         viewModelScope.launch {
-            runCatching { repo.setStarred(newValue, songId = songId) }
-                .onFailure { _state.value = _state.value.copy(starred = !newValue) }
+            val ok = runCatching { repo.setStarred(newValue, songId = song.id) }.isSuccess
+            if (ok) likeDownloads.onChanged(song, newValue)
+            if (!ok) _state.value = _state.value.copy(starred = !newValue)
         }
     }
 

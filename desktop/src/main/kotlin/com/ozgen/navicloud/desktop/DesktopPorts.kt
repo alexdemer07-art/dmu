@@ -135,6 +135,7 @@ class NoDownloads : DownloadsPort {
     override suspend fun allDownloadedSongs(): List<Song> = emptyList()
     override fun enqueue(songs: List<Song>) = Unit
     override suspend fun delete(songId: String) = Unit
+    override fun cancel(songId: String) = Unit
     override suspend fun clearAll() = Unit
 }
 
