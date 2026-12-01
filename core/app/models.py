@@ -73,7 +73,10 @@ def artist(row: sqlite3.Row, albums: Iterable[dict] | None = None) -> dict:
     return {
         "id": row["id"],
         "name": row["name"],
-        "coverArt": row["cover_art"] or row["id"],
+        # Обложки у артиста может не быть вовсе: у каталога её нет, а выдуманный
+        # id (вроде `ar_...`) клиент отправит в getCoverArt и получит 70. Пусть
+        # лучше не будет поля, чем мёртвая ссылка.
+        "coverArt": row["cover_art"],
         "albumCount": len(albums),
         "album": albums or None,
     }

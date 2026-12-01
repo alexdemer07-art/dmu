@@ -84,6 +84,25 @@ def test_track_id_falls_back_to_album(client, fetched):
     assert fetched == [COVER_URL]
 
 
+def test_artist_id_falls_back_to_their_album_cover(client, fetched):
+    """У артиста своей обложки нет — берём обложку его альбома.
+
+    Иначе список артистов был решёткой пустых плиток: клиент просил `ar_1`,
+    сервер отвечал 70, и рисовать было нечего.
+    """
+    body = client.get("/rest/getArtists", params={**auth()}).json()
+    artists = [
+        artist
+        for group in body["subsonic-response"]["artists"]["index"]
+        for artist in group["artist"]
+    ]
+    assert artists[0]["coverArt"] == COVER_URL, "список должен отдавать обложку альбома"
+
+    response = client.get("/rest/getCoverArt", params={**auth(), "id": "ar_1"})
+    assert response.status_code == 200
+    assert fetched == [COVER_URL]
+
+
 def test_catalog_url_is_accepted_for_items_outside_library(client, fetched):
     """У треков волны нет альбома в базе, а обложку клиент просит по `coverArt`."""
     response = client.get("/rest/getCoverArt", params={**auth(), "id": COVER_URL})

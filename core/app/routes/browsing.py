@@ -38,7 +38,14 @@ def get_artists(request: Request) -> object:
     with _db(request) as conn:
         rows = conn.execute(
             """
-            SELECT a.id, a.name, a.cover_art, COUNT(al.id) AS album_count
+            SELECT a.id, a.name,
+                   COALESCE(
+                       a.cover_art,
+                       (SELECT al2.cover_art FROM albums al2
+                         WHERE al2.artist_id = a.id AND al2.cover_art IS NOT NULL
+                         ORDER BY al2.created_at DESC LIMIT 1)
+                   ) AS cover_art,
+                   COUNT(al.id) AS album_count
             FROM artists a
             LEFT JOIN albums al ON al.artist_id = a.id
             GROUP BY a.id
@@ -52,7 +59,11 @@ def get_artists(request: Request) -> object:
             {
                 "id": row["id"],
                 "name": row["name"],
-                "coverArt": row["cover_art"] or row["id"],
+                # Обложки артиста у каталога нет (Deezer отдаёт картинку артиста
+                # отдельным запросом), поэтому показываем обложку его альбома.
+                # `None` — честно ничего: клиент нарисует заглушку, а не попросит
+                # у getCoverArt несуществующий id артиста.
+                "coverArt": row["cover_art"],
                 "albumCount": row["album_count"],
             }
         )
@@ -74,7 +85,18 @@ def get_artists(request: Request) -> object:
 def get_artist(request: Request, id: str) -> object:
     with _db(request) as conn:
         artist_row = conn.execute(
-            "SELECT id, name, cover_art, created_at FROM artists WHERE id = ?", (id,)
+            """
+            SELECT id, name,
+                   COALESCE(
+                       cover_art,
+                       (SELECT al2.cover_art FROM albums al2
+                         WHERE al2.artist_id = artists.id AND al2.cover_art IS NOT NULL
+                         ORDER BY al2.created_at DESC LIMIT 1)
+                   ) AS cover_art,
+                   created_at
+            FROM artists WHERE id = ?
+            """,
+            (id,),
         ).fetchone()
         if artist_row is None:
             raise SubsonicError(70, f"Artist not found: {id}")

@@ -325,10 +325,28 @@ async def get_cover_art(request: Request, id: str | None = None, size: int | Non
     else:
         with connect(request.app.state.settings.db_path) as conn:
             row = conn.execute(
-                "SELECT cover_art FROM albums WHERE id = ? "
-                "UNION ALL SELECT cover_art FROM albums WHERE id = ("
-                "  SELECT album_id FROM tracks WHERE id = ?) LIMIT 1",
-                (id, id),
+                """
+                SELECT cover_art FROM (
+                    SELECT 0 AS pref, cover_art FROM albums WHERE id = ?
+                    UNION ALL
+                    SELECT 1, cover_art FROM albums WHERE id = (
+                        SELECT album_id FROM tracks WHERE id = ?
+                    )
+                    -- Обложки артиста у каталога нет; берём обложку его самого
+                    -- свежего альбома, чтобы список артистов не был решёткой
+                    -- пустых плиток.
+                    UNION ALL
+                    SELECT 2, cover_art FROM (
+                        SELECT cover_art FROM albums
+                         WHERE artist_id = ? AND cover_art IS NOT NULL
+                         ORDER BY created_at DESC LIMIT 1
+                    )
+                )
+                WHERE cover_art IS NOT NULL
+                ORDER BY pref
+                LIMIT 1
+                """,
+                (id, id, id),
             ).fetchone()
         cover = row["cover_art"] if row else None
 
