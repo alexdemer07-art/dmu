@@ -10,15 +10,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * «Лайк = скачивание» — правило Dmu, одинаковое на Android и десктопе.
+ * «Лайк = скачивание», одинаково на Android и десктопе.
  *
  *  - лайк → через [delayMs] трек ставится в очередь на скачивание;
- *  - снятие лайка → отменяем ожидание, обрываем текущую загрузку и удаляем файл;
- *  - снятие лайка во время скачивания → загрузка прекращается.
+ *  - снятие лайка → отменяем ожидание, обрываем загрузку и удаляем файл;
+ *  - снятие лайка во время скачивания → загрузка прекращается;
+ *  - при запуске клиента [syncMissing] докачивает любимое, которого нет локально.
  *
- * Задержка гасит быстрый «лайк-анлайк»: сеть не трогаем, если человек передумал
- * в течение двух секунд. События обрабатываются в одном корутинном цикле (actor),
- * поэтому общий `pending` не гоняется между потоками.
+ * Так управление одно: «любимое» живёт на сервере, а каждое устройство при старте
+ * доводит свой офлайн-набор до этого списка.
  */
 class LikeDownloads(
     private val downloads: DownloadsPort,
@@ -28,11 +28,13 @@ class LikeDownloads(
     private sealed interface Event {
         data class Liked(val song: Song) : Event
         data class Unliked(val songId: String) : Event
+        data class Sync(val songs: List<Song>) : Event
     }
 
     private val events = Channel<Event>(Channel.UNLIMITED)
-    /** Только корутина-приёмник ниже трогает этот словарь. */
+    /** Эти словари трогает только корутина-приёмник — гонок нет. */
     private val pending = mutableMapOf<String, Job>()
+    private val enqueued = mutableSetOf<String>()
 
     init {
         scope.launch {
@@ -40,6 +42,7 @@ class LikeDownloads(
                 when (event) {
                     is Event.Liked -> {
                         val id = event.song.id
+                        enqueued.add(id)
                         pending.remove(id)?.cancel()
                         pending[id] = scope.launch {
                             delay(delayMs)
@@ -48,9 +51,15 @@ class LikeDownloads(
                     }
                     is Event.Unliked -> {
                         val id = event.songId
+                        enqueued.remove(id)
                         pending.remove(id)?.cancel()
                         downloads.cancel(id)
                         scope.launch { runCatching { downloads.delete(id) } }
+                    }
+                    is Event.Sync -> {
+                        // add() вернёт true только для новых: повторный синк не задвоит очередь.
+                        val missing = event.songs.filter { enqueued.add(it.id) }
+                        if (missing.isNotEmpty()) downloads.enqueue(missing)
                     }
                 }
             }
@@ -60,5 +69,14 @@ class LikeDownloads(
     /** Вызывается после успешной смены лайка. Не блокирует UI. */
     fun onChanged(song: Song, starred: Boolean) {
         events.trySend(if (starred) Event.Liked(song) else Event.Unliked(song.id))
+    }
+
+    /**
+     * Сверка при запуске: любимое, которого нет на устройстве, — в очередь.
+     * [have] — уже скачанные id (их не трогаем).
+     */
+    fun syncMissing(starred: List<Song>, have: Set<String>) {
+        val missing = starred.filter { it.id !in have }
+        if (missing.isNotEmpty()) events.trySend(Event.Sync(missing))
     }
 }

@@ -67,6 +67,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.flow.first
 import com.ozgen.navicloud.core.model.Server
 import com.ozgen.navicloud.i18n.I18n
 import com.ozgen.navicloud.i18n.stringsFor
@@ -135,6 +136,19 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
     val playerState by vm.playerState.collectAsStateWithLifecycle()
     val artResolver = remember(server.id) { vm.artResolverFor(server) }
     var collapseTick by remember { mutableIntStateOf(0) }
+
+    val container = LocalAppContainer.current
+    // Запуск клиента: докачать любимое, которого нет на этом устройстве.
+    // «Любимое» — на сервере; локальный офлайн-набор доводим до него при старте.
+    LaunchedEffect(server.id) {
+        runCatching {
+            val starred = container.music.starred(force = true).songs
+            if (starred.isNotEmpty()) {
+                val have = container.downloads.downloadedIds.first().toSet()
+                container.likeDownloads.syncMissing(starred, have)
+            }
+        }
+    }
 
     // Sekme butonu her zaman sekme köküne indirir; detay sayfadayken
     // restoreState kaydedilmiş detayı geri getirip "buton çalışmıyor"
