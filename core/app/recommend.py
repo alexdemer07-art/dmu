@@ -12,7 +12,8 @@
 from __future__ import annotations
 
 import math
-from typing import Iterable, Mapping
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable, Mapping
 
 # Вес одного действия. Ступени прослушивания: «до конца» сильнее «половины»,
 # но обе сильнее лайка — иначе редкие лайки перевешивают ежедневное слушание.
@@ -277,13 +278,182 @@ def order_wave(
     return out
 
 
+# --- живая сессия ----------------------------------------------------------
+
+
+SESSION_HOURS = 4
+SWITCH_AFTER_SKIPS = 3
+
+# Насколько событие двигает вкус внутри сессии. Числа маленькие намеренно:
+# сессия — это «настроение вечера», а не переписывание вкуса.
+BOOST = {"artist": 0.3, "tag": 0.15}
+PENALTY = {
+    "skip": {"artist": -0.4, "tag": -0.2},
+    "half": {"artist": -0.1, "tag": -0.05},
+    "dislike": {"artist": -1.0, "tag": -0.5},
+}
+
+
+def new_session(now: datetime | None = None) -> dict:
+    stamp = _iso(now)
+    return {
+        "anchor": None,
+        "boosts": {},
+        "penalties": {},
+        "skips": [],
+        "artist_skips": {},
+        "banned": [],
+        "streak": 0,
+        "started_at": stamp,
+        "updated_at": stamp,
+    }
+
+
+def _iso(moment: datetime | None = None) -> str:
+    moment = moment or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _parse(stamp: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(stamp))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def is_fresh(state: Mapping, now: datetime | None = None) -> bool:
+    """Сессия живёт `SESSION_HOURS` от первого трека, а не от последнего.
+
+    Иначе бесконечное радио продлевало бы вечер до утра, и «сегодняшнее
+    настроение» превращалось бы в постоянную привычку.
+    """
+    started = _parse(state.get("started_at"))
+    if started is None:
+        return False
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return (moment - started) <= timedelta(hours=SESSION_HOURS)
+
+
+def _shift(
+    state: dict,
+    bucket: str,
+    artist: str,
+    tags: Iterable[str],
+    artist_amount: float,
+    tag_amount: float,
+) -> None:
+    """Артисту — своя поправка, меткам — своя, поровну между метками."""
+    target = state[bucket]
+    if artist:
+        key = f"artist:{artist}"
+        target[key] = round(target.get(key, 0.0) + artist_amount, 4)
+    names = list(tags or ())
+    if names:
+        each = tag_amount / len(names)
+        for name in names:
+            key = f"tag:{name}"
+            target[key] = round(target.get(key, 0.0) + each, 4)
+
+
+def apply_event(
+    state: Mapping,
+    event: Mapping,
+    now: datetime | None = None,
+) -> tuple[dict, bool]:
+    """Состояние сессии + событие → новое состояние и «пора сменить курс».
+
+    Якорь двигает только то, что сработало: дослушанное до конца или лайкнутое.
+    Скип якорем не становится никогда — иначе волна замкнулась бы на том, что
+    человек только что выключил.
+    """
+    moment = now or datetime.now(timezone.utc)
+    fresh = dict(state) if is_fresh(state, moment) else new_session(moment)
+    fresh["boosts"] = dict(fresh.get("boosts") or {})
+    fresh["penalties"] = dict(fresh.get("penalties") or {})
+    fresh["artist_skips"] = dict(fresh.get("artist_skips") or {})
+    fresh["skips"] = list(fresh.get("skips") or [])
+    fresh["banned"] = list(fresh.get("banned") or [])
+    fresh["updated_at"] = _iso(moment)
+
+    kind = str(event.get("kind") or "")
+    track = str(event.get("track_id") or "")
+    artist = str(event.get("artist_id") or "")
+    tags = [str(tag) for tag in (event.get("tags") or ())]
+    switched = False
+
+    if kind in ("full", "like"):
+        if track:
+            fresh["anchor"] = track
+        _shift(fresh, "boosts", artist, tags, BOOST["artist"], BOOST["tag"])
+        fresh["streak"] = 0
+    elif kind in PENALTY:
+        _shift(
+            fresh,
+            "penalties",
+            artist,
+            tags,
+            PENALTY[kind]["artist"],
+            PENALTY[kind]["tag"],
+        )
+        if track and track not in fresh["skips"]:
+            fresh["skips"].append(track)
+        if kind == "skip":
+            fresh["streak"] = int(fresh.get("streak") or 0) + 1
+            if artist:
+                count = fresh["artist_skips"].get(artist, 0) + 1
+                fresh["artist_skips"][artist] = count
+                if count >= 2 and artist not in fresh["banned"]:
+                    fresh["banned"].append(artist)
+            if fresh["streak"] >= SWITCH_AFTER_SKIPS:
+                switched = True
+                fresh["streak"] = 0
+
+    return fresh, switched
+
+
+def adjustment(
+    state: Mapping | None,
+    artist: str,
+    tags: Iterable[str] = (),
+    now: datetime | None = None,
+) -> float:
+    """Поправка кандидата за сегодняшний вечер: плюсы сработавшего минус штрафы."""
+    if not state or not is_fresh(state, now):
+        return 0.0
+    if artist and artist in (state.get("banned") or ()):
+        return -2.0
+    total = 0.0
+    boosts = state.get("boosts") or {}
+    penalties = state.get("penalties") or {}
+    keys = [f"artist:{artist}"] if artist else []
+    keys += [f"tag:{tag}" for tag in tags or ()]
+    for key in keys:
+        total += float(boosts.get(key, 0.0)) + float(penalties.get(key, 0.0))
+    return total
+
+
 __all__ = [
+    "BOOST",
     "DEFAULT_FAMILIAR_RATIO",
     "DEFAULT_PER_ARTIST",
     "HALF_LIFE_DAYS",
+    "PENALTY",
     "POSITIVE",
+    "SESSION_HOURS",
+    "SWITCH_AFTER_SKIPS",
     "WEIGHTS",
+    "adjustment",
+    "apply_event",
     "decay",
+    "is_fresh",
+    "new_session",
     "order_wave",
     "profile",
     "score_candidates",
