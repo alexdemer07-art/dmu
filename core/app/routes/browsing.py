@@ -215,10 +215,10 @@ async def get_similar_songs2(
     Subsonic (HTTP 200 + `failed`), а не пустым списком: «Deezer недоступен» и
     «похожего нет» — разные вещи.
     """
-    songs = await _wave_songs(
+    result = await _wave_result(
         request, user, max(1, min(count, wave.MAX_LIMIT)), seed_artist=id
     )
-    return ok({"similarSongs2": {"song": songs}})
+    return ok({"similarSongs2": {"song": result["songs"]}})
 
 
 @router.get("/wave.view")
@@ -237,10 +237,13 @@ async def my_wave(
     кончилась и нужен следующий кусок от конкретного артиста. `id` принимаем
     как синоним `seed`: так клиенту не надо помнить два имени одного поля.
     """
-    songs = await _wave_songs(
+    result = await _wave_result(
         request, user, max(1, min(count, wave.MAX_LIMIT)), seed_artist=seed or id
     )
-    return ok({"wave": {"song": songs}})
+    # `seed` — это объяснение волны: режим, артисты и жанровые метки. Без него
+    # клиент показывает «волну» без причины, а человек не понимает, почему ему
+    # подсунули именно это.
+    return ok({"wave": {"song": result["songs"], "seed": result["seed"]}})
 
 
 @router.get("/warm.view")
@@ -269,10 +272,10 @@ def warm(
     return ok({"warm": {"queued": len(track_ids)}})
 
 
-async def _wave_songs(
+async def _wave_result(
     request: Request, user: Principal, limit: int, *, seed_artist: str = ""
-) -> list[dict]:
-    """Волна → карточки `Child`, уже заведённые в каталог.
+) -> dict:
+    """Волна → карточки `Child` и объяснение (`seed`).
 
     Порядок важен: сначала `persist_tracks`, потом карточки. Иначе клиент
     получил бы песни, на которые `/rest/stream` и `scrobble` отвечают кодом 70
@@ -291,6 +294,9 @@ async def _wave_songs(
         raise SubsonicError(0, str(exc)) from None
 
     wave.persist_tracks(db_path, result["tracks"])
-    return [wave.to_song(track) for track in result["tracks"]]
+    return {
+        "songs": [wave.to_song(track) for track in result["tracks"]],
+        "seed": result.get("seed") or {},
+    }
 
 

@@ -29,7 +29,10 @@ if (-not (Test-Path $gradle)) { throw "нет gradle wrapper: $gradle" }
 
 $task = if ($Release) { ':app:assembleRelease' } else { ':app:assembleDebug' }
 $flavorDir = if ($Release) { 'release' } else { 'debug' }
-$apkName = if ($Release) { 'app-release-unsigned.apk' } else { 'app-debug.apk' }
+# Release подписывается той же debug-подписью через signingConfig, поэтому Gradle
+# кладёт `app-release.apk`, а не `-unsigned`. Оставляем оба имени: если подпись
+# когда-нибудь уберут, скрипт не сломается из-за имени файла.
+$apkName = if ($Release) { 'app-release.apk' } else { 'app-debug.apk' }
 
 Write-Host "=== gradle $task" -ForegroundColor Cyan
 Push-Location $client
@@ -41,6 +44,9 @@ try {
 }
 
 $built = Join-Path $client "app\build\outputs\apk\$flavorDir\$apkName"
+if (-not (Test-Path $built) -and $Release) {
+    $built = Join-Path $client 'app\build\outputs\apk\release\app-release-unsigned.apk'
+}
 if (-not (Test-Path $built)) { throw "gradle отработал, а APK не нашёлся: $built" }
 
 $outDir = Join-Path $root 'build'

@@ -194,6 +194,30 @@ async def test_listenbrainz_neighbours_become_candidates(ready, monkeypatch):
     assert artists == {"Daft Punk", "Kavinsky"}
 
 
+def test_endpoint_sends_the_explanation_to_the_client(ready, monkeypatch):
+    """`seed` обязан доехать до клиента: иначе строка объяснения не появится."""
+    add_like(ready, "tr_1")
+    with connect(ready.db_path) as conn:
+        conn.execute(
+            "INSERT INTO artist_tags(artist_id, tags) VALUES('ar_27', ?)",
+            ('["rock"]',),
+        )
+
+    routes = {"/artist/27/top": {"data": [raw_track(1, 27, "Daft Punk", "Aerodynamic")]}}
+    monkeypatch.setattr(catalog, "deezer", deezer_routes(routes))
+
+    client = TestClient(create_app(ready))
+    body = client.get(
+        "/rest/wave",
+        params={"u": USER, "p": PASSWORD, "v": "1.16.1", "c": "test", "f": "json", "count": 3},
+    ).json()["subsonic-response"]
+
+    wave_body = body["wave"]
+    assert wave_body["seed"]["mode"] == "history"
+    assert wave_body["seed"]["tags"] == ["rock"]
+    assert wave_body["song"][0]["id"] == "tr_1"
+
+
 async def test_similar_name_mismatch_is_not_substituted(ready, monkeypatch):
     """Два разных «Кино» — чужая музыка. Не угадываем по первому результату."""
     add_like(ready, "tr_1")
