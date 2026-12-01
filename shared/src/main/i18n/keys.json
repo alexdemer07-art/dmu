@@ -384,6 +384,14 @@
       "count:Int"
     ]
   },
+  "downloadNotificationChannel": {},
+  "downloadNotificationChannelDesc": {},
+  "downloadNotificationPreparing": {},
+  "downloadNotificationLeft": {
+    "params": [
+      "count:Int"
+    ]
+  },
   "dsettingsAudioEngine": {},
   "dsettingsAudioBackendDefault": {},
   "dsettingsCloseToTrayTitle": {},

@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Загрузки любимого: без foreground-сервиса Doze останавливает их с
+         погашенным экраном. Тип dataSync — ровно этот случай. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Обновление из самого приложения: Android требует это право, чтобы отдать
@@ -42,6 +45,15 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- Загрузки любимого в фоне: сервис живёт, пока очередь не пуста.
+             `stopWithTask=false` — смахивание приложения из недавних не должно
+             обрывать загрузку на середине библиотеки. -->
+        <service
+            android:name=".data.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
 
         <!-- Скачанный APK обновления отдаётся установщику через FileProvider:
              файл лежит в cacheDir/update, наружу открыт только этот путь. -->

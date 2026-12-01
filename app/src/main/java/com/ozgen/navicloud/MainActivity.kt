@@ -45,6 +45,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Android 13+ показывает уведомления только с разрешения, а у нас в
+        // уведомлении живут плеер и загрузки любимого. Просим один раз: без
+        // этого foreground-сервис работает, но человек его не видит.
+        requestNotificationPermissionOnce()
         queueSync.start()
         handleOpenPlayerIntent(intent)
         setContent {
@@ -105,5 +109,18 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == PlaybackService.ACTION_OPEN_PLAYER) {
             playerController.requestExpand()
         }
+    }
+
+    /** Разрешение на уведомления (Android 13+): просим один раз, отказ не ломает приложение. */
+    private fun requestNotificationPermissionOnce() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        if (shouldShowRequestPermissionRationale(permission)) return
+        requestPermissions(arrayOf(permission), REQUEST_NOTIFICATIONS)
+    }
+
+    private companion object {
+        private const val REQUEST_NOTIFICATIONS = 4021
     }
 }

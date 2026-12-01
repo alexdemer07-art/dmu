@@ -1,6 +1,7 @@
 package com.ozgen.navicloud.data
 
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -60,6 +61,17 @@ class DownloadRepository @Inject constructor(
     private val _active = MutableStateFlow<ActiveDownload?>(null)
     override val active: StateFlow<ActiveDownload?> = _active
 
+    /**
+     * Есть ли что качать прямо сейчас. По этому признаку живёт
+     * [DownloadService]: пока `true` — приложение держит foreground-сервис и
+     * wake-lock, чтобы Doze не остановил очередь с погашенным экраном.
+     */
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy
+
+    /** Поднят ли сервис загрузок: второй `startForegroundService` не нужен. */
+    private var serviceStarted = false
+
     override val downloadedIds: Flow<List<String>> = downloadDao.observeIds()
     override val totalSizeBytes: Flow<Long> = downloadDao.observeTotalSize()
     override val totalCount: Flow<Int> = downloadDao.observeCount()
@@ -93,6 +105,7 @@ class DownloadRepository @Inject constructor(
                     if (queuedCount.decrementAndGet() <= 0) {
                         queuedCount.set(0)
                         _active.value = null
+                        drained()
                     }
                 }
             }
@@ -123,15 +136,46 @@ class DownloadRepository @Inject constructor(
 
     override fun enqueue(songs: List<Song>) {
         scope.launch {
+            var added = false
             for (song in songs) {
                 if (downloadDao.byId(song.id) == null) {
                     // Новый лайк отменяет прежнюю отмену того же трека.
                     cancelled.remove(song.id)
                     queuedCount.incrementAndGet()
+                    added = true
                     queue.send(song)
                 }
             }
+            if (added) startService()
         }
+    }
+
+    /**
+     * Поднимает foreground-сервис загрузок. Android 12+ запрещает это из фона:
+     * если не вышло — не беда, очередь пойдёт как раньше (без защиты от Doze),
+     * но экран погас — и она встанет. Поэтому зовём в момент, когда приложение
+     * точно на экране: сверка любимого при старте и тап по лайку.
+     */
+    private fun startService() {
+        _busy.value = true
+        if (serviceStarted) return
+        serviceStarted = true
+        runCatching {
+            androidx.core.content.ContextCompat.startForegroundService(
+                context, Intent(context, DownloadService::class.java)
+            )
+        }.onFailure {
+            serviceStarted = false
+            android.util.Log.w("NaviDownload", "сервис загрузок не поднялся", it)
+        }
+    }
+
+    /** Очередь пуста: гасим сервис, чтобы не держать уведомление и wake-lock. */
+    private fun drained() {
+        _busy.value = false
+        if (!serviceStarted) return
+        serviceStarted = false
+        runCatching { context.stopService(Intent(context, DownloadService::class.java)) }
     }
 
     override fun cancel(songId: String) {
