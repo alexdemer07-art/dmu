@@ -179,6 +179,20 @@ def raw_track(track_id: int, artist_id: int, artist: str, title: str) -> dict:
     }
 
 
+@pytest.fixture(autouse=True)
+def no_listenbrainz(monkeypatch):
+    """Волна в тестах не ходит в ListenBrainz: её вклад проверяется отдельно.
+
+    Здесь важно поведение при пустом ответе — тогда работают только похожие из
+    Deezer, и старые тесты проверяют ровно то, что проверяли.
+    """
+
+    async def empty(db_path, name, limit=5):
+        return []
+
+    monkeypatch.setattr(wave, "_similar_artists", empty)
+
+
 def fake_deezer(routes: dict, calls: list | None = None):
     """Подмена `catalog.deezer`: только объявленные пути, остальное — ошибка."""
 
@@ -242,6 +256,13 @@ def seed_library(db_path, *, liked=(), played=()) -> None:
             )
             conn.execute(
                 "INSERT INTO plays(user_id, track_id) VALUES(?, ?)",
+                (conn.execute("SELECT id FROM users LIMIT 1").fetchone()["id"], track_id),
+            )
+            # Волна читает семена из журнала: там есть честные секунды, а не
+            # просто факт «трек когда-то звучал».
+            conn.execute(
+                "INSERT INTO listens(user_id, track_id, seconds, completed, source) "
+                "VALUES(?, ?, 120, 1, 'phone')",
                 (conn.execute("SELECT id FROM users LIMIT 1").fetchone()["id"], track_id),
             )
 

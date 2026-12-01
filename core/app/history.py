@@ -30,6 +30,17 @@ ACTION_DAYS = 90
 _STAMP = "%Y-%m-%d %H:%M:%S"
 
 
+def bare_artist(value: Any) -> str:
+    """`ar_27` → `27`: вкус, кандидаты и сессия говорят на одном языке.
+
+    В базе артист зовётся `ar_<deezer id>`, а карточки Deezer приходят с голым
+    числом. Смешать их — значит получить профиль, который молча ничего не
+    находит.
+    """
+    raw = str(value or "").strip()
+    return raw[3:] if raw.startswith("ar_") else raw
+
+
 def classify(seconds: Any, duration: Any, completed: Any) -> str:
     """`skip` | `half` | `full` — одна шкала для веба и телефона."""
     played = max(0, int(seconds or 0))
@@ -94,7 +105,7 @@ def read_actions(
     return [
         {
             "track_id": row["track_id"],
-            "artist_id": row["artist_id"],
+            "artist_id": bare_artist(row["artist_id"]),
             "kind": classify(row["seconds"], row["duration"], row["completed"]),
             "age_days": _age_days(row["played_at"], moment),
             "seconds": int(row["seconds"] or 0),
@@ -129,7 +140,7 @@ def likes_as_actions(db_path: Path, user_id: str, *, now: dt.datetime | None = N
     return [
         {
             "track_id": row["track_id"],
-            "artist_id": row["artist_id"],
+            "artist_id": bare_artist(row["artist_id"]),
             "kind": "like",
             "age_days": _age_days(row["created_at"], moment),
             "seconds": 0,
@@ -142,6 +153,7 @@ __all__ = [
     "ACTION_DAYS",
     "FULL_SHARE",
     "MIN_SKIP_SECONDS",
+    "bare_artist",
     "classify",
     "likes_as_actions",
     "read_actions",

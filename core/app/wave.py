@@ -20,12 +20,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
+from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
-from . import catalog
+from . import catalog, history, listenbrainz, recommend
 from .db import connect
+from .history import bare_artist
 from .tracks import TrackCard, ensure_track
 
 log = logging.getLogger("dmu.wave")
@@ -53,6 +56,10 @@ PLAYS_KEEP_DAYS = 180
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50
+
+# Насколько трек самого семени сильнее соседа при равном вкусе. Число маленькое:
+# оно решает только ничьи, а не подменяет профиль.
+SEED_BONUS = 0.5
 
 # Текст для «слишком часто»: код 50, как у «нет прав» — отдельный код рассказал
 # бы клиенту, что именно он делает не так, а это уже подсказка для скрипта.
@@ -318,13 +325,17 @@ def read_history(db_path, user_id: str) -> dict:
             """,
             (user_id,),
         ).fetchall()
+        # Семена из журнала, а не из `plays`: в журнале есть честные секунды, и
+        # скип на пятой секунде там не притворяется прослушиванием.
         played_seeds = conn.execute(
             """
-            SELECT t.artist_id, ar.name AS artist, MAX(p.played_at) AS at
-              FROM plays p
-              JOIN tracks t ON t.id = p.track_id
+            SELECT t.artist_id, ar.name AS artist, MAX(l.played_at) AS at
+              FROM listens l
+              JOIN tracks t ON t.id = l.track_id
               LEFT JOIN artists ar ON ar.id = t.artist_id
-             WHERE p.user_id = ? AND p.played_at > datetime('now', ?)
+             WHERE l.user_id = ?
+               AND l.played_at > datetime('now', ?)
+               AND l.completed = 1
              GROUP BY t.artist_id
              ORDER BY at DESC
              LIMIT 20
@@ -341,8 +352,18 @@ def read_history(db_path, user_id: str) -> dict:
             """,
             (user_id,),
         ).fetchall()
+        # Исключаем всё, что звучало за две недели: и по старому `plays`, и по
+        # новому журналу. Старые строки `plays` никуда не делись, а у веба
+        # записей в `plays` нет вовсе.
         played_tracks = conn.execute(
             """
+            SELECT ar.name AS artist, t.title AS title
+              FROM listens l
+              JOIN tracks t ON t.id = l.track_id
+              LEFT JOIN artists ar ON ar.id = t.artist_id
+             WHERE l.user_id = ? AND l.played_at > datetime('now', ?)
+             GROUP BY t.id
+            UNION
             SELECT ar.name AS artist, t.title AS title
               FROM plays p
               JOIN tracks t ON t.id = p.track_id
@@ -350,7 +371,30 @@ def read_history(db_path, user_id: str) -> dict:
              WHERE p.user_id = ? AND p.played_at > datetime('now', ?)
              GROUP BY t.id
             """,
-            (user_id, f"-{RECENT_PLAY_DAYS} days"),
+            (
+                user_id,
+                f"-{RECENT_PLAY_DAYS} days",
+                user_id,
+                f"-{RECENT_PLAY_DAYS} days",
+            ),
+        ).fetchall()
+
+        # «Знакомое» — не «нравится», а «уже встречался»: лайки и артисты,
+        # которых слушали за три месяца. По этому признаку волна держит 40/60.
+        familiar = conn.execute(
+            """
+            SELECT t.artist_id AS artist_id FROM likes l
+              JOIN tracks t ON t.id = l.track_id WHERE l.user_id = ?
+            UNION
+            SELECT t.artist_id AS artist_id FROM listens l
+              JOIN tracks t ON t.id = l.track_id
+             WHERE l.user_id = ? AND l.played_at > datetime('now', '-90 days')
+            UNION
+            SELECT t.artist_id AS artist_id FROM plays p
+              JOIN tracks t ON t.id = p.track_id
+             WHERE p.user_id = ? AND p.played_at > datetime('now', '-90 days')
+            """,
+            (user_id, user_id, user_id),
         ).fetchall()
 
     return {
@@ -358,6 +402,9 @@ def read_history(db_path, user_id: str) -> dict:
         "played_seeds": played_seeds,
         "liked_keys": _keys(liked_tracks),
         "played_keys": _keys(played_tracks),
+        "familiar_artists": {
+            row["artist_id"] for row in familiar if row["artist_id"]
+        },
     }
 
 
@@ -420,12 +467,217 @@ async def _gather(calls: Sequence[Any]) -> tuple[list[Any | None], list[Exceptio
     return values, errors
 
 
+# --- вкус, сессия и кандидаты ---------------------------------------------
+
+
+def _tags_by_artist(db_path) -> dict[str, list[str]]:
+    """Метки жанров одним заходом: 230 артистов — это мелочь для памяти."""
+    with connect(db_path) as conn:
+        rows = conn.execute("SELECT artist_id, tags FROM artist_tags").fetchall()
+
+    found: dict[str, list[str]] = {}
+    for row in rows:
+        artist_id = bare_artist(row["artist_id"])
+        try:
+            data = json.loads(row["tags"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, list):
+            found[artist_id] = [str(name) for name in data]
+    return found
+
+
+def _actions(db_path, user_id: str, moment) -> list[dict]:
+    """Всё, что человек сделал: прослушивания из журнала плюс лайки."""
+    return history.read_actions(db_path, user_id, now=moment) + history.likes_as_actions(
+        db_path, user_id, now=moment
+    )
+
+
+def _session_state(db_path, user_id: str, moment) -> dict:
+    """Живая сессия из журнала за четыре часа. Не хранится — выводится.
+
+    Хранить её в таблице значило бы писать на каждый скробл и расходиться с
+    телефоном. Десятки строк за вечер пересчитываются бесплатно.
+    """
+    recent = [
+        action
+        for action in history.read_actions(db_path, user_id, now=moment, days=1)
+        if action["age_days"] <= recommend.SESSION_HOURS / 24
+    ]
+    recent.reverse()  # журнал отдаёт свежие первыми, а события идут по порядку
+
+    state = recommend.new_session(moment)
+    for action in recent:
+        state, _ = recommend.apply_event(state, action, moment)
+    return state
+
+
+def _artist_name(db_path, artist_id: str) -> str:
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT name FROM artists WHERE id = ?", (f"ar_{artist_id}",)
+        ).fetchone()
+    return str(row["name"]) if row is not None and row["name"] else ""
+
+
+def _artist_of_track(db_path, track_id: str) -> str | None:
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT artist_id FROM tracks WHERE id = ?", (track_id,)
+        ).fetchone()
+    return bare_artist(row["artist_id"]) if row is not None else None
+
+
+def _seed_rows(db_path, seed_artist, taste, session, history_data) -> list[dict]:
+    """Кого считаем семенами: якорь вечера, явный запрос, потом верх вкуса."""
+    liked = {bare_artist(row["artist_id"]) for row in history_data["liked_seeds"]}
+    requested = deezer_artist_id(seed_artist)
+
+    ordered: list[str] = []
+    anchor = _artist_of_track(db_path, session["anchor"]) if session.get("anchor") else None
+    if anchor:
+        ordered.append(anchor)
+    if requested:
+        ordered.append(requested)
+    for artist_id, weight in sorted(
+        (taste.get("artists") or {}).items(), key=lambda pair: -float(pair[1])
+    ):
+        if float(weight) > 0:
+            ordered.append(artist_id)
+
+    seeds: list[dict] = []
+    seen: set[str] = set()
+    for artist_id in ordered:
+        if not artist_id or artist_id in seen:
+            continue
+        seen.add(artist_id)
+        seeds.append(
+            {
+                "id": artist_id,
+                "name": _artist_name(db_path, artist_id),
+                "from": "request"
+                if artist_id == requested
+                else ("like" if artist_id in liked else "play"),
+            }
+        )
+        if len(seeds) >= MAX_SEEDS:
+            break
+    return seeds
+
+
+async def _similar_artists(db_path, name: str) -> list[dict]:
+    """Чужая похожесть. Отдельная функция — чтобы тесты подменяли её, а не сеть."""
+    return await listenbrainz.similar_artists(db_path, name, MAX_RELATED)
+
+
+async def _deezer_artist(db_path, name: str) -> str | None:
+    """Имя из ListenBrainz → артист Deezer. Только точное совпадение имени.
+
+    ListenBrainz отвечает именами, а топы треков живут в Deezer. Подставлять
+    «первое похожее» нельзя: два разных «Кино» — это чужая музыка в волне.
+    """
+    if not name:
+        return None
+    try:
+        payload = await catalog.deezer(
+            "/search/artist", {"q": name, "limit": 1}, db_path, ttl=WAVE_CACHE_TTL
+        )
+    except catalog.CatalogError:
+        return None
+
+    data = payload.get("data") or []
+    if not data or not isinstance(data[0], dict):
+        return None
+    best = data[0]
+    if _norm(best.get("name")) != _norm(name):
+        return None
+    value = str(best.get("id") or "")
+    return value if value.isdigit() else None
+
+
+def _disliked_tracks(db_path, user_id: str) -> set[str]:
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT track_id FROM dislikes WHERE user_id = ?", (user_id,)
+        ).fetchall()
+    return {str(row["track_id"]) for row in rows}
+
+
+def _keep(candidates, history_data, disliked: set[str]) -> list[dict]:
+    """Убирает лайкнутое, недавно звучавшее и запрещённое."""
+    excluded = set(history_data["liked_keys"]) | set(history_data["played_keys"])
+    kept = []
+    for item in candidates:
+        if f"tr_{item.get('id')}" in disliked:
+            continue
+        if track_key(item) in excluded:
+            continue
+        kept.append(item)
+    return kept
+
+
+async def _candidates(db_path, seeds: list[dict], errors: list[Exception]) -> list[dict]:
+    """Семена и их соседи → треки. ListenBrainz первый, Deezer добирает."""
+    if not seeds:
+        return []
+
+    seed_ids = [seed["id"] for seed in seeds]
+    related_ids: list[str] = []
+
+    names = [seed["name"] for seed in seeds if seed["name"]]
+    similar, similar_errors = await _gather(
+        [_similar_artists(db_path, name) for name in names]
+    )
+    errors += similar_errors
+
+    neighbour_names: list[str] = []
+    for items in similar:
+        for item in items or []:
+            name = str(item.get("name") or "")
+            if name and name not in neighbour_names:
+                neighbour_names.append(name)
+
+    mapped, mapped_errors = await _gather(
+        [_deezer_artist(db_path, name) for name in neighbour_names[:MAX_RELATED]]
+    )
+    errors += mapped_errors
+    for artist_id in mapped:
+        if artist_id and artist_id not in seed_ids and artist_id not in related_ids:
+            related_ids.append(artist_id)
+
+    # Deezer знает тех, кого ListenBrainz не нашёл, — добираем до потолка.
+    if len(related_ids) < MAX_RELATED:
+        related_lists, related_errors = await _gather(
+            [_related(db_path, artist_id) for artist_id in seed_ids]
+        )
+        errors += related_errors
+        for found in related_lists:
+            for artist_id in found or []:
+                if artist_id not in related_ids and artist_id not in seed_ids:
+                    related_ids.append(artist_id)
+    related_ids = related_ids[:MAX_RELATED]
+
+    artist_ids = seed_ids + related_ids
+    tops, top_errors = await _gather([_top(db_path, artist_id) for artist_id in artist_ids])
+    errors += top_errors
+
+    candidates: list[dict] = []
+    for artist_id, raw in zip(artist_ids, tops):
+        if not raw:
+            continue
+        origin = "seed" if artist_id in seed_ids else "similar"
+        candidates += _tracks(raw, origin)
+    return candidates
+
+
 async def wave_for_user(
     db_path,
     user_id: str,
     limit: int = DEFAULT_LIMIT,
     *,
     seed_artist: str | None = None,
+    now=None,
 ) -> dict:
     """Собирает волну для пользователя. Ошибка каталога — исключение, не пустота.
 
@@ -433,56 +685,43 @@ async def wave_for_user(
     Deezer не ответил: иначе он покажет «волна кончилась» вместо «попробуй позже».
     """
     limit = max(1, min(int(limit), MAX_LIMIT))
-    history = read_history(db_path, user_id)
-    seeds = history_seeds(history["liked_seeds"], history["played_seeds"])
+    moment = now or datetime.now(timezone.utc)
 
-    anchor = deezer_artist_id(seed_artist)
-    if anchor:
-        seeds = [{"id": anchor, "name": "", "from": "request"}] + [
-            seed for seed in seeds if seed["id"] != anchor
-        ]
-        seeds = seeds[:MAX_SEEDS]
+    history_data = read_history(db_path, user_id)
+    tags_by_artist = _tags_by_artist(db_path)
+    taste = recommend.profile(_actions(db_path, user_id, moment), tags_by_artist)
+    session = _session_state(db_path, user_id, moment)
+    seeds = _seed_rows(db_path, seed_artist, taste, session, history_data)
 
     # Режим отвечает на вопрос «откуда волна»: от конкретного артиста, от истории
     # или от чарта. Клиент показывает это человеку одной строкой.
-    mode = "artist" if anchor else ("history" if seeds else "chart")
+    mode = "artist" if deezer_artist_id(seed_artist) else ("history" if seeds else "chart")
 
-    candidate_tracks: list[dict] = []
-    chart_tracks: list[dict] = []
     errors: list[Exception] = []
+    candidates = await _candidates(db_path, seeds, errors)
+    disliked = _disliked_tracks(db_path, user_id)
+    familiar = {bare_artist(artist) for artist in history_data["familiar_artists"]}
 
-    if seeds:
-        seed_ids = [seed["id"] for seed in seeds]
-        related_lists, related_errors = await _gather(
-            [_related(db_path, artist_id) for artist_id in seed_ids]
+    def rank(pool: list[dict]) -> list[dict]:
+        scored = recommend.score_candidates(
+            _keep(pool, history_data, disliked),
+            taste,
+            tags_by_artist,
+            familiar_artists=familiar,
         )
-        errors += related_errors
+        for item in scored:
+            # Треки самого семени идут первыми: человек либо явно попросил
+            # артиста, либо это якорь вечера. Соседи — уже после.
+            bonus = SEED_BONUS if item.get("origin") == "seed" else 0.0
+            item["score"] = round(
+                item["score"]
+                + bonus
+                + recommend.adjustment(session, item["artist_key"], item["tags"], moment),
+                6,
+            )
+        return recommend.order_wave(scored, limit)
 
-        related_ids: list[str] = []
-        for found in related_lists:
-            for artist_id in found or []:
-                if artist_id not in related_ids and artist_id not in seed_ids:
-                    related_ids.append(artist_id)
-        related_ids = related_ids[:MAX_RELATED]
-
-        artist_ids = seed_ids + related_ids
-        tops, top_errors = await _gather([_top(db_path, artist_id) for artist_id in artist_ids])
-        errors += top_errors
-
-        # Порядок кандидатов — «сначала семя, потом похожие», как обещает волна.
-        # `origin` в карточке говорит клиенту, откуда трек взялся.
-        for artist_id, raw in zip(artist_ids, tops):
-            if not raw:
-                continue
-            origin = "seed" if artist_id in seed_ids else "similar"
-            candidate_tracks += _tracks(raw, origin)
-
-    tracks = build_wave(
-        candidate_tracks,
-        limit,
-        liked_keys=history["liked_keys"],
-        played_keys=history["played_keys"],
-    )
+    tracks = rank(candidates)
 
     if len(tracks) < limit:
         try:
@@ -491,25 +730,31 @@ async def wave_for_user(
             errors.append(exc)
             chart_tracks = []
         if chart_tracks:
-            tracks = build_wave(
-                candidate_tracks,
-                limit,
-                liked_keys=history["liked_keys"],
-                played_keys=history["played_keys"],
-                fallback=chart_tracks,
-            )
+            tracks = rank(candidates + chart_tracks)
 
     if not tracks and errors:
         # Честная ошибка вместо пустого ответа: «Deezer недоступен» — это не «музыки нет».
         raise catalog.CatalogError(str(errors[0]))
+
+    explanation = [
+        name
+        for name, weight in sorted(
+            (taste.get("tags") or {}).items(), key=lambda pair: -float(pair[1])
+        )
+        if float(weight) > 0
+    ][:3]
 
     return {
         "tracks": tracks,
         "limit": limit,
         "seed": {
             "mode": mode,
-            "artists": [{"id": seed["id"], "name": seed["name"], "from": seed["from"]} for seed in seeds],
+            "artists": [
+                {"id": seed["id"], "name": seed["name"], "from": seed["from"]}
+                for seed in seeds
+            ],
             "chart_used": any(track.get("origin") == "chart" for track in tracks),
+            "tags": explanation,
         },
     }
 

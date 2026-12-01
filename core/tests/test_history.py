@@ -77,7 +77,8 @@ def test_read_actions_maps_kinds_and_age(db):
     actions = read_actions(db, "u_1", now=NOW)
 
     assert [action["kind"] for action in actions] == ["full", "half", "skip"]
-    assert [action["artist_id"] for action in actions] == ["ar_1", "ar_2", "ar_1"]
+    # Артист приходит голым id: так его понимают и карточки Deezer, и профиль.
+    assert [action["artist_id"] for action in actions] == ["1", "2", "1"]
     assert actions[0]["age_days"] == pytest.approx(1 / 24, rel=1e-6)
     assert actions[2]["age_days"] == pytest.approx(1.0, rel=1e-6)
 
@@ -107,15 +108,12 @@ def test_likes_are_actions_too(db):
 
     actions = likes_as_actions(db, "u_1", now=NOW)
 
-    assert actions == [
-        {
-            "track_id": "tr_1",
-            "artist_id": "ar_1",
-            "kind": "like",
-            "age_days": pytest.approx(3.0, rel=1e-6),
-            "seconds": 0,
-        }
-    ]
+    assert len(actions) == 1
+    assert actions[0]["track_id"] == "tr_1"
+    assert actions[0]["artist_id"] == "1"
+    assert actions[0]["kind"] == "like"
+    assert actions[0]["age_days"] == pytest.approx(3.0, rel=1e-6)
+    assert actions[0]["seconds"] == 0
 
 
 def test_broken_timestamp_does_not_crash(db):

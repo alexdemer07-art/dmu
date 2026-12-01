@@ -254,11 +254,27 @@ def order_wave(
         False: prepare(c for c in given if not c.get("familiar")),
     }
 
+    # Сильнейший кандидат задаёт первый слот: волна должна открываться лучшим
+    # треком, а не тем, что случайно выпало из шаблона 40/60. Доли при этом не
+    # меняются — двигаем один элемент, а не всю раскладку.
+    best = None
+    best_familiar = None
+    for flag in (True, False):
+        if pools[flag]:
+            candidate = pools[flag][0]
+            if best is None or _sort_key(candidate) < _sort_key(best):
+                best, best_familiar = candidate, flag
+
+    slots = _slots(limit, familiar_target)
+    if best is not None and slots and slots[0] != best_familiar and best_familiar in slots:
+        slots.remove(best_familiar)
+        slots.insert(0, best_familiar)
+
     state = {"counts": {}, "last": None, "max_per_artist": max_per_artist}
     out: list[dict] = []
     last_tags: set[str] = set()
 
-    for want_familiar in _slots(limit, familiar_target):
+    for want_familiar in slots:
         candidate = _pick(pools[want_familiar], state, want_tags=last_tags, lookahead=lookahead)
         if candidate is None:
             candidate = _pick(pools[not want_familiar], state, want_tags=last_tags, lookahead=lookahead)
