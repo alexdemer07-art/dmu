@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from app import scripts_users, users
+from app import scripts_users, sessions, users
 from app.config import Settings
 from app.db import connect, init_db
 from app.security import decrypt_secret, load_key, verify_password
@@ -146,3 +146,24 @@ def test_remove_deletes_the_user_and_their_data(cli):
         assert users.user_by_username(conn, "dasha") is None
         plays = conn.execute("SELECT COUNT(*) AS n FROM plays").fetchone()["n"]
     assert plays == 0, "прослушивания уходят вместе с пользователем (ON DELETE CASCADE)"
+
+
+def test_kick_closes_sessions_without_touching_password(cli, capsys):
+    """Потерянное устройство: доступ закрываем, пароль не трогаем."""
+    with connect(cli.db_path) as conn:
+        row = users.user_by_username(conn, USER)
+        sessions.create_session(conn, row["id"])
+        sessions.create_session(conn, row["id"])
+        sessions.create_session(conn, row["id"])
+        before = conn.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()["n"]
+
+    assert before == 3
+    assert scripts_users.main(["kick", USER]) == 0
+
+    out = capsys.readouterr().out
+    assert "3" in out
+    with connect(cli.db_path) as conn:
+        after = conn.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()["n"]
+        stored = users.user_by_username(conn, USER)
+    assert after == 0
+    assert decrypt_secret(load_key(SECRET), stored["subsonic_password_enc"], stored["key_version"]) == PASSWORD

@@ -6,6 +6,7 @@
     .venv/bin/python -m app.scripts_users add dasha
     .venv/bin/python -m app.scripts_users passwd dasha
     .venv/bin/python -m app.scripts_users disable dasha
+    .venv/bin/python -m app.scripts_users kick dasha
     .venv/bin/python -m app.scripts_users remove dasha
 
 Почему отдельный CLI, а не кнопки в вебе: добавление учётки — редкое действие
@@ -149,6 +150,22 @@ def cmd_passwd(args) -> int:
     return 0
 
 
+def cmd_kick(args) -> int:
+    """Выкидывает все живые сессии человека, не меняя пароль.
+
+    Нужно, когда устройство потерялось: `passwd` тоже рвёт сессии, но менять
+    пароль на телефоне в этот момент — лишняя работа, а доступа быть не должно.
+    """
+    settings = load_settings()
+    with connect(settings.db_path) as conn:
+        row = _by_name(conn, args.username)
+        removed = conn.execute(
+            "DELETE FROM sessions WHERE user_id = ?", (row["id"],)
+        ).rowcount
+    print(f"{args.username}: закрыто сессий {removed}")
+    return 0
+
+
 def cmd_disable(args) -> int:
     settings = load_settings()
     with connect(settings.db_path) as conn:
@@ -208,6 +225,10 @@ def main(argv: list[str] | None = None) -> int:
     p_pass.add_argument("username")
     p_pass.add_argument("--password", default=None, help="не задан — сгенерируем")
     p_pass.set_defaults(func=cmd_passwd)
+
+    p_kick = sub.add_parser("kick", help="выкинуть все сессии человека")
+    p_kick.add_argument("username")
+    p_kick.set_defaults(func=cmd_kick)
 
     p_dis = sub.add_parser("disable", help="закрыть вход и сбросить сессии")
     p_dis.add_argument("username")

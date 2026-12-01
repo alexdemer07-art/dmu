@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 from fastapi import APIRouter, Depends, Request
 
+from .. import listens
 from ..db import connect
 from ..subsonic import SubsonicError, current_user, ok
 from ..users import Principal
@@ -59,6 +62,68 @@ def unstar(
     return ok()
 
 
+def _close_previous_phone_play(conn, request: Request, user: Principal, current_id: str) -> None:
+    """Закрывает предыдущий телефонный скробл, когда начался новый трек.
+
+    Зачем: Tempus и DSub шлют только `submission=false` («начал играть») и про
+    конец трека не сообщают вовсе. Без этой пары телефон в журнал не попадает
+    никогда — что и было видно на боевом: 34 `plays` и ноль `listens`.
+
+    Правила, чтобы не наврать в плюс:
+
+    * закрываем ровно одну строку — ту, что была до текущей, и только если её
+      ещё не закрывали (совпадение по `track_id` + `played_at`);
+    * `played_at` берём из самого скробла, а не из «сейчас»: иначе трек,
+      доигранный в 23:58, попал бы в следующий день;
+    * давность — не больше шести часов: вчерашний скробл не должен оживать
+      полноценным прослушиванием;
+    * `completed=true` не трогаем: такие уже зачтены как целый трек;
+    * повтор того же трека зачитываем только если между скроблами прошла хотя
+      бы его длительность — иначе двойной пинг на старте дал бы два трека.
+    """
+    previous = conn.execute(
+        "SELECT track_id, played_at, completed FROM plays "
+        "WHERE user_id = ? AND played_at >= datetime('now', '-6 hours') "
+        "ORDER BY id DESC LIMIT 1",
+        (user.user_id,),
+    ).fetchone()
+    if previous is None or previous["completed"]:
+        return
+
+    track = conn.execute(
+        "SELECT duration FROM tracks WHERE id = ?", (previous["track_id"],)
+    ).fetchone()
+    duration = track["duration"] if track is not None else None
+    if not duration:
+        return
+
+    if previous["track_id"] == current_id:
+        played = conn.execute(
+            "SELECT julianday('now') - julianday(?) AS gap", (previous["played_at"],)
+        ).fetchone()["gap"]
+        if played is None or played * 86400 < duration:
+            return
+
+    closed = conn.execute(
+        "SELECT 1 FROM listens WHERE user_id = ? AND track_id = ? AND played_at = ?",
+        (user.user_id, previous["track_id"], previous["played_at"]),
+    ).fetchone()
+    if closed is not None:
+        return
+
+    stamp = dt.datetime.strptime(previous["played_at"][:19], "%Y-%m-%d %H:%M:%S")
+    listens.record(
+        conn,
+        user.user_id,
+        track_id=previous["track_id"],
+        seconds=duration,
+        completed=False,
+        source=listens.SOURCE_PHONE,
+        device=listens.device_label(request.headers.get("user-agent")),
+        now=stamp.replace(tzinfo=dt.timezone.utc),
+    )
+
+
 @router.get("/scrobble.view")
 @router.get("/scrobble")
 def scrobble(
@@ -72,12 +137,33 @@ def scrobble(
         raise SubsonicError(10, "Required parameter is missing: id")
 
     with connect(request.app.state.settings.db_path) as conn:
-        exists = conn.execute("SELECT 1 FROM tracks WHERE id = ?", (id,)).fetchone()
-        if exists is None:
+        found = conn.execute(
+            "SELECT duration FROM tracks WHERE id = ?", (id,)
+        ).fetchone()
+        if found is None:
             raise SubsonicError(70, f"Song not found: {id}")
+        # Сначала закрываем предыдущий трек — до вставки текущего, иначе
+        # «предыдущей» окажется та же самая строка.
+        if not submission:
+            _close_previous_phone_play(conn, request, user, id)
         conn.execute(
             "INSERT INTO plays(user_id, track_id, completed) VALUES(?, ?, ?)",
             (user.user_id, id, 1 if submission else 0),
         )
+        # Subsonic не передаёт, сколько человек слушал, а без этого дашборд
+        # считал бы только веб. `submission=true` — «трек доигран», поэтому
+        # замеряем его целиком по длительности из каталога. Скип на 80 %
+        # зачтётся как полный трек: это верхняя оценка, и она названа вслух
+        # в дизайне. Трек без длительности не угадываем — не пишем вовсе.
+        if submission and found["duration"]:
+            listens.record(
+                conn,
+                user.user_id,
+                track_id=id,
+                seconds=found["duration"],
+                completed=True,
+                source=listens.SOURCE_PHONE,
+                device=listens.device_label(request.headers.get("user-agent")),
+            )
 
     return ok()

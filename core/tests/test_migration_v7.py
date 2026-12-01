@@ -67,7 +67,7 @@ def migrated_db(tmp_path) -> Path:
 def test_v6_to_v7_creates_source_streams(migrated_db):
     with connect(migrated_db) as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert version == SCHEMA_VERSION == 7
+        assert version == SCHEMA_VERSION
         assert [row[0] for row in shape(conn, "source_streams")] == list(COLUMNS)
 
 
@@ -119,7 +119,7 @@ def test_migration_is_idempotent(migrated_db):
     init_db(migrated_db)
 
     with connect(migrated_db) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         rows = conn.execute("SELECT track_id, provider, url FROM source_streams").fetchall()
 
     assert [(row["track_id"], row["provider"], row["url"]) for row in rows] == [

@@ -29,6 +29,7 @@ import {
   warmCards,
 } from './lib.mjs';
 import { deleteFavorite, getFavorite, listFavorites, putFavorite } from './cache.mjs';
+import { createMeter } from './listen.mjs';
 
 const $ = (id) => document.getElementById(id);
 
@@ -46,6 +47,17 @@ const keyOf = trackKey;
 
 /** Ошибка, после которой нужно показать форму входа, а не тост. */
 class AuthRequired extends Error {}
+
+/**
+ * Замер прослушанного времени для дашборда владельца.
+ *
+ * Отправка нарочно «выстрелил и забыл»: замер — побочный эффект, и его сбой
+ * не должен ни показывать тост, ни останавливать музыку. Считается только
+ * реально проигранное медиавремя, а не открытая вкладка (см. `listen.mjs`).
+ */
+const meter = createMeter({
+  send: (packet) => api('listens', { method: 'POST', body: packet }).catch(() => {}),
+});
 
 async function api(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
@@ -581,6 +593,15 @@ function clearObjectUrl() {
 // Уход со страницы — последняя точка, где старый blob ещё можно освободить.
 window.addEventListener('beforeunload', clearObjectUrl);
 
+// И последняя точка, где можно отдать накопленный замер. `pagehide` вызывается
+// и при закрытии вкладки, и при уходе в фон на телефоне; `keepalive` запроса
+// здесь не нужен — обычный fetch успевает уйти до выгрузки на практике, а его
+// потеря в худшем случае стоит нескольких секунд статистики.
+window.addEventListener('pagehide', () => {
+  meter.pause();
+  meter.flush();
+});
+
 function showPlayer(item) {
   $('player').classList.add('on');
   $('ptitle').textContent = item.title;
@@ -606,6 +627,8 @@ function subtitleNow(item) {
  */
 async function startTrack(item) {
   current = item;
+  // Новый трек — новый замер: остаток предыдущего уходит с его же id.
+  meter.switchTo(item?.id);
   showPlayer(item);
   clearObjectUrl();
   stopWarm();
@@ -694,6 +717,9 @@ async function prepareFull(item) {
   try {
     const card = await api('play', { method: 'POST', body: trackCard(item) });
     if (current !== item) return;
+    // Сервер дал настоящий id каталога: накопленное переезжает на него, чтобы
+    // трек из поиска (id Deezer) попал в топ с человеческим названием.
+    meter.retarget(card?.track_id);
     const url = streamUrl(card);
     if (!url) throw new Error('сервер не дал адрес трека');
     swapWhenReady(item, url);
@@ -764,6 +790,9 @@ async function playStream(item, reason = '') {
   try {
     const card = await api('play', { method: 'POST', body: trackCard(item) });
     if (current !== item) return;
+    // Сервер дал настоящий id каталога: накопленное переезжает на него, чтобы
+    // трек из поиска (id Deezer) попал в топ с человеческим названием.
+    meter.retarget(card?.track_id);
     const url = streamUrl(card);
     if (!url) throw new Error('сервер не дал адрес трека');
     $('psub').textContent = subtitleNow(item);
@@ -801,12 +830,23 @@ function next() {
 audio.addEventListener('timeupdate', () => {
   if (!audio.duration) return;
   $('pbar').style.width = `${(audio.currentTime / audio.duration) * 100}%`;
+  // Счётчик прослушанного: `timeupdate` — единственный равномерный источник
+  // позиции, которая двигается только когда звук реально идёт.
+  meter.tick(audio.currentTime);
 });
 audio.addEventListener('ended', () => {
   // Превью кончилось, а полный трек всё ещё не готов. Пробуем его напрямую:
   // повторный `playStream` сработает из кэша сервера, если поиск уже закончился.
   // Если и это не выйдет — сработает откат на перезапуск превью, а следующий
   // `ended` уже уйдёт на следующий трек: цикла нет.
+  const stage = audio.dataset.stage;
+  if (stage === 'stream' || stage === 'local') {
+    // Доигранный трек — завершённое прослушивание. Превью таким не считается:
+    // 30 секунд отрывка не значат «человек дослушал песню».
+    meter.end(true);
+  } else {
+    meter.pause();
+  }
   if (warm) {
     stopWarm();
     playStream(current, 'превью кончилось');
@@ -826,9 +866,14 @@ audio.addEventListener('error', () => {
 });
 audio.addEventListener('pause', () => {
   $('ptoggle').textContent = '▶';
+  // Остановились — закрываем то, что успели прослушать: держать замер в памяти
+  // значит потерять его при закрытии вкладки.
+  meter.pause();
+  meter.flush();
 });
 audio.addEventListener('play', () => {
   $('ptoggle').textContent = '⏸';
+  meter.play(audio.currentTime);
 });
 
 $('ptoggle').addEventListener('click', () => {

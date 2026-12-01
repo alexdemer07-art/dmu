@@ -33,6 +33,11 @@ DEFAULT_REST_LOGIN_WINDOW = DEFAULT_LOGIN_WINDOW
 # обновлений за пять минут хватает с запасом, а скрипт такой лимит не переживёт.
 DEFAULT_WAVE_LIMIT = 60
 DEFAULT_WAVE_WINDOW = 300
+# Замеры прослушивания: клиент шлёт пакет раз в 30 секунд, то есть два в минуту.
+# Сто двадцать — это шестидесятикратный запас, но он ловит цикл «пришли 5000
+# пакетов и нарисуй себе тысячу часов» без всякой логики в базе.
+DEFAULT_LISTEN_LIMIT = 120
+DEFAULT_LISTEN_WINDOW = 60
 
 # Кому можно верить в `X-Forwarded-For`. Заголовок подделывается кем угодно,
 # поэтому читаем его только когда запрос пришёл от нашего же прокси: Caddy на
@@ -111,6 +116,8 @@ class AttemptLimiter:
 
 
 __all__ = [
+    "DEFAULT_LISTEN_LIMIT",
+    "DEFAULT_LISTEN_WINDOW",
     "DEFAULT_LOGIN_LIMIT",
     "DEFAULT_LOGIN_WINDOW",
     "DEFAULT_REGISTER_LIMIT",

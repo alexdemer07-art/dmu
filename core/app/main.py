@@ -10,7 +10,7 @@ import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -30,9 +30,12 @@ mimetypes.add_type("application/vnd.android.package-archive", ".apk", strict=Tru
 from .config import Settings, load_settings
 from . import covers
 from .csrf import CsrfError
-from .db import init_db
+from .db import connect, init_db
+from .listens import prune as prune_listens
 from .wave import prune_plays
 from .limits import (
+    DEFAULT_LISTEN_LIMIT,
+    DEFAULT_LISTEN_WINDOW,
     DEFAULT_LOGIN_LIMIT,
     DEFAULT_LOGIN_WINDOW,
     DEFAULT_REGISTER_LIMIT,
@@ -57,6 +60,7 @@ from .routes import (
     preview,
     rtc,
     system,
+    usage,
 )
 from .subsonic import SERVER_VERSION, SubsonicError, error_response, make_auth_dependency
 from .users import bootstrap_user
@@ -80,6 +84,16 @@ async def _lifespan(app: FastAPI):
             logger.info("чистка plays: удалено %s старых записей", removed)
     except Exception as exc:  # noqa: BLE001 — чистка не повод не подниматься
         logger.warning("чистка plays не удалась: %s", type(exc).__name__)
+    try:
+        # Журнал прослушиваний чистится тут же: рестарт — единственный момент,
+        # когда приложение точно не занято запросами. Между рестартами работает
+        # ленивая чистка при каждой записи (`listens.record`).
+        with connect(app.state.settings.db_path) as conn:
+            dropped = prune_listens(conn)
+        if dropped:
+            logger.info("чистка listens: удалено %s старых записей", dropped)
+    except Exception as exc:  # noqa: BLE001 — и это тоже не повод не подниматься
+        logger.warning("чистка listens не удалась: %s", type(exc).__name__)
     try:
         yield
     finally:
@@ -114,6 +128,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Волна делает до десятка запросов в Deezer на холодном кэше: без счётчика
     # один кривой клиент выедает лимиты каталога и терпение VPS.
     app.state.wave_limiter = AttemptLimiter(DEFAULT_WAVE_LIMIT, DEFAULT_WAVE_WINDOW)
+    # Замеры: честному клиенту нужно 2 пакета в минуту, остальное — попытка
+    # нарисовать себе статистику. Считаем по пользователю, а не по IP: IP мы
+    # вообще не храним.
+    app.state.listen_limiter = AttemptLimiter(DEFAULT_LISTEN_LIMIT, DEFAULT_LISTEN_WINDOW)
     require_auth = make_auth_dependency(settings)
     protected = [Depends(require_auth)]
 
@@ -172,6 +190,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(preview.router, prefix="/api", dependencies=protected)
     # Сигналинг WebRTC: медиа не проходит через сервер, но SDP/ICE — да.
     app.include_router(rtc.router, prefix="/api", dependencies=protected)
+    # Замеры прослушивания (любой вошедший) и сводка дашборда (только владелец).
+    app.include_router(usage.router, prefix="/api", dependencies=protected)
     # Вход, выход и регистрация — единственные открытые роуты `/api`:
     # без них войти нечем. Внутри `/auth/*` сам решает, когда нужен CSRF.
     app.include_router(auth.router, prefix="/api")
@@ -199,6 +219,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 media_type="text/javascript",
                 headers={"Cache-Control": "no-cache"},
             )
+
+        @app.get("/admin")
+        def admin_page() -> object:
+            """Дашборд владельца. Разметка открыта, данные — за API.
+
+            Страницу не прячем за проверку сессии: без неё человек, у которого
+            cookie протухла, получил бы 403 на весь документ и не увидел бы
+            ссылку «войди». Цифры отдаёт только `/api/admin/stats`.
+            """
+            page = web_dir / "admin.html"
+            if not page.is_file():
+                raise HTTPException(status_code=404, detail="admin.html не найден")
+            return FileResponse(page, media_type="text/html")
 
         app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
     else:

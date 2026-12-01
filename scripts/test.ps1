@@ -29,6 +29,8 @@ try {
 Write-Host '=== js syntax of web assets' -ForegroundColor Cyan
 & node --check (Join-Path $root 'core\web\lib.mjs')
 & node --check (Join-Path $root 'core\web\app.mjs')
+& node --check (Join-Path $root 'core\web\listen.mjs')
+& node --check (Join-Path $root 'core\web\admin.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'js syntax check failed' }
 
 Write-Host 'all tests passed' -ForegroundColor Green

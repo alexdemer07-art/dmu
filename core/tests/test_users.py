@@ -263,6 +263,22 @@ def test_password_change_keeps_both_secrets_in_sync(settings, secret_key):
     assert code(client.get("/rest/ping.view", params=params())) == 40
 
 
+def test_password_change_revokes_live_sessions(settings, secret_key):
+    """Смена пароля выкидывает всех: иначе утёкший пароль «менять» бесполезно."""
+    client = TestClient(create_app(settings), base_url="https://testserver")
+    login = client.post("/api/auth/login", json={"username": USER, "password": PASSWORD})
+    assert login.status_code == 200
+    assert client.get("/api/likes").status_code == 200, "сессия работает до смены"
+
+    with connect(settings.db_path) as conn:
+        set_password(conn, load_key(secret_key), OWNER_ID, "новый-пароль")
+
+    after = client.get("/api/likes")
+    body = after.json()["subsonic-response"]
+    assert body["status"] == "failed"
+    assert body["error"]["code"] in (10, 40)
+
+
 def test_disable_takes_effect_without_restart(client, settings):
     """Отключение проверяется до кеша пароля: успешный вход его не обходит."""
     assert client.get("/rest/ping.view", params=params()).json()["subsonic-response"][

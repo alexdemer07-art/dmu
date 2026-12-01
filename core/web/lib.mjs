@@ -48,6 +48,8 @@ export const SHELL_PATHS = Object.freeze([
   '/lib.mjs',
   // `app.mjs` импортирует `cache.mjs`: без него в офлайне страница пустая.
   '/cache.mjs',
+  // Счётчик прослушанного: его отсутствие ломает импорт всего `app.mjs`.
+  '/listen.mjs',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

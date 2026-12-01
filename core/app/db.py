@@ -275,9 +275,32 @@ _SOURCE_STREAM_TABLES = "".join(
     statement.strip() + ";\n" for statement in _SOURCE_STREAM_STATEMENTS
 )
 
-SCHEMA = SCHEMA + "\n" + _SOURCE_STREAM_TABLES
+# Журнал прослушиваний: сколько человек реально проиграл, а не что играло.
+# `plays` кормит волну и живёт 180 дней, здесь — только время и его источник,
+# 30 дней. `track_id` без внешнего ключа намеренно: замер должен пережить
+# трек, которого ещё нет в каталоге (веб играет превью до резолва).
+_LISTEN_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS listens (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        track_id   TEXT,
+        played_at  TEXT NOT NULL DEFAULT (datetime('now')),
+        seconds    INTEGER NOT NULL,
+        completed  INTEGER NOT NULL DEFAULT 0,
+        source     TEXT NOT NULL,                        -- web | phone
+        device     TEXT                                  -- метка из UA: Android, Windows…
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_listens_user_time ON listens(user_id, played_at)",
+    "CREATE INDEX IF NOT EXISTS idx_listens_time ON listens(played_at)",
+)
 
-SCHEMA_VERSION = 7
+_LISTEN_TABLES = "".join(statement.strip() + ";\n" for statement in _LISTEN_STATEMENTS)
+
+SCHEMA = SCHEMA + "\n" + _SOURCE_STREAM_TABLES + _LISTEN_TABLES
+
+SCHEMA_VERSION = 8
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -713,6 +736,9 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     # v6 → v7: кэш прямых ссылок. Шаг идемпотентен (`IF NOT EXISTS`), поэтому
     # повтор после откатанного `user_version` ничего не ломает: кэш не данные.
     7: list(_SOURCE_STREAM_STATEMENTS),
+    # v7 → v8: журнал прослушиваний для дашборда. Шаги идемпотентны, данные
+    # `plays` не трогаются: у волны свой срок жизни и своя таблица.
+    8: list(_LISTEN_STATEMENTS),
 }
 
 

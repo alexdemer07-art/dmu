@@ -63,7 +63,31 @@ def test_all_files_referenced_by_html_exist():
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     assert "app.mjs" in html, "app.mjs не подключён в index.html"
 
-    for name in ("app.mjs", "lib.mjs"):
+    for name in ("app.mjs", "lib.mjs", "listen.mjs"):
+        path = WEB_DIR / name
+        assert path.is_file(), f"{name} отсутствует"
+        assert path.stat().st_size > 0, f"{name} пустой"
+
+
+def test_admin_page_is_served(client):
+    """Дашборд — тот же сервис, отдельным путём: без DNS и нового сертификата."""
+    response = client.get("/admin")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "/admin.mjs" in response.text
+    assert "<title>" in response.text
+
+
+def test_admin_assets_are_served(client):
+    for path in ("/admin.mjs", "/listen.mjs"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert "javascript" in response.headers["content-type"], path
+
+
+def test_admin_assets_exist():
+    for name in ("admin.html", "admin.mjs", "listen.mjs"):
         path = WEB_DIR / name
         assert path.is_file(), f"{name} отсутствует"
         assert path.stat().st_size > 0, f"{name} пустой"

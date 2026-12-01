@@ -108,6 +108,10 @@ def create_user(
 def set_password(conn: sqlite3.Connection, key: bytes, user_id: str, password: str) -> None:
     """Меняет пароль: и хеш для веба, и шифр для Subsonic-клиентов.
 
+    Заодно рвёт живые сессии: пароль меняют в том числе тогда, когда он мог
+    утечь, и оставлять после этого рабочими старые cookie — значит не поменять
+    ничего. Смена пароля обязана выкидывать всех, кто вошёл со старым.
+
     Молча «ничего не обновить» нельзя: опечатка в id пользователя выглядела бы
     как успешная смена пароля, а вход остался бы старым.
     """
@@ -120,6 +124,7 @@ def set_password(conn: sqlite3.Connection, key: bytes, user_id: str, password: s
     )
     if cursor.rowcount == 0:
         raise ValueError(f"пользователь {user_id!r} не найден: пароль не изменён")
+    conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
 
 def check_initial_password(settings: Settings) -> None:

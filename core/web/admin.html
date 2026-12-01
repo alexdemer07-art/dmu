@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Страница не для поисковиков: в ней личная статистика семьи. -->
+    <meta name="robots" content="noindex" />
+    <title>Dmu — кто слушает</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0e13;
+        --panel: #141a22;
+        --panel2: #1b232d;
+        --text: #e6edf3;
+        --muted: #8b98a5;
+        --line: #232c37;
+        --accent: #6ee7b7;
+        --accent2: #60a5fa;
+        --warn: #fbbf24;
+        --bad: #f87171;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        padding: 20px clamp(12px, 4vw, 40px) 60px;
+        max-width: 1180px;
+        margin: 0 auto;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 18px;
+      }
+      h1 { font-size: 20px; margin: 0; letter-spacing: 0.2px; }
+      h1 span { color: var(--accent); }
+      .meta { color: var(--muted); font-size: 13px; display: flex; gap: 10px; align-items: center; }
+      button {
+        background: var(--panel2);
+        color: var(--text);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 6px 12px;
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button:hover { border-color: var(--accent); }
+      .notice {
+        border: 1px solid var(--line);
+        border-left: 3px solid var(--warn);
+        background: var(--panel);
+        padding: 12px 14px;
+        border-radius: 8px;
+        margin-bottom: 16px;
+      }
+      .notice.bad { border-left-color: var(--bad); }
+      .notice a { color: var(--accent2); }
+      .kpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      .kpi {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px 16px;
+      }
+      .kpi b { display: block; font-size: 26px; font-weight: 650; margin: 2px 0 2px; }
+      .kpi small { color: var(--muted); font-size: 12.5px; }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 16px;
+        margin-bottom: 16px;
+      }
+      .panel h2 { font-size: 15px; margin: 0 0 14px; font-weight: 600; }
+      .panel h2 small { color: var(--muted); font-weight: 400; margin-left: 6px; font-size: 12.5px; }
+      .chart { display: flex; align-items: flex-end; gap: 3px; height: 120px; }
+      .bar { flex: 1; background: var(--panel2); border-radius: 3px 3px 0 0; position: relative; min-height: 2px; }
+      .bar i { display: block; position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); border-radius: 3px 3px 0 0; }
+      .chart.hours .bar i { background: var(--accent2); }
+      .axis { display: flex; gap: 3px; margin-top: 6px; color: var(--muted); font-size: 11px; }
+      .axis span { flex: 1; text-align: center; }
+      .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+      @media (max-width: 760px) { .two { grid-template-columns: 1fr; } }
+      table { width: 100%; border-collapse: collapse; font-size: 14px; }
+      th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+      th { color: var(--muted); font-weight: 500; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.4px; }
+      td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+      tr:last-child td { border-bottom: 0; }
+      .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line); margin-right: 7px; }
+      .dot.on { background: var(--accent); box-shadow: 0 0 8px rgba(110, 231, 183, 0.6); }
+      .role { color: var(--muted); font-size: 11.5px; margin-left: 6px; }
+      ol { margin: 0; padding-left: 20px; }
+      ol li { margin-bottom: 7px; }
+      ol li small { color: var(--muted); }
+      ol li em { color: var(--muted); font-style: normal; float: right; font-variant-numeric: tabular-nums; }
+      .sources { display: flex; gap: 20px; flex-wrap: wrap; }
+      .src { min-width: 150px; }
+      .src b { font-size: 22px; }
+      .src small { display: block; color: var(--muted); }
+      .empty { color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Dmu · <span>кто слушает</span></h1>
+      <div class="meta">
+        <span id="stamp">загрузка…</span>
+        <button id="refresh" type="button">обновить</button>
+      </div>
+    </header>
+
+    <div id="notice" class="notice" hidden></div>
+
+    <section class="kpis" id="kpis"></section>
+
+    <section class="panel">
+      <h2>По дням <small>минуты за 30 дней, по Москве</small></h2>
+      <div class="chart" id="days"></div>
+      <div class="axis" id="days-axis"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Когда слушают <small>минуты по часам, все пользователи</small></h2>
+      <div class="chart hours" id="hours"></div>
+      <div class="axis" id="hours-axis"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Люди</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>кто</th>
+            <th>вход</th>
+            <th>последний трек</th>
+            <th class="num">сегодня</th>
+            <th class="num">7 дней</th>
+            <th class="num">30 дней</th>
+            <th class="num">треков</th>
+            <th class="num">лайков</th>
+          </tr>
+        </thead>
+        <tbody id="people"></tbody>
+      </table>
+    </section>
+
+    <div class="two">
+      <section class="panel">
+        <h2>Топ артистов <small>30 дней</small></h2>
+        <ol id="artists"></ol>
+      </section>
+      <section class="panel">
+        <h2>Топ треков <small>30 дней</small></h2>
+        <ol id="tracks"></ol>
+      </section>
+    </div>
+
+    <section class="panel">
+      <h2>Откуда слушают <small>30 дней</small></h2>
+      <div class="sources" id="sources"></div>
+    </section>
+
+    <script type="module" src="/admin.mjs"></script>
+  </body>
+</html>
