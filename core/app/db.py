@@ -321,18 +321,9 @@ _RECOMMEND_TABLE_STATEMENTS = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_dislikes_track ON dislikes(track_id)",
-    # Живая сессия волны: состояние целиком одной строкой JSON. Одна строка на
-    # человека, старше четырёх часов не читается. Отдельные колонки под якорь и
-    # штрафы не нужны: их никто не выбирает SQL-ом, а форму состояния ещё
-    # придётся менять.
-    """
-    CREATE TABLE IF NOT EXISTS wave_sessions (
-        user_id    TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-        state      TEXT NOT NULL,
-        started_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    )
-    """,
+    # Живой сессии здесь нет намеренно: она не хранится, а каждый раз выводится
+    # из `listens` за последние четыре часа. Так нет записи на каждый скроббл,
+    # нет расхождения состояния между вебом и телефоном и нечего чистить.
 )
 
 _RECOMMEND_TABLES = "".join(

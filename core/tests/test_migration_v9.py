@@ -51,14 +51,24 @@ def migrated_db(tmp_path) -> Path:
 def test_v8_to_v9_adds_recommendation_tables(migrated_db):
     with connect(migrated_db) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 9
-        for table in ("artist_tags", "dislikes", "wave_sessions"):
+        for table in ("artist_tags", "dislikes"):
             assert shape(conn, table), f"нет таблицы {table}"
 
 
 def test_shapes_match_fresh_schema(migrated_db, fresh_db):
     with connect(migrated_db) as old, connect(fresh_db) as new:
-        for table in ("artist_tags", "dislikes", "wave_sessions"):
+        for table in ("artist_tags", "dislikes"):
             assert shape(old, table) == shape(new, table), table
+
+
+def test_session_table_is_deliberately_absent(migrated_db):
+    """Сессия выводится из `listens`, а не хранится: отдельной таблицы нет."""
+    with connect(migrated_db) as conn:
+        names = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+    assert "wave_sessions" not in names
 
 
 def test_existing_data_survives_the_migration(migrated_db):
@@ -91,28 +101,6 @@ def test_dislike_dies_with_track_and_with_user(migrated_db):
         conn.execute("INSERT INTO dislikes(user_id, track_id) VALUES('u_owner', ?)", (existing,))
         conn.execute("DELETE FROM users WHERE id = 'u_owner'")
         assert conn.execute("SELECT COUNT(*) FROM dislikes").fetchone()[0] == 0
-        conn.rollback()
-
-
-def test_session_is_one_row_per_user_and_json_survives(migrated_db):
-    with connect(migrated_db) as conn:
-        pk = [row[1] for row in conn.execute("PRAGMA table_info(wave_sessions)") if row[5]]
-        assert pk == ["user_id"]
-
-        state = {"anchor": "tr_1", "boosts": {"artist:ar_1": 0.3}, "skips": []}
-        conn.execute(
-            "INSERT INTO wave_sessions(user_id, state) VALUES(?, ?)",
-            ("u_owner", json.dumps(state)),
-        )
-        stored = conn.execute(
-            "SELECT state FROM wave_sessions WHERE user_id = 'u_owner'"
-        ).fetchone()["state"]
-        assert json.loads(stored) == state
-
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute(
-                "INSERT INTO wave_sessions(user_id, state) VALUES('u_owner', '{}')"
-            )
         conn.rollback()
 
 

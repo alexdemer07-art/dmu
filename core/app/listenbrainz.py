@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -26,6 +27,7 @@ from typing import Any
 import httpx
 
 from . import catalog
+from .db import connect
 
 log = logging.getLogger("dmu.listenbrainz")
 
@@ -50,6 +52,14 @@ SIMILAR_TTL = 24 * 3600
 
 # Пауза между запросами к MusicBrainz. Тесты ставят 0 и подменяют `_wait`.
 MIN_INTERVAL = 1.0
+
+# Метки жанров: до десяти на артиста, дальше идут совсем редкие.
+MAX_TAGS = 10
+# Фоновый добор: пачка артистов за прогон и пауза между прогонами. Первый запуск
+# отложен, чтобы старт сервиса не воевал с первым запросом человека.
+TAGS_BATCH = 10
+TAGS_FIRST_DELAY = 120.0
+TAGS_INTERVAL = 60.0
 
 _last_call = 0.0
 _gate = asyncio.Lock()
@@ -209,11 +219,138 @@ async def similar_artists(db_path: Path, name: str, limit: int = 5) -> list[dict
     return items[:limit]
 
 
+# --- метки жанров ----------------------------------------------------------
+
+
+def _load_tags(raw: Any) -> list[str]:
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return [str(name) for name in data] if isinstance(data, list) else []
+
+
+def read_tags(db_path: Path, artist_id: str) -> list[str]:
+    """Метки, уже лежащие в базе. Пусто — значит, ещё не спрашивали."""
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT tags FROM artist_tags WHERE artist_id = ?", (artist_id,)
+        ).fetchone()
+    return _load_tags(row["tags"]) if row is not None else []
+
+
+def _store_tags(db_path: Path, artist_id: str, tags: list[str]) -> None:
+    with connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO artist_tags(artist_id, tags) VALUES(?, ?) "
+            "ON CONFLICT(artist_id) DO UPDATE SET tags = excluded.tags, "
+            "fetched_at = datetime('now')",
+            (artist_id, json.dumps(tags, ensure_ascii=False)),
+        )
+
+
+async def artist_tags(db_path: Path, artist_id: str, name: str) -> list[str]:
+    """Метки артиста из MusicBrainz, с запоминанием ответа.
+
+    Пустой список — тоже ответ, и он запоминается: у нишевого артиста жанра
+    просто нет, а второй раз ходить за этим незачем. А вот сбой сети не
+    запоминается никогда — иначе один таймаут навсегда оставил бы артиста без
+    меток.
+    """
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT tags FROM artist_tags WHERE artist_id = ?", (artist_id,)
+        ).fetchone()
+    if row is not None:
+        return _load_tags(row["tags"])
+
+    mbid = await artist_mbid(db_path, name)
+    if not mbid:
+        _store_tags(db_path, artist_id, [])
+        return []
+
+    await _throttle()
+    payload = await _get_json(
+        f"{MUSICBRAINZ}/artist/{mbid}", {"inc": "tags", "fmt": "json"}
+    )
+    if not isinstance(payload, dict):
+        return []  # сбой: не запоминаем, попробуем в следующий раз
+
+    raw = [entry for entry in (payload.get("tags") or []) if isinstance(entry, dict)]
+    raw.sort(key=lambda entry: -int(entry.get("count") or 0))
+    tags = [str(entry["name"]) for entry in raw[:MAX_TAGS] if entry.get("name")]
+    _store_tags(db_path, artist_id, tags)
+    return tags
+
+
+async def resolve_missing(db_path: Path, limit: int = TAGS_BATCH) -> int:
+    """Добирает метки артистам, у которых их ещё нет. Возвращает, скольким успели.
+
+    Порядок — по любви: сначала те, кого человек лайкал чаще. Нишевый артист с
+    одним лайком подождёт, а топ-10 библиотеки получит метки в первую минуту.
+    """
+    with connect(db_path) as conn:
+        rows = list(
+            conn.execute(
+                """
+                SELECT a.id, a.name
+                  FROM artists a
+                  LEFT JOIN artist_tags t ON t.artist_id = a.id
+                 WHERE t.artist_id IS NULL
+                 ORDER BY (
+                     SELECT COUNT(*) FROM likes l
+                       JOIN tracks tr ON tr.id = l.track_id
+                      WHERE tr.artist_id = a.id
+                 ) DESC, a.created_at
+                 LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            )
+        )
+
+    for row in rows:
+        try:
+            await artist_tags(db_path, row["id"], row["name"])
+        except Exception as exc:  # noqa: BLE001 — один артист не рушит прогон
+            log.warning("метки: %s не получены: %s", row["id"], type(exc).__name__)
+
+    return len(rows)
+
+
+async def tags_loop(
+    db_path: Path,
+    *,
+    first_delay: float = TAGS_FIRST_DELAY,
+    interval: float = TAGS_INTERVAL,
+    batch: int = TAGS_BATCH,
+) -> None:
+    """Фоновый добор меток. Отменяется штатно, исключения не глушит молча."""
+    await _wait(first_delay)
+    while True:
+        try:
+            done = await resolve_missing(db_path, batch)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — фон не должен падать от одного сбоя
+            log.warning("метки: прогон не удался: %s", type(exc).__name__)
+            done = 0
+        # Пустой прогон — значит, всё, что могли, добрали: ждём вдвое дольше.
+        await _wait(interval if done else interval * 2)
+
+
 __all__ = [
     "ALGORITHM",
+    "MAX_TAGS",
     "MIN_INTERVAL",
     "MUSICBRAINZ",
     "SIMILAR_TTL",
+    "TAGS_BATCH",
+    "TAGS_FIRST_DELAY",
+    "TAGS_INTERVAL",
     "artist_mbid",
+    "artist_tags",
+    "read_tags",
+    "resolve_missing",
     "similar_artists",
+    "tags_loop",
 ]
