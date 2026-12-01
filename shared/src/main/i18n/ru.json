@@ -241,6 +241,7 @@
   "downloadNotificationChannelDesc": "Скачивание любимых треков для офлайна",
   "downloadNotificationPreparing": "Готовим загрузку…",
   "downloadNotificationLeft": "В очереди: {count}",
+  "libraryFavoritesEmpty": "Любимых пока нет. Поставь лайк — трек сразу пойдёт на устройство.",
   "settingsDownloadsOfFavourites": "{done} из {total} любимых",
   "settingsUpdateCheck": "Проверить обновление",
   "settingsUpdateChecking": "Проверяем обновление…",

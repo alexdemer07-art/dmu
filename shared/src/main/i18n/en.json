@@ -241,6 +241,7 @@
   "downloadNotificationChannelDesc": "Saving favourite tracks for offline",
   "downloadNotificationPreparing": "Preparing download…",
   "downloadNotificationLeft": "Queued: {count}",
+  "libraryFavoritesEmpty": "No favourites yet. Tap the heart — the track goes straight to your device.",
   "settingsDownloadsOfFavourites": "{done} of {total} favourites",
   "settingsUpdateCheck": "Check for updates",
   "settingsUpdateChecking": "Checking for updates…",

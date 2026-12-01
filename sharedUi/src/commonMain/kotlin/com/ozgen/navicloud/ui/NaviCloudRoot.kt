@@ -116,7 +116,7 @@ private data class BottomTab(
 
 private val tabs = listOf(
     BottomTab("home", Icons.Outlined.Home, Icons.Rounded.Home),
-    BottomTab("search", Icons.Outlined.Search, Icons.Rounded.Search),
+    // Поиск живёт строкой на главной: вкладка внизу была лишним экраном-посредником.
     BottomTab("library", Icons.Outlined.LibraryMusic, Icons.Rounded.LibraryMusic),
 )
 

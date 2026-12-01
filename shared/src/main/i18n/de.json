@@ -241,6 +241,7 @@
   "downloadNotificationChannelDesc": "Favoriten für offline speichern",
   "downloadNotificationPreparing": "Download wird vorbereitet…",
   "downloadNotificationLeft": "In der Warteschlange: {count}",
+  "libraryFavoritesEmpty": "Noch keine Favoriten. Tippe aufs Herz — der Titel landet sofort auf dem Gerät.",
   "settingsDownloadsOfFavourites": "{done} von {total} Favoriten",
   "settingsUpdateCheck": "Nach Updates suchen",
   "settingsUpdateChecking": "Suche nach Updates…",

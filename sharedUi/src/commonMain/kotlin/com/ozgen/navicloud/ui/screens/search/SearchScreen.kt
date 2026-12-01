@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
@@ -136,12 +137,26 @@ fun SearchScreen(navController: NavController, vm: SearchViewModel = containerVi
     val strings = LocalStrings.current
 
     Column(Modifier.fillMaxSize()) {
-        PillSearchField(
-            value = state.query,
-            onValueChange = vm::onQueryChange,
-            placeholder = strings.searchHint,
-            modifier = Modifier.padding(16.dp),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Экран открывается с главной (вкладки внизу больше нет), поэтому
+            // нужен видимый путь назад, а не только системный жест.
+            IconButton(onClick = { navController.popBackStack() }) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = strings.commonBack,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            PillSearchField(
+                value = state.query,
+                onValueChange = vm::onQueryChange,
+                placeholder = strings.searchHint,
+                modifier = Modifier.weight(1f).padding(end = 16.dp, top = 8.dp, bottom = 8.dp),
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

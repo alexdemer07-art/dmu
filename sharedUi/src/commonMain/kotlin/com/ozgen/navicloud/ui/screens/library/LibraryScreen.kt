@@ -95,7 +95,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-enum class LibraryTab { PLAYLISTS, ALBUMS, ARTISTS, SONGS, FAVORITES, DOWNLOADS }
+enum class LibraryTab { PLAYLISTS, ALBUMS, ARTISTS, SONGS, FAVORITES }
 
 @Composable
 private fun LibraryTab.label(): String {
@@ -106,7 +106,6 @@ private fun LibraryTab.label(): String {
         LibraryTab.ARTISTS -> s.libraryTabArtists
         LibraryTab.SONGS -> s.libraryTabSongs
         LibraryTab.FAVORITES -> s.libraryTabFavorites
-        LibraryTab.DOWNLOADS -> s.libraryTabDownloads
     }
 }
 
@@ -217,7 +216,6 @@ class LibraryViewModel(
                         )
                     }
                     LibraryTab.FAVORITES -> _state.value = _state.value.copy(starred = repo.starred(force))
-                    LibraryTab.DOWNLOADS -> Unit // reactive flow keeps it fresh
                 }
             }
             _state.value = _state.value.copy(loading = false)
@@ -247,18 +245,18 @@ class LibraryViewModel(
     }
 
     /**
-     * Context-aware shuffle: aktif sekme neyse ONU karıştırır.
-     * Favoriler → favoriler, İndirilenler (veya offline) → indirilenler,
-     * diğer sekmeler → tüm kütüphane (sunucudan iki aşamalı random).
+     * Context-aware shuffle: активная вкладка решает, что играть.
+     * Офлайн — только то, что на устройстве; «Любимое» — сами лайки;
+     * остальные вкладки — вся библиотека (две волны случайных).
      */
     fun shuffleAll() {
         val tab = _state.value.tab
         val offline = offlineMode.value
         when {
-            tab == LibraryTab.DOWNLOADS || offline -> {
+            offline -> {
                 val dl = downloads.value
                 if (dl.isNotEmpty()) {
-                    player.play(dl.shuffled(), context = PlaybackContext.AllSongs, contextLabel = I18n.strings.libraryTabDownloads)
+                    player.play(dl.shuffled(), context = PlaybackContext.AllSongs, contextLabel = I18n.strings.libraryTabFavorites)
                 }
             }
             tab == LibraryTab.FAVORITES -> {
@@ -601,22 +599,14 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                     }
                 }
                 LibraryTab.FAVORITES -> {
+                    // Одна вкладка вместо «Любимое» + «Скачанное»: любимое и есть
+                    // скачанное (лайк → загрузка), а расхождение видно зелёной
+                    // галочкой на каждом треке. Группировка и прогресс переехали сюда.
                     val items = remember(state.starred, q) {
                         state.starred?.songs.orEmpty()
                             .filter { q.isEmpty() || it.title.contains(q, true) || it.artist?.contains(q, true) == true }
                     }
-                    val listState = rememberLazyListState()
-                    SyncFabExpansion(listState, fabExpanded)
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
-                        items(items.size, key = { items[it].id }, contentType = { "song" }) { i ->
-                            SongItem(items[i], onClick = { vm.playSongs(items, i) })
-                        }
-                    }
-                }
-                LibraryTab.DOWNLOADS -> {
-                    val items = remember(downloads, q) {
-                        downloads.filter { q.isEmpty() || it.title.contains(q, true) || it.artist?.contains(q, true) == true }
-                    }
+                    val onDevice = remember(downloads) { downloads.map { it.id }.toHashSet() }
                     val listState = rememberLazyListState()
                     SyncFabExpansion(listState, fabExpanded)
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -637,7 +627,6 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                                 }
                             }
                         }
-                        // Group toggle
                         item(key = "group-toggle") {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -670,18 +659,26 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                                     )
                                 }
                                 items(songs.size, key = { "g-${songs[it].id}" }, contentType = { "song" }) { i ->
-                                    SongItem(songs[i], onClick = { vm.playSongs(songs, i) })
+                                    SongItem(
+                                        songs[i],
+                                        onClick = { vm.playSongs(songs, i) },
+                                        downloaded = songs[i].id in onDevice,
+                                    )
                                 }
                             }
                         } else {
                             items(items.size, key = { items[it].id }, contentType = { "song" }) { i ->
-                                SongItem(items[i], onClick = { vm.playSongs(items, i) })
+                                SongItem(
+                                    items[i],
+                                    onClick = { vm.playSongs(items, i) },
+                                    downloaded = items[i].id in onDevice,
+                                )
                             }
                         }
                         if (items.isEmpty() && active == null) {
                             item(key = "empty") {
                                 Text(
-                                    strings.libraryDownloadsEmpty,
+                                    strings.libraryFavoritesEmpty,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(24.dp),

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Favorite
@@ -82,6 +83,8 @@ fun SongItem(
     /** null = off; true/false = show equalizer bars (animating / frozen). */
     playingBars: Boolean? = null,
     barsTint: Color? = null,
+    /** Трек уже на устройстве: маленькая зелёная галочка рядом с названием. */
+    downloaded: Boolean = false,
     trailingContent: (@Composable () -> Unit)? = null,
 )  {
     val actions = LocalSongMenu.current
@@ -127,13 +130,24 @@ fun SongItem(
             }
         }
         Column(Modifier.weight(1f)) {
-            Text(
-                song.title,
-                style = MaterialTheme.typography.titleSmall,
-                color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    song.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (downloaded) {
+                    Icon(
+                        Icons.Rounded.CheckCircle,
+                        contentDescription = strings.collectionDownloaded,
+                        tint = Color(0xFF4CAF50),
+                        modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                    )
+                }
+            }
             Text(
                 listOfNotNull(song.artist, formatDuration(song.duration)).joinToString(" • "),
                 style = MaterialTheme.typography.bodySmall,

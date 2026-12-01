@@ -241,6 +241,7 @@
   "downloadNotificationChannelDesc": "Favori parçaları çevrimdışı için kaydetme",
   "downloadNotificationPreparing": "İndirme hazırlanıyor…",
   "downloadNotificationLeft": "Sırada: {count}",
+  "libraryFavoritesEmpty": "Henüz favori yok. Kalbe dokun — parça hemen cihaza iner.",
   "settingsDownloadsOfFavourites": "{total} favoriden {done} tanesi",
   "settingsUpdateCheck": "Güncellemeleri denetle",
   "settingsUpdateChecking": "Güncellemeler denetleniyor…",
