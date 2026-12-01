@@ -793,6 +793,29 @@ def test_rest_download_also_uses_the_server_source(client, monkeypatch):
     assert response.headers["location"] == SOURCE_URL
 
 
+def test_rest_stream_redirects_even_when_the_probe_hangs(client, monkeypatch):
+    """Проверка перед 302 не задерживает звук: не успела — отдаём адрес как есть.
+
+    Замер 2026-12-01: один CDN-край отвечал 25 с на первый байт. Проба с
+    общим таймаутом 10 с превращала это в ошибку вместо музыки.
+    """
+
+    async def hanging_open(url: str, headers: dict[str, str]):
+        await asyncio.sleep(5)
+        return FakeUpstream(chunks=(b"",))
+
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", hanging_open)
+    monkeypatch.setattr(player, "PROBE_TIMEOUT", 0.05)
+
+    started = time.monotonic()
+    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}, follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers["location"] == SOURCE_URL
+    assert time.monotonic() - started < 1.0, "проба держала ответ"
+
+
 def test_rest_stream_still_prefers_the_pc(client, settings, source, monkeypatch):
     """Если файл лежит на ПК, серверный источник не трогаем: это лишний поиск."""
     _give_peer_a_file(settings)

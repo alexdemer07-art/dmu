@@ -356,22 +356,35 @@ def _stream_response(upstream) -> StreamingResponse:
     )
 
 
-async def _probe(url: str, headers: dict[str, str], settings) -> str | None:
-    """Конечный адрес живого файла: открыли, убедились, закрыли.
+# Сколько ждём подтверждения ссылки перед 302. CDN отвечает первым байтом за
+# 0,1–0,3 с; дольше — это уже «сегодня медленно», и держать человека из-за
+# проверки незачем: клиент подождёт сам, у него таймаут на чтение больше.
+PROBE_TIMEOUT = 3.0
 
-    Нужен для редиректа: клиенту отдаётся адрес CDN, и сервер больше не увидит
-    ответа. Поэтому живость проверяем здесь — одним запросом на первый байт,
-    а не полным потоком. `None` — ссылка протухла, её надо разрешить заново.
+
+async def _probe(url: str, headers: dict[str, str], settings) -> tuple[str, str | None]:
+    """Проверка ссылки перед редиректом: `('alive'|'dead'|'unknown', адрес)`.
+
+    Нужна для редиректа: клиенту отдаётся адрес CDN, и сервер больше не увидит
+    ответа. Но проверка не имеет права задерживать звук — поэтому таймаут на
+    неё свой и короткий, а «не успел ответить» не равен «ссылка умерла».
+    `dead` — только явный отказ (403/404/410), тогда ссылку надо разрешить заново.
     """
-    upstream = await _follow(url, headers, settings)
     try:
-        if upstream.status_code in STALE_STATUSES:
-            return None
-        if upstream.status_code >= 400:
-            raise SubsonicError(70, f"Источник ответил {upstream.status_code}")
+        upstream = await asyncio.wait_for(
+            _follow(url, headers, settings), timeout=PROBE_TIMEOUT
+        )
+    except (TimeoutError, SubsonicError) as exc:
+        # Медленный или привередливый CDN: отдаём адрес как есть, а клиент
+        # разберётся сам. Пустая тишина из-за проверки хуже возможной ошибки.
+        log.debug("проба %s не удалась за %.1f с: %s", url, PROBE_TIMEOUT, type(exc).__name__)
+        return "unknown", cached_final(url) or url
+    try:
+        if upstream.status_code in STALE_STATUSES or upstream.status_code >= 400:
+            return "dead", None
         # Цепочка редиректов запомнена в `_follow`: отдаём конечный адрес,
         # чтобы клиент не повторял её сам на каждый байт-запрос.
-        return cached_final(url) or url
+        return "alive", cached_final(url) or url
     finally:
         await upstream.aclose()
 
@@ -393,15 +406,15 @@ async def _play_from_source(request: Request, track: str, *, redirect: bool = Fa
         # HitMo отдаёт mp3 с любого IP, поэтому байты можно отправить прямо с
         # CDN: сервер не гоняет звук через себя (это и есть E0). Заодно телефон
         # качает параллельно сколько угодно треков, не деля одну трубу VPS.
-        alive = await _probe(found.url, {"Range": "bytes=0-0"}, settings)
-        if alive is None:
+        verdict, alive = await _probe(found.url, {"Range": "bytes=0-0"}, settings)
+        if verdict == "dead":
             sources.invalidate(settings.db_path, track, found.provider)
             found = await _resolve_source(settings, track)
             if found.provider == sources.PROVIDER_HITMO:
-                alive = await _probe(found.url, {"Range": "bytes=0-0"}, settings)
+                verdict, alive = await _probe(found.url, {"Range": "bytes=0-0"}, settings)
         if alive is not None:
             log.debug(
-                "трек %s: 302 на CDN за %.2f с", track, time.monotonic() - started
+                "трек %s: 302 на CDN за %.2f с (%s)", track, time.monotonic() - started, verdict
             )
             return RedirectResponse(alive, status_code=302)
 
