@@ -36,7 +36,10 @@
 - [x] **B3. Офлайн «лайк → скачивание»** *(mobile)*: лайк → через 2 с качается; снятие лайка →
   отмена загрузки и удаление файла; снятие во время скачивания → прекращение. Плюс **сверка при
   запуске**: клиент тянет starred с сервера и докачивает недостающее (коммиты `e43e5f3`, `53f46e4`).
-- [ ] **B4. Волна**: наш `/api/wave` как radio/similar или адаптировать `ForYouMixer` под наши рекомендации.
+- [ ] **B4. Волна в клиенте — ОТДЕЛЬНАЯ СЕССИЯ.** Scope: показать наш `/api/wave` как
+  radio/similar в NaviCloud. Сервер: `/api/wave` и `getSimilarSongs2` уже есть — отдать волну в
+  Subsonic-форме (например `/rest/wave.view` со `song[]`). Клиент: `MusicRepository`,
+  `ForYouMixer`, домашний экран. Первым делом — выяснить, что уже дергает home NaviCloud.
 - [x] **B5. Брендинг и русский язык** *(mobile)*: приложение называется **DMU** (`app_name`,
   `AppInfo.NAME`), добавлен **русский** (`ru.json`, `RuStrings`, `AppLanguage.RUSSIAN`, выбор языка
   в настройках), версия **0.1.0-dmu** видна в «Настройки → О приложении» (`AppInfo.VERSION`).
@@ -70,9 +73,22 @@
 
 - [ ] **E0.** `/rest/stream` и `/rest/download`: для HitMo — **302** на прямую ссылку (клиент качает
   напрямую), для YouTube — прокси.
-- [ ] **E1.** Волна в Subsonic (`getSimilarSongs2`/radio), чтобы NaviCloud показывал «для тебя».
+- [ ] **E1.** Волна в Subsonic — отдельная сессия (вместе с B4): `getSimilarSongs2`/radio или
+  `/rest/wave.view`, чтобы NaviCloud показывал «для тебя».
 - [ ] **E2.** Убрать P2P/WebRTC/`/api/rtc/*`/`/api/network/*`/туннель/python-воркер как держатель.
 - **Не удалять:** Subsonic `/rest/*` и обратимый пароль — это нужно клиентам.
+
+## Следующая сессия: волна в клиенте
+
+Цель: на домашнем экране DMU показывать нашу «волну» (рекомендации сервера).
+- Сервер: `GET /api/wave` (Deezer-эвристика) и `/rest/getSimilarSongs2` уже есть; отдать волну
+  в Subsonic-форме — проще всего новый `/rest/wave.view` → `{song: [models.child(...)]}`.
+- Клиент: выяснить, что сейчас дергает home (`sharedUi/.../ui/screens/home`, `MusicRepository`,
+  `ForYouMixer`), и заменить/дополнить вызов на волну.
+- Проверка: на телефоне раздел «для тебя» показывает серверную волну, а не случайные/пустые.
+- Файлы: `core/app/wave.py`, `core/app/routes/{api,browsing,lists}.py`,
+  `client/shared/src/main/.../data/{MusicRepository,ForYouMixer}.kt`,
+  `client/sharedUi/src/commonMain/.../ui/screens/home/*`.
 
 ## Где нужен Demer
 

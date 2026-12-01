@@ -1,80 +1,63 @@
 # HANDOFF — Dmu
-Обновлено: 2026-12-01 · из сессии `ses_e03015a49ffe0C5sUNh0F4JDnd` «Доделать Dmu по STATUS.md»
+
+Обновлено: 2026-12-01 · состояние после сессии «DMU-клиент, русский, иконка».
 
 ## Цель
-Свой Spotify на VPS (`music.demerdxbx.ru`); конечная цель — нативное Android-приложение на форке
-**Tempus**, а не WebView-обёртка. Demer: «на телефоне ничего не работает», версия APK неизвестна.
 
-## Архитектура (кто с кем)
-- Клиенты: веб/PWA, WebView-APK `ru.demerdxbx.dmu`, Tempus (Subsonic). Телефон → Caddy (443) →
-  `172.18.0.1:8080` `dmu-core` (FastAPI+SQLite, systemd, 1 vCPU/1 ГБ, `MemoryMax=200M`).
-- `dmu-core` сам достаёт звук (`yt-dlp` на VPS + HitMo, allowlist https/домены) и отдаёт транзитом;
-  аудио на VPS не хранится (база `/home/demer/dmu/data/dmu.db`).
-- `dmu-core` → ПК-воркер по обратному SSH-туннелю `ssh -N -R 18090:127.0.0.1:8090 demer-ee`
-  (порт на VPS = `DMU_TUNNEL_PORT`); воркер отдаёт `/stream`, `/download`.
-- Воркер → `dmu-core`: `/api/network/register`, `/api/jobs/next|/{id}`, `/api/rtc/{signal,poll}`,
-  пульс 20 с; шлёт `tunnel_port`/`tunnel_url` → `peers`. Порядок: кэш → пиры → туннель → источник.
-- WebRTC: VPS только сигналинг (`offer/answer/ice`, TTL 120 с), медиа пир→пир; код `worker/rtc.py`
-  (aiortc) + `core/app/routes/rtc.py`. Воркер делает `RTCPeerConnection()` без ICE-серверов
-  (`rtc.py:630,774`) — STUN/TURN нет, P2P между NAT не проверен; на телефоне P2P нет.
-- Subsonic: `/rest/*` для Tempus; `stream`/`download` идут к держателю (ПК), при выключенном ПК —
-  в интернет-источник (`bf9acf2`). `ping` живой: `type: dmu`, serverVersion 0.1.0.
+Свой музыкальный сервис: лёгкий VPS-мозг (каталог, волна, лайки, резолв) + полноценные
+клиенты, где любимое хранится на устройстве. Сейчас курс — **мобильный клиент Android**,
+ПК отложен.
 
-## Состояние (проверяемо)
-- Прод 2026-12-01: `healthz` 200; `sw.js` → `dmu-shell-v10`; `/rest/ping.view` отвечает JSON
-  (code 40 на неверный пароль); `/dmu.apk` → 404.
-- Git `main`: последний по Dmu `0157f79` (21.11, v10); HEAD `95d4afc` — хендофф/скиллы; дерево чистое.
-- Тесты не гонялись. В диалоге последнее — 611 pytest + 52 node после `9a86523`; прошлый HANDOFF — 612+53.
-- WebView-APK: `android/wrapper/build/dmu.apk`, 12 753 Б, `versionName 1.0` (build.ps1), minSdk 24/
-  target 34, подпись `%LOCALAPPDATA%\Dmu\dmu.jks`; внутри cookie-сессия, пароля нет.
-- Tempus: 21.11 собрался (`app-tempus-debug.apk`, 29.4 МБ), но клон `%TEMP%\opencode\tempus` пуст —
-  APK нет, сборка с нуля. `adb devices` пуст; `STATUS.md` / `plan.md` / `decisions.md` отстают.
+## Состояние (проверяемое)
 
-## Как узнать версию на телефоне
-- `adb shell dumpsys package ru.demerdxbx.dmu | Select-String versionName`; пакет Tempus —
-  `adb shell pm list packages -3`. Без кабеля: Настройки → Приложения → Dmu / Tempus → «Версия».
-- Иконка `Dmu` = WebView-обёртка 1.0, `Tempus` = нативный клиент. Веб-слой отдельно:
-  `curl -s https://music.demerdxbx.ru/sw.js | findstr VERSION` → `dmu-shell-v10`.
+- **Сервер** `music.demerdxbx.ru`: `/healthz` 200; поиск `/rest/search3` ходит в живой Deezer
+  (коммит `35be0de`, задеплоено). `dmu-core` systemd на `/home/demer/dmu`, рестарт ок.
+- **Лайки аккаунта `demer`: 293.** Из них 288 импортированы из Яндекс.Музыки (без токена —
+  из авторизованной веб-сессии, `api.music.yandex.ru`; скрипт `scripts/import_yandex_likes.py`).
+- **Клиент = форк NaviCloud** (`akinozgen/navicloud`, GPL-3.0, Kotlin Multiplatform) в
+  `02_Projects/Dmu/client` (свой git, в `.gitignore` воркспейса). `:shared` — логика, `:sharedUi`
+  — UI (android/desktop), `:desktop` — Windows.
+- **Сделано в клиенте:** переименование в **DMU** (`app_name`, `AppInfo.NAME`); **русский** язык
+  (`ru.json`, `RuStrings`, `AppLanguage.RUSSIAN`, выбор в настройках); версия **0.1.0-dmu** в
+  «О приложении»; **иконка** — оранжевый призрак в наушниках (адаптивная, foreground + градиент);
+  «**лайк → скачивание**» (2 с, снятие = отмена+удаление) и **сверка любимого при запуске**
+  (докачивает недостающее).
+- **Сборки зелёные:** `:app:assembleDebug` (APK 75.5 МБ), `:desktop:compileKotlin`.
+- **APK для телефона:** `C:\Users\Demer\Downloads\DMU.apk` (debug, ставится поверх прошлого).
+- Клиентские коммиты: `e43e5f3` (like-download), `53f46e4` (sync при старте), `49843a9`
+  (DMU+RU+version), иконка — отдельным коммитом. Воркспейс: `35be0de`, `40af1d1`, `44717d0`.
 
 ## Решения и почему
-- **PWA сейчас:** оболочка в service worker, лайки в IndexedDB, офлайн-очередь, persistent
-  storage (v10) — единственное, что работает офлайн без APK.
-- **WebView-обёртка — тупик:** нет фона/локскрина/офлайна; делалась как костыль «через 40 минут».
-- **Нативный путь — форк Tempus:** чистый Subsonic-клиент, бэкенд уже покрывает нужное подмножество
-  ([tempus-contract.md](tempus-contract.md)). Пароль в APK не зашивается (zip) — cookie + `allowBackup=false`.
-- Новый APK под веб-фиксы не нужен (обёртка грузит сайт, `no-cache` в [main.py](core/app/main.py:139)).
-  Замеры VPS: YouTube 0.45→0.05 с, HitMo 0.63→0.24 с.
+
+- **Subsonic оставляем** (не вырезаем): сервер уже его отдаёт, а зрелые клиенты дают офлайн и
+  локальную библиотеку. Обратимый пароль (`subsonic_password_enc`) — цена протокола.
+- **База клиента — NaviCloud**, а не SimpMusic: одна логика (`:shared`), разные UI, уже
+  Subsonic + офлайн, GPL-3.0. SimpMusic-клон удалён.
+- **ПК отложен**: общий код компилируется; установщик соберём после мобилки (JDK 21 + libmpv-2.dll).
+- **Иконка** взята из готовой картинки Demer; свой рисовальный пайплайн — на потом.
 
 ## Открытые петли
-- **Сменить пароль:** засветился 21.11 в дампе иерархии эмулятора, `worker/.env` не менялся с 15.11.
-  `cd /home/demer/dmu && set -a; . ./.env; set +a`, `.venv/bin/python -m app.tools.passwd --user demer`;
-  обновить `DMU_PASSWORD` в `worker/.env`, перелогиниться в вебе и Tempus.
-- «Ничего не работает» не локализовано: неизвестны приложение, версия, этап (вход/звук/офлайн).
-  В Tempus вход и воспроизведение ни разу не проверены, APK отсутствует.
-- Android-раздача (`dataSync`, зарядка + Wi-Fi) — только спецификация [android/README.md](android/README.md).
-- P3: `lookup`/`availability` требуют `endpoint IS NOT NULL` (`network.py:314`, `api.py:266`),
-  хотя `tunnel_port` есть — пир без публичного адреса держателем не считается.
-- Caddy логирует `p=`/`t=` (решение 8 не сделано); статус-файлы не знают про v10/Tempus/пароль.
+
+- **Волна в клиенте** — вынесена в отдельную сессию (см. `TASKS.md` → «Следующая сессия»).
+- **E0:** `/rest/stream`/`/rest/download` — HitMo отдавать 302 на прямую ссылку, YouTube прокси.
+- **P3:** импорт лайков не идеален (28 из 316 не нашлись в Deezer) — при желании добрать.
+- **Demer-3:** сменить засветившийся пароль + `worker/.env`.
+- **Документация** (`STATUS.md`, `plan.md`, `decisions.md`, `tempus-contract.md`,
+  `android/README.md`) — устарела под v2, обновить отдельно.
 
 ## Дальше — 3 шага
-1. Определить приложение и версию на телефоне (иконка/Настройки/adb), сверить `dmu-shell-v10`, переустановить.
-2. Сменить пароль и `worker/.env`, перелогиниться; воспроизвести «ничего не работает» на конкретном
-   приложении, для APK снять `adb logcat`.
-3. Пересобрать Tempus (`.\gradlew assembleDebug`), поставить, войти (`https://music.demerdxbx.ru`,
-   `demer`), сыграть трек при выключенном ПК — проверка `/rest/stream` из источника; заиграло → форк.
 
-## Не делать заново
-- Не полировать WebView-обёртку, не пересобирать `dmu.apk` под веб-фиксы; не хостить APK на сервере
-  и не делать кнопку «Приложение для Android» — отклонено.
-- Тихое обновление самоподписанного APK невозможно (только Play Store / device-owner).
-- Не переделывать: докачку любимого, keep-alive + кэш CDN, таймаут `/rest/stream`, прогрев
-  (`POST /api/warm`, `WARM_LIMIT=3`), превью-первым (`play()` до `await`), Яндекс-импорт (лимит 60),
-  persistent storage. Старый клон Tempus не искать — пуст, нужен свежий `git clone`.
+1. **Волна в клиенте** (отдельная сессия): `/rest/wave.view` на сервере + врезка в home
+   NaviCloud (`MusicRepository`/`ForYouMixer`).
+2. **E0** на сервере: 302 для HitMo, прокси для YouTube.
+3. **ПК-сборка**: JDK 21 + `libmpv-2.dll` → Windows installer с нашими правками.
 
 ## Где копать
-- [STATUS.md](STATUS.md), [plan.md](plan.md), [decisions.md](decisions.md),
-  [tempus-contract.md](tempus-contract.md), [android/README.md](android/README.md).
-- Сервер: `core/app/routes/{media,player,network,rtc,api}.py`, `core/app/main.py`, `core/deploy/README.md`;
-  веб: `core/web/{app.mjs,lib.mjs,sw.js,index.html}`; воркер: `worker/{main,client,rtc,resolver,hitmo}.py`.
-- Деплой: `scp -r core\app core\web demer-ee:/home/demer/dmu/` + `sudo systemctl restart dmu-core`; тесты: `pwsh -File scripts/test.ps1`.
-- Полный диалог: `C:\Users\Demer\.cache\opencode\handoff\ses_e03015a49ffe0C5sUNh0F4JDnd\dialog.md`.
+
+- [TASKS.md](TASKS.md) — живой чеклист и бриф на волну.
+- Сервер: `core/app/{wave,catalog,sources}.py`, `core/app/routes/{api,browsing,lists,player}.py`.
+- Клиент: `02_Projects/Dmu/client` (`shared/.../data`, `sharedUi/.../ui`, `app`, `desktop`).
+- Скрипты: [import_yandex_likes.py](scripts/import_yandex_likes.py),
+  [make_adaptive_icon.py](scripts/make_adaptive_icon.py).
+- Деплой: `scp core/app/routes/lists.py demer-ee:/home/demer/dmu/app/routes/` + `sudo systemctl
+  restart dmu-core`; тесты: `pwsh -File scripts/test.ps1`.
