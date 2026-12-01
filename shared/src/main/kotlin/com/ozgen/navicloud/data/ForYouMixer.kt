@@ -1,6 +1,7 @@
 package com.ozgen.navicloud.data
 
 import com.ozgen.navicloud.core.model.Song
+import com.ozgen.navicloud.core.model.WaveSeed
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
 
@@ -68,8 +69,9 @@ object ForYouMixer {
 data class DailyMix(val day: String, val songs: List<Song>)
 
 /** DMU "wave" ilk paketi — mix ile aynı kadans: gün değişince yeniden istenir. */
+/** seed по умолчанию null: старые записи кэша (без поля) читаются без миграции. */
 @Serializable
-data class DailyWave(val day: String, val songs: List<Song>)
+data class DailyWave(val day: String, val songs: List<Song>, val seed: WaveSeed? = null)
 
 /** Materyalize durumunun cache gövdesi ("foryou:mixstate" anahtarı). */
 @Serializable

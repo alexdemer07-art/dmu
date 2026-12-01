@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Pause
@@ -411,6 +412,7 @@ fun PlayerSheet(
                 FullPlayerContent(
                     vm = vm,
                     starred = uiState.starred,
+                    disliked = uiState.disliked,
                     accent = accentColor,
                     statusPad = statusPad,
                     artSpace = fullArtW,
@@ -650,6 +652,7 @@ private fun MiniRow(
 private fun FullPlayerContent(
     vm: NowPlayingViewModel,
     starred: Boolean,
+    disliked: Boolean,
     accent: Color,
     statusPad: androidx.compose.ui.unit.Dp,
     artSpace: androidx.compose.ui.unit.Dp,
@@ -882,6 +885,14 @@ private fun FullPlayerContent(
                             scaleX = starScale.value
                             scaleY = starScale.value
                         },
+                    )
+                }
+                // «Не нравится» рядом с лайком: запрет на сервере, повторное нажатие снимает.
+                IconButton(onClick = { item?.song?.let { vm.toggleDislike(it) } }) {
+                    Icon(
+                        Icons.Rounded.ThumbDown,
+                        contentDescription = strings.playerDislike,
+                        tint = if (disliked) accent else Color(0xB3FFFFFF),
                     )
                 }
             }

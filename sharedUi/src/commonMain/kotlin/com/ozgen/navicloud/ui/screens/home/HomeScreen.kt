@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -45,6 +46,10 @@ import com.ozgen.navicloud.core.model.Album
 import com.ozgen.navicloud.core.model.Artist
 import com.ozgen.navicloud.core.model.HomeSection
 import com.ozgen.navicloud.core.model.Song
+import com.ozgen.navicloud.core.model.Wave
+import com.ozgen.navicloud.core.model.WaveNote
+import com.ozgen.navicloud.core.model.WaveSeed
+import com.ozgen.navicloud.core.model.waveNote
 import com.ozgen.navicloud.data.MixResult
 import com.ozgen.navicloud.data.MusicRepository
 import com.ozgen.navicloud.data.WAVE_WARM_AHEAD
@@ -88,6 +93,7 @@ data class HomeUiState(
     val rediscoverLoading: Boolean = true,
     // DMU «Волна» — бесконечное радио; первый пакет кешируется на календарный день
     val wave: List<Song> = emptyList(),
+    val waveSeed: WaveSeed? = null,
     val waveLoading: Boolean = true,
     val waveRefreshing: Boolean = false,
 )
@@ -171,10 +177,12 @@ class HomeViewModel(
      */
     private suspend fun loadWave(force: Boolean) {
         _state.update { it.copy(waveLoading = it.wave.isEmpty() && !force, waveRefreshing = force) }
-        val songs = runCatching { repo.wave(force = force) }.getOrDefault(emptyList())
+        val fetched = runCatching { repo.wave(force = force) }.getOrElse { Wave() }
         _state.update { s ->
             s.copy(
-                wave = songs.ifEmpty { s.wave },
+                wave = fetched.songs.ifEmpty { s.wave },
+                // Пустой ответ не должен стирать объяснение к уже показанному списку.
+                waveSeed = if (fetched.songs.isEmpty()) s.waveSeed else fetched.seed,
                 waveLoading = false,
                 waveRefreshing = false,
             )
@@ -221,6 +229,14 @@ private fun greeting(s: Strings): String = when (Calendar.getInstance().get(Cale
     in 12..17 -> s.homeGreetingAfternoon
     else -> s.homeGreetingEvening
 }
+
+/** Текст объяснения волны; null означает «строку не рисуем». */
+private fun waveNoteText(seed: WaveSeed?, strings: Strings): String? =
+    when (val note = waveNote(seed)) {
+        is WaveNote.Tags -> note.tags.joinToString(", ")
+        WaveNote.ChartHint -> strings.homeWaveChartHint
+        WaveNote.None -> null
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -347,6 +363,18 @@ fun HomeScreen(
                                 ) {
                                     Text(strings.commonRefresh)
                                 }
+                            }
+                            // Объяснение волны: метки жанров или честное «истории мало».
+                            // Пусто — строки нет вовсе, а не пустой отступ на её месте.
+                            waveNoteText(state.waveSeed, strings)?.let { note ->
+                                Text(
+                                    text = note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp),
+                                )
                             }
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),

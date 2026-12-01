@@ -108,10 +108,11 @@ class QueueCore(
                     music.similarSongs(context.artistId, chunk)
                         .ifEmpty { music.randomSongs(chunk) }
                 // DMU wave: keep the stream going from the last artist, then from personal history.
-                is PlaybackContext.Wave ->
-                    music.wave(chunk, seedArtistId = context.seedArtistId)
-                        .ifEmpty { music.wave(chunk) }
-                        .ifEmpty { music.randomSongs(chunk) }
+                is PlaybackContext.Wave -> {
+                    val fromSeed = music.wave(chunk, seedArtistId = context.seedArtistId).songs
+                    if (fromSeed.isNotEmpty()) fromSeed
+                    else music.wave(chunk).songs.ifEmpty { music.randomSongs(chunk) }
+                }
                 is PlaybackContext.Playlist,
                 is PlaybackContext.Genre,
                 PlaybackContext.AllSongs,

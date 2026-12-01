@@ -81,6 +81,13 @@ interface SubsonicApi {
         @Query("submission") submission: Boolean,
     ): SubsonicEnvelope
 
+    // DMU: «не нравится» — постоянный запрет трека, а не минус-лайк.
+    @GET("dislike")
+    suspend fun dislike(@Query("id") id: String): SubsonicEnvelope
+
+    @GET("undislike")
+    suspend fun undislike(@Query("id") id: String): SubsonicEnvelope
+
     @GET("getLyricsBySongId")
     suspend fun getLyricsBySongId(@Query("id") id: String): SubsonicEnvelope
 

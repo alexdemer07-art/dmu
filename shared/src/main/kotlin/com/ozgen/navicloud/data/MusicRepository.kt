@@ -9,10 +9,13 @@ import com.ozgen.navicloud.core.model.LyricsLine
 import com.ozgen.navicloud.core.model.Playlist
 import com.ozgen.navicloud.core.model.SearchResult
 import com.ozgen.navicloud.core.model.Song
+import com.ozgen.navicloud.core.model.Wave
+import com.ozgen.navicloud.core.model.WaveSeed
 import com.ozgen.navicloud.core.network.dto.AlbumDto
 import com.ozgen.navicloud.core.network.dto.ArtistDto
 import com.ozgen.navicloud.core.network.dto.PlaylistDto
 import com.ozgen.navicloud.core.network.dto.SongDto
+import com.ozgen.navicloud.core.network.dto.WaveSeedDto
 import com.ozgen.navicloud.core.network.SubsonicException
 import com.ozgen.navicloud.core.network.unwrap
 import kotlinx.coroutines.async
@@ -21,6 +24,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -70,6 +75,12 @@ private fun ArtistDto.toModel() = Artist(
     albumCount = albumCount,
     starred = starred != null,
 )
+
+/**
+ * Объяснение волны необязательно: старый сервер поле `seed` не отдаёт вовсе,
+ * а новый может отдать пустыми метками. Оба случая значат «строку не рисуем».
+ */
+internal fun WaveSeedDto.toModel() = WaveSeed(mode = mode, tags = tags)
 
 private fun PlaylistDto.toModel(currentUser: String?) = Playlist(
     id = id,
@@ -140,6 +151,9 @@ private const val TTL_STABLE = 24L * 60 * 60 * 1000
 private const val TTL_LIBRARY = 2L * 60 * 60 * 1000
 private const val TTL_SEARCH = 15L * 60 * 1000
 private const val TTL_LYRICS = 7L * 24 * 60 * 60 * 1000
+
+/** Ключ локального зеркала запретов в ApiCacheStore (без TTL: живёт до снятия). */
+private const val DISLIKE_KEY = "dislikes"
 
 /**
  * How many upcoming wave tracks we ask the server to pre-resolve. Since the source order
@@ -349,6 +363,66 @@ class MusicRepository @Inject constructor(
 
     suspend fun scrobble(songId: String, submission: Boolean) {
         runCatching { api().scrobble(songId, submission).unwrap() }
+    }
+
+    // --- «Не нравится» ---
+    // Сервер умеет только писать запрет: метода «дай мои дизлайки» в Subsonic
+    // нет. Поэтому локальная копия — единственный способ показать состояние
+    // после перезапуска, а сеть отвечает лишь за запись. Нажатие без сети не
+    // теряется: лежит в очереди до первой удачной отправки.
+
+    private val dislikeMutex = Mutex()
+
+    private suspend fun dislikeState(): DislikeState =
+        cache.get(serverPrefix() + DISLIKE_KEY)
+            ?.let { entry -> runCatching { json.decodeFromString<DislikeState>(entry.json) }.getOrNull() }
+            ?: DislikeState()
+
+    private suspend fun saveDislikeState(state: DislikeState) {
+        cache.put(
+            CachedEntry(
+                key = serverPrefix() + DISLIKE_KEY,
+                json = json.encodeToString(DislikeState.serializer(), state),
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun isDisliked(songId: String): Boolean {
+        flushPendingDislikes()
+        return songId in dislikeState().ids
+    }
+
+    /** Ставит или снимает запрет сразу локально; отправка — best effort. */
+    suspend fun setDisliked(songId: String, disliked: Boolean) {
+        dislikeMutex.withLock {
+            saveDislikeState(dislikeState().withChange(songId, disliked))
+            flushPendingLocked()
+        }
+    }
+
+    /** Дослать накопленное: зовётся при любой сетевой активности. */
+    suspend fun flushPendingDislikes() {
+        dislikeMutex.withLock { flushPendingLocked() }
+    }
+
+    private suspend fun flushPendingLocked() {
+        val state = dislikeState()
+        if (state.pending.isEmpty()) return
+        if (offline.offlineMode.first()) return
+        val client = runCatching { api() }.getOrNull() ?: return
+        var current = state
+        for (entry in state.pending) {
+            val result = runCatching {
+                if (entry.disliked) client.dislike(entry.id).unwrap()
+                else client.undislike(entry.id).unwrap()
+            }
+            // 70 = трека нет в каталоге. Повторять бессмысленно: очередь встанет навсегда.
+            val done = result.isSuccess || (result.exceptionOrNull() as? SubsonicException)?.code == 70
+            if (!done) break
+            current = current.withoutPending(entry.id, entry.disliked)
+        }
+        if (current != state) saveDislikeState(current)
     }
 
     // --- Kuyruk senkronu (cihazlar arası) ---
@@ -624,25 +698,34 @@ class MusicRepository @Inject constructor(
      * the "Refresh" button passes `force`. With a seed it is a live refill for the queue — never
      * cached, or every refill would replay yesterday's tail.
      */
-    suspend fun wave(count: Int = 30, seedArtistId: String? = null, force: Boolean = false): List<Song> {
+    suspend fun wave(count: Int = 30, seedArtistId: String? = null, force: Boolean = false): Wave {
+        // Любой запрос волны доказывает, что сеть есть: очередь запретов уходит
+        // здесь, а не по таймеру (таймер будил бы телефон зря).
+        flushPendingDislikes()
         if (!seedArtistId.isNullOrBlank()) return fetchWave(count, seedArtistId)
         val build: suspend () -> DailyWave = {
-            val songs = fetchWave(count, null)
+            val fetched = fetchWave(count, null)
             // Boş sonucu gün boyu cache'lemeyiz: Deezer bir dakika sustu diye raf gün boyu kaybolmasın.
-            if (songs.isEmpty()) throw IllegalStateException("empty wave")
-            DailyWave(ForYouMixer.todayStamp(), songs)
+            if (fetched.songs.isEmpty()) throw IllegalStateException("empty wave")
+            DailyWave(ForYouMixer.todayStamp(), fetched.songs, fetched.seed)
         }
         val cachedWave = runCatching { cached("foryou:wave", TTL_STABLE * 2, force) { build() } }
-            .getOrElse { return emptyList() }
-        if (cachedWave.day == ForYouMixer.todayStamp()) return cachedWave.songs
-        return runCatching { cached("foryou:wave", TTL_STABLE * 2, force = true) { build() }.songs }
-            .getOrDefault(cachedWave.songs)
+            .getOrElse { return Wave() }
+        if (cachedWave.day == ForYouMixer.todayStamp()) return Wave(cachedWave.songs, cachedWave.seed)
+        return runCatching {
+            val fresh = cached("foryou:wave", TTL_STABLE * 2, force = true) { build() }
+            Wave(fresh.songs, fresh.seed)
+        }.getOrDefault(Wave(cachedWave.songs, cachedWave.seed))
     }
 
-    private suspend fun fetchWave(count: Int, seedArtistId: String?): List<Song> =
+    private suspend fun fetchWave(count: Int, seedArtistId: String?): Wave =
         runCatching {
-            api().getWave(count, seedArtistId).unwrap().wave?.song.orEmpty().map { it.toModel() }
-        }.getOrDefault(emptyList())
+            val wave = api().getWave(count, seedArtistId).unwrap().wave
+            Wave(
+                songs = wave?.song.orEmpty().map { it.toModel() },
+                seed = wave?.seed?.toModel(),
+            )
+        }.getOrDefault(Wave())
 
     /** Asks the server to resolve the sources of these tracks ahead of time (best effort). */
     suspend fun warm(ids: List<String>) {

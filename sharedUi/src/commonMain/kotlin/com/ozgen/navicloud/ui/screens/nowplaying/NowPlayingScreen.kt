@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 
 data class NowPlayingUiState(
     val starred: Boolean = false,
+    val disliked: Boolean = false,
     val lyrics: Lyrics? = null,
     val lyricsLoading: Boolean = false,
 )
@@ -29,7 +30,15 @@ class NowPlayingViewModel(
     private var lyricsForSongId: String? = null
 
     fun onSongChanged(mediaId: String?, starredExtra: Boolean) {
-        _state.value = _state.value.copy(starred = starredExtra)
+        _state.value = _state.value.copy(starred = starredExtra, disliked = false)
+        // Состояние запрета читаем из локальной копии (сервер не умеет его отдавать).
+        // Пока читали, трек мог смениться, поэтому применяем только к тому же id.
+        if (mediaId != null) viewModelScope.launch {
+            val disliked = runCatching { repo.isDisliked(mediaId) }.getOrDefault(false)
+            if (player.state.value.currentTrack?.song?.id == mediaId) {
+                _state.value = _state.value.copy(disliked = disliked)
+            }
+        }
         if (mediaId != lyricsForSongId) {
             _state.value = _state.value.copy(lyrics = null)
             lyricsForSongId = null
@@ -44,6 +53,13 @@ class NowPlayingViewModel(
             if (ok) likeDownloads.onChanged(song, newValue)
             if (!ok) _state.value = _state.value.copy(starred = !newValue)
         }
+    }
+
+    /** Запрет ставится локально сразу; сеть догоняет, офлайн-нажатие не теряется. */
+    fun toggleDislike(song: Song) {
+        val newValue = !_state.value.disliked
+        _state.value = _state.value.copy(disliked = newValue)
+        viewModelScope.launch { repo.setDisliked(song.id, newValue) }
     }
 
     fun loadLyrics(song: Song) {

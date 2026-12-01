@@ -27,7 +27,7 @@ data class SubsonicResponse(
     val scanStatus: ScanStatusDto? = null,
     val similarSongs2: SongListDto? = null,
     // DMU extension: `/rest/wave` — endless radio (not part of the Subsonic spec).
-    val wave: SongListDto? = null,
+    val wave: WaveDto? = null,
     val playQueue: PlayQueueDto? = null,
 )
 
@@ -145,6 +145,33 @@ data class Starred2Dto(
 
 @Serializable
 data class SongListDto(val song: List<SongDto> = emptyList())
+
+/**
+ * DMU extension: `/rest/wave` отдаёт не только треки, но и объяснение сборки.
+ * Старый сервер поля `seed` не знает — тогда здесь null, и экран просто молчит.
+ */
+@Serializable
+data class WaveDto(
+    val song: List<SongDto> = emptyList(),
+    val seed: WaveSeedDto? = null,
+)
+
+@Serializable
+data class WaveSeedDto(
+    /** history | artist | chart — откуда взялись семена. */
+    val mode: String? = null,
+    val artists: List<WaveSeedArtistDto> = emptyList(),
+    /** Сервер пишет snake_case; значение нужно только для логов. */
+    @SerialName("chart_used") val chartUsed: Boolean = false,
+    val tags: List<String> = emptyList(),
+)
+
+@Serializable
+data class WaveSeedArtistDto(
+    val id: String = "",
+    val name: String = "",
+    val from: String? = null,
+)
 
 @Serializable
 data class TopSongsDto(val song: List<SongDto> = emptyList())

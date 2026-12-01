@@ -46,6 +46,7 @@
   "homeRadioSection": {},
   "homeRadioChip": {},
   "homeWaveSection": {},
+  "homeWaveChartHint": {},
   "homeSimilarSection": {},
   "homeRediscoverSection": {},
   "homeArtistRadioLabel": {
@@ -151,6 +152,7 @@
   "playerSleepTimer": {},
   "playerTrackInfo": {},
   "playerLyrics": {},
+  "playerDislike": {},
   "playerMute": {},
   "playerUnmute": {},
   "playerUpNext": {
