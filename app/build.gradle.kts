@@ -15,7 +15,7 @@ android {
         applicationId = "com.ozgen.navicloud"
         minSdk = 30
         targetSdk = 35
-        versionCode = 19
+        versionCode = 20
         versionName = project.version.toString()
     }
 

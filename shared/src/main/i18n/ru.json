@@ -73,6 +73,7 @@
   "libraryToggleGrouping": "Группировка",
   "libraryUnknownAlbum": "Неизвестный альбом",
   "libraryDownloadsEmpty": "Скачанного пока нет. Нажми «Скачать» на альбоме или в плейлисте.",
+  "libraryShuffleAll": "Перемешать всё",
   "loginConnectionFailed": "Не удалось подключиться",
   "loginSubtitle": "Подключение к серверу Navidrome или Subsonic",
   "loginServerName": "Имя сервера (необязательно)",

@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,8 +26,16 @@ import okhttp3.Call
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Сколько треков качаем одновременно. CDN HitMo держит 3–4 спокойно. */
+private const val WORKERS = 3
+/** Сколько раз пробуем один трек, прежде чем оставить его до следующего запуска. */
+private const val ATTEMPTS = 3
+/** Пауза между попытками: сеть «икнула» — не повод терять трек. */
+private const val RETRY_DELAY_MS = 3_000L
 
 @Singleton
 class DownloadRepository @Inject constructor(
@@ -37,7 +46,12 @@ class DownloadRepository @Inject constructor(
 ) : DownloadsPort {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<Song>(Channel.UNLIMITED)
-    private var queuedCount = 0
+
+    /**
+     * Сколько треков ещё в очереди. Счётчик общий для нескольких качалок,
+     * поэтому атомарный: раньше это был Int, и при двух воркерах он врал.
+     */
+    private val queuedCount = AtomicInteger(0)
 
     /** Отменённые треки: очередь их пропускает, а текущий запрос обрывается. */
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
@@ -63,19 +77,48 @@ class DownloadRepository @Inject constructor(
     }
 
     init {
-        scope.launch {
-            for (song in queue) {
-                if (!cancelled.contains(song.id)) {
-                    awaitAllowedNetwork(song)
+        // Три качалки, а не одна. Скачивание 293 любимых одной ниткой означало
+        // «полтора часа на экране и обрыв на 9-м треке»: сверка при запуске
+        // ставит всю очередь сразу, и каждая ошибка выкидывала трек навсегда.
+        // Теперь три параллельных погружения и по три попытки на каждый трек.
+        repeat(WORKERS) {
+            scope.launch {
+                for (song in queue) {
                     if (!cancelled.contains(song.id)) {
-                        runCatching { download(song) }
-                            .onFailure { android.util.Log.e("NaviDownload", "İndirme hatası: ${song.title}", it) }
+                        awaitAllowedNetwork(song)
+                        if (!cancelled.contains(song.id)) {
+                            attempt(song)
+                        }
+                    }
+                    if (queuedCount.decrementAndGet() <= 0) {
+                        queuedCount.set(0)
+                        _active.value = null
                     }
                 }
-                queuedCount = (queuedCount - 1).coerceAtLeast(0)
-                if (queuedCount == 0) _active.value = null
             }
         }
+    }
+
+    /** Скачивание с повторами: одна сеть-икота не должна терять трек до перезапуска. */
+    private suspend fun attempt(song: Song) {
+        var last: Throwable? = null
+        for (tryNo in 1..ATTEMPTS) {
+            if (cancelled.contains(song.id)) return
+            try {
+                download(song)
+                return
+            } catch (e: Exception) {
+                last = e
+                if (cancelled.contains(song.id)) return
+                android.util.Log.e(
+                    "NaviDownload",
+                    "İndirme hatası (${song.title}, попытка $tryNo/$ATTEMPTS)",
+                    e,
+                )
+                if (tryNo < ATTEMPTS) delay(RETRY_DELAY_MS * tryNo)
+            }
+        }
+        android.util.Log.e("NaviDownload", "İndirme bırakıldı: ${song.title}", last)
     }
 
     override fun enqueue(songs: List<Song>) {
@@ -84,7 +127,7 @@ class DownloadRepository @Inject constructor(
                 if (downloadDao.byId(song.id) == null) {
                     // Новый лайк отменяет прежнюю отмену того же трека.
                     cancelled.remove(song.id)
-                    queuedCount++
+                    queuedCount.incrementAndGet()
                     queue.send(song)
                 }
             }
@@ -127,7 +170,7 @@ class DownloadRepository @Inject constructor(
             metered && wifiOnly
         }
         if (blocked.first()) {
-            _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount, waitingForWifi = true)
+            _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount.get(), waitingForWifi = true)
             blocked.first { !it }
         }
     }
@@ -151,7 +194,7 @@ class DownloadRepository @Inject constructor(
         if (cancelled.contains(song.id)) return
         val server = servers.activeServer.first() ?: return
         val client = servers.clientFor(server)
-        _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount)
+        _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount.get())
 
         val dir = File(context.filesDir, "music/${server.id}").apply { mkdirs() }
         val target = File(dir, "${song.id}.${song.suffix ?: "mp3"}")
@@ -182,7 +225,7 @@ class DownloadRepository @Inject constructor(
                             if (total > 0 && now - lastEmit > 150) {
                                 lastEmit = now
                                 _active.value = ActiveDownload(
-                                    song.id, song.title, copied.toFloat() / total, queuedCount,
+                                    song.id, song.title, copied.toFloat() / total, queuedCount.get(),
                                 )
                             }
                         }
