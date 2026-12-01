@@ -252,6 +252,7 @@
   "languageTurkish": "Türkçe",
   "languageEnglish": "İngilizce",
   "languageGerman": "Almanca",
+  "languageRussian": "Rusça",
   "downloadInProgress": "İndiriliyor: {title}",
   "downloadWaitingForWifi": "Wi-Fi bekleniyor: {title}",
   "downloadQueuedSuffix": " (+{count} sırada)",

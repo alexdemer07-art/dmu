@@ -252,6 +252,7 @@
   "languageTurkish": "Türkisch",
   "languageEnglish": "Englisch",
   "languageGerman": "Deutsch",
+  "languageRussian": "Russisch",
   "downloadInProgress": "Wird heruntergeladen: {title}",
   "downloadWaitingForWifi": "Wartet auf WLAN: {title}",
   "downloadQueuedSuffix": " (+{count} in Warteschlange)",

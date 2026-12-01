@@ -578,6 +578,7 @@ fun DesktopSettingsScreen(navController: NavHostController) {
                 AppLanguage.TURKISH -> s.languageTurkish
                 AppLanguage.ENGLISH -> s.languageEnglish
                 AppLanguage.GERMAN -> s.languageGerman
+                AppLanguage.RUSSIAN -> s.languageRussian
             },
             onClick = { languageDialog = true },
         )
@@ -741,6 +742,7 @@ fun DesktopSettingsScreen(navController: NavHostController) {
                                     AppLanguage.TURKISH -> s.languageTurkish
                                     AppLanguage.ENGLISH -> s.languageEnglish
                                     AppLanguage.GERMAN -> s.languageGerman
+                                    AppLanguage.RUSSIAN -> s.languageRussian
                                 },
                                 style = MaterialTheme.typography.bodyLarge,
                             )

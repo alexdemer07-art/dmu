@@ -342,6 +342,7 @@
   "languageTurkish": {},
   "languageEnglish": {},
   "languageGerman": {},
+  "languageRussian": {},
   "downloadInProgress": {
     "params": [
       "title:String"

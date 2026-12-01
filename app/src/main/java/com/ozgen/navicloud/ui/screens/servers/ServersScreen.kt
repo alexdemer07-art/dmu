@@ -489,6 +489,7 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
                 AppLanguage.TURKISH -> strings.languageTurkish
                 AppLanguage.ENGLISH -> strings.languageEnglish
                 AppLanguage.GERMAN -> strings.languageGerman
+                AppLanguage.RUSSIAN -> strings.languageRussian
             },
             onClick = { languageDialog = true },
         )
@@ -631,6 +632,7 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
                                     AppLanguage.TURKISH -> strings.languageTurkish
                                     AppLanguage.ENGLISH -> strings.languageEnglish
                                     AppLanguage.GERMAN -> strings.languageGerman
+                                    AppLanguage.RUSSIAN -> strings.languageRussian
                                 },
                                 style = MaterialTheme.typography.bodyLarge,
                             )

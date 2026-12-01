@@ -10,13 +10,14 @@ import java.util.Locale
  * Uygulama dili. SYSTEM → JVM varsayılan locale'ine göre TR/DE/EN çözülür.
  * Ayarlardan elle TURKISH/ENGLISH/GERMAN seçilebilir.
  */
-enum class AppLanguage { SYSTEM, TURKISH, ENGLISH, GERMAN }
+enum class AppLanguage { SYSTEM, TURKISH, ENGLISH, GERMAN, RUSSIAN }
 
-/** SYSTEM'i somut dile indirger (locale dili tr→TR, de→GERMAN, aksi EN). */
+/** SYSTEM'i somut dile indirger (locale dili tr→TR, de→DE, ru→RU, aksi EN). */
 fun AppLanguage.resolved(): AppLanguage = when (this) {
     AppLanguage.SYSTEM -> when (Locale.getDefault().language) {
         "tr" -> AppLanguage.TURKISH
         "de" -> AppLanguage.GERMAN
+        "ru" -> AppLanguage.RUSSIAN
         else -> AppLanguage.ENGLISH
     }
     else -> this
@@ -25,6 +26,7 @@ fun AppLanguage.resolved(): AppLanguage = when (this) {
 fun stringsFor(language: AppLanguage): Strings = when (language.resolved()) {
     AppLanguage.TURKISH -> TrStrings
     AppLanguage.GERMAN -> DeStrings
+    AppLanguage.RUSSIAN -> RuStrings
     else -> EnStrings
 }
 

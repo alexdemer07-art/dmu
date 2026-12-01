@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">NaviCloud</string>
+    <string name="app_name">DMU</string>
 
     <!-- Widget'lar: sistem widget seçici + ana ekran metinleri. Runtime i18n
          (LocalStrings) burada geçmez → resource. values/ = varsayılan (EN),
