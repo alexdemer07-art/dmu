@@ -201,7 +201,7 @@ object DesktopPrefs {
 
     private fun defaultDeviceName(): String =
         runCatching { java.net.InetAddress.getLocalHost().hostName }
-            .getOrNull()?.takeIf { it.isNotBlank() }?.let { "NaviCloud • $it" }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let { "DMU • $it" }
             ?: com.ozgen.navicloud.i18n.I18n.strings.deviceDefaultDesktopName
 
     /** Sabit uzaktan kumanda parolası (RC-7); boş = PIN modu. */

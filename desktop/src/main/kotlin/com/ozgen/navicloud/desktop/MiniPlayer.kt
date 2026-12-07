@@ -87,7 +87,7 @@ fun MiniPlayerWindow(
         transparent = true,
         resizable = false,
         alwaysOnTop = alwaysOnTop,
-        title = "NaviCloud Mini",
+        title = "DMU Mini",
     ) {
         // Çerçevesiz pencereyi taşımak için AWT ref'i
         val win = window

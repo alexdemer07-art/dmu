@@ -52,7 +52,7 @@ class MpvEngine {
         opt("gapless-audio", "yes")
         opt("cache", "yes")
         // Ses sunucusunda (PipeWire/PulseAudio) "mpv" değil uygulama adı görünsün
-        opt("audio-client-name", "NaviCloud")
+        opt("audio-client-name", "DMU")
         // Akış adı şablonu (vars "<başlık> - mpv") — sadece parça başlığı kalsın
         opt("title", "\${media-title}")
         val r = lib.mpv_initialize(ctx)

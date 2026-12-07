@@ -154,7 +154,7 @@ class LinuxTray(
         override fun GetAll(iface: String): Map<String, Variant<*>> = mapOf(
             "Category" to Variant("ApplicationStatus"),
             "Id" to Variant("navicloud"),
-            "Title" to Variant("NaviCloud"),
+            "Title" to Variant("DMU"),
             "Status" to Variant("Active"),
             "WindowId" to Variant(0),
             "IconName" to Variant(""),
@@ -163,7 +163,7 @@ class LinuxTray(
             "OverlayIconPixmap" to Variant(emptyList<SniPixmap>(), "a(iiay)"),
             "AttentionIconName" to Variant(""),
             "AttentionIconPixmap" to Variant(emptyList<SniPixmap>(), "a(iiay)"),
-            "ToolTip" to Variant(SniToolTip("", iconPixmaps, "NaviCloud", tooltipText), "(sa(iiay)ss)"),
+            "ToolTip" to Variant(SniToolTip("", iconPixmaps, "DMU", tooltipText), "(sa(iiay)ss)"),
             "ItemIsMenu" to Variant(false),
             "Menu" to Variant(DBusPath(MENU_PATH), "o"),
         )

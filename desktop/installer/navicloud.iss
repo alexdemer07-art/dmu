@@ -3,13 +3,13 @@
 ; + Başlat Menüsü/Masaüstü kısayolu + kaldırıcı üretir.
 ; Derleme: ISCC.exe /DAppDir=<app-image yolu> /DAppVersion=<sürüm> navicloud.iss
 
-#define AppName "NaviCloud"
+#define AppName "DMU"
 #ifndef AppVersion
   #error AppVersion tanımlanmalı (/DAppVersion=<sürüm>)
 #endif
-#define Company "ozgen"
+#define Company "Demer"
 #ifndef AppDir
-  #define AppDir "..\build\compose\binaries\main\app\NaviCloud"
+  #define AppDir "..\build\compose\binaries\main\app\DMU"
 #endif
 
 [Setup]
@@ -23,7 +23,7 @@ PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\{#AppName}
 DisableProgramGroupPage=yes
 OutputDir=.
-OutputBaseFilename=NaviCloud-Setup
+OutputBaseFilename=DMU-Setup
 SetupIconFile=..\icons\navicloud.ico
 UninstallDisplayIcon={app}\{#AppName}.exe
 ; Hız odaklı sıkıştırma: solid+max LZMA (NSIS'te dakikalar sürüyordu) yerine lzma2/fast
@@ -50,7 +50,7 @@ Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#AppName}.exe"
 Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppName}.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppName}.exe"; Description: "NaviCloud'u başlat"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppName}.exe"; Description: "DMU'yu başlat"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; Kurulum dizinini komple temizle (runtime çalışırken üretilen dosyalar dahil)

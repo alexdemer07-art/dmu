@@ -329,7 +329,7 @@ private fun runApp() = application {
         // AWT tepsisi (Windows + SNI'siz Linux): sol tık pencereyi getirir, sağ tık menüyü açar.
         Tray(
             icon = NaviCloudIconPainter,
-            tooltip = playerState.currentTrack?.let { "${it.song.artist} — ${it.song.title}" } ?: "NaviCloud",
+            tooltip = playerState.currentTrack?.let { "${it.song.artist} — ${it.song.title}" } ?: "DMU",
             onAction = { showWindow() },
             menu = {
                 Item(strings.trayShow, onClick = { showWindow() })
@@ -363,7 +363,7 @@ private fun runApp() = application {
         },
         visible = windowVisible,
         state = windowState,
-        title = "NaviCloud",
+        title = "DMU",
         icon = NaviCloudIconPainter,
     ) {
         // Pencere AWT referansını tek-instance "öne getir" için dışarı ver

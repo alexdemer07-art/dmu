@@ -73,12 +73,12 @@ if not exist "%ISCC_EXE%" ( echo    ISCC yok: %ISCC_EXE% & exit /b 1 )
 set "JAVA_HOME=%JDK_DIR%"
 "%JDK_DIR%\bin\java.exe" -cp "gradle\wrapper\gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain :desktop:createDistributable --console=plain
 if errorlevel 1 ( echo    Gradle basarisiz ^(desktop^) & exit /b 1 )
-set "APPDIR=%ROOT%\desktop\build\compose\binaries\main\app\NaviCloud"
+set "APPDIR=%ROOT%\desktop\build\compose\binaries\main\app\DMU"
 pushd "desktop\installer"
 "%ISCC_EXE%" "/DAppDir=%APPDIR%" "/DAppVersion=!VERSION!" navicloud.iss
 if errorlevel 1 ( popd & echo    ISCC basarisiz & exit /b 1 )
 popd
-copy /y "desktop\installer\NaviCloud-Setup.exe" "%DESKTOP%\NaviCloud-Setup.exe" >nul
+copy /y "desktop\installer\DMU-Setup.exe" "%DESKTOP%\DMU-Setup.exe" >nul
 if errorlevel 1 ( echo    Setup kopyalanamadi & exit /b 1 )
 echo ^>^> %DESKTOP%\NaviCloud-Setup.exe
 exit /b 0

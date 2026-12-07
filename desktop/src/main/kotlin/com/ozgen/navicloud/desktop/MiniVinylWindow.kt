@@ -84,7 +84,7 @@ fun MiniVinylWindow(
         transparent = true,
         resizable = false,
         alwaysOnTop = alwaysOnTop,
-        title = "NaviCloud Plak",
+        title = "DMU Plak",
     ) {
         val win = window
         // Konum sürükleme bitiminde persist edilir; yıkımda win.x/y stale → onDispose'da okunmaz.

@@ -120,7 +120,7 @@ class MprisController(
         "CanQuit" to Variant(true),
         "CanRaise" to Variant(true),
         "HasTrackList" to Variant(false),
-        "Identity" to Variant("NaviCloud"),
+        "Identity" to Variant("DMU"),
         "DesktopEntry" to Variant("navicloud-NaviCloud"),
         "SupportedUriSchemes" to Variant(emptyList<String>(), "as"),
         "SupportedMimeTypes" to Variant(emptyList<String>(), "as"),

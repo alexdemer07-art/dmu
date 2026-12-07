@@ -36,10 +36,10 @@ compose.desktop {
             // dbus-java SASL auth'u com.sun.security.auth.module.UnixSystem kullanır —
             // jlink runtime'ına eklenmezse SNI tepsisi/MPRIS pakette sessizce devre dışı kalır
             modules("jdk.security.auth")
-            packageName = "NaviCloud"
-            packageVersion = project.version.toString()
-            description = "Navidrome/Subsonic music client"
-            vendor = "ozgen"
+            packageName = "DMU"
+            packageVersion = project.version.toString().substringBefore('-').substringBefore('+')
+            description = "Dmu music client"
+            vendor = "Demer"
             windows {
                 iconFile.set(project.file("icons/navicloud.ico"))
             }
