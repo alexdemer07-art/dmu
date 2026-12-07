@@ -229,7 +229,7 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
                                 .padding(horizontal = 12.dp),
                         ) {
                             Text(
-                                "NaviCloud",
+                                "DMU",
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 16.dp),

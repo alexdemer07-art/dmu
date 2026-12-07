@@ -16,7 +16,7 @@ import java.security.SecureRandom
 class SubsonicException(val code: Int, message: String) : Exception(message)
 
 private const val API_VERSION = "1.16.1"
-private const val CLIENT_NAME = "NaviCloud"
+private const val CLIENT_NAME = "DMU"
 
 /** Per-server Subsonic client: authenticated Retrofit API + URL builders. */
 class SubsonicClient(

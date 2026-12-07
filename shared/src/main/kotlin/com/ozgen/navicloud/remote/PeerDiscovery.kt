@@ -61,7 +61,7 @@ fun peerFromTxt(txt: Map<String, String?>, host: String, port: Int, nowMs: Long)
     if (version != RC_PROTOCOL_VERSION) return null
     return PeerDevice(
         deviceId = id,
-        name = txt[RcTxt.NAME]?.takeIf { it.isNotBlank() } ?: "NaviCloud",
+        name = txt[RcTxt.NAME]?.takeIf { it.isNotBlank() } ?: "DMU",
         platform = txt[RcTxt.PLATFORM] ?: "?",
         host = host,
         port = port,
