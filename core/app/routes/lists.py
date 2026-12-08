@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from .. import catalog, models
 from ..db import connect
 from ..subsonic import current_user, ok
-from ..tracks import TrackCard, ensure_track
+from ..tracks import TrackCard, ensure_album, ensure_artist, ensure_track
 from ..users import Principal
 
 router = APIRouter()
@@ -192,6 +192,34 @@ async def search3(
                     by_id = {row["id"]: row for row in rows}
                     # Порядок Deezer сохраняем: релевантность важнее id.
                     songs = [models.child(by_id[i], i in liked) for i in ids if i in by_id]
+                # Артисты и альбомы из поиска: заводим в каталог (иначе
+                # getArtist/getAlbum по этим id не найдут строку) и отдаём в
+                # Subsonic-форме, чтобы карточки в выдаче были кликабельны.
+                for item in (found.get("albums") or [])[: max(1, albumCount)]:
+                    aid = ensure_artist(conn, str(item.get("artist_id") or ""), item.get("artist") or "")
+                    alid = ensure_album(
+                        conn, str(item.get("id") or ""), aid, item.get("title") or "", item.get("cover")
+                    )
+                    albums.append({
+                        "id": alid,
+                        "name": item.get("title"),
+                        "artist": item.get("artist"),
+                        "artistId": aid,
+                        "coverArt": alid,
+                        "songCount": item.get("tracks") or 0,
+                        "duration": None,
+                        "created": None,
+                        "year": item.get("year"),
+                    })
+                for item in (found.get("artists") or [])[: max(1, artistCount)]:
+                    aid = ensure_artist(conn, str(item.get("id") or ""), item.get("name") or "")
+                    artists.append({
+                        "id": aid,
+                        "name": item.get("name"),
+                        "artistImageUrl": item.get("picture"),
+                        "albumCount": item.get("albums") or 0,
+                        "coverArt": None,
+                    })
         else:
             pattern = f"%{q}%"
             with connect(settings.db_path) as conn:

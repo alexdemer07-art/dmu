@@ -84,4 +84,35 @@ def ensure_track(conn: sqlite3.Connection, card: TrackCard) -> str:
     return track
 
 
-__all__ = ["TrackCard", "ensure_track", "prefixed", "track_id"]
+def ensure_artist(conn: sqlite3.Connection, raw_id: str, name: str) -> str:
+    """Артист из каталога в БД (для результатов поиска). Возвращает `ar_...` id."""
+    artist_id = prefixed("ar", raw_id)
+    conn.execute(
+        "INSERT INTO artists(id, name) VALUES(?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name",
+        (artist_id, name or "Unknown artist"),
+    )
+    return artist_id
+
+
+def ensure_album(
+    conn: sqlite3.Connection, raw_id: str, artist_id: str, name: str, cover: str | None
+) -> str:
+    """Альбом из каталога в БД (для результатов поиска). Возвращает `al_...` id."""
+    album_id = prefixed("al", raw_id)
+    conn.execute(
+        "INSERT INTO albums(id, artist_id, name, cover_art) VALUES(?, ?, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
+        "cover_art = COALESCE(excluded.cover_art, albums.cover_art)",
+        (album_id, artist_id, name or "Unknown album", cover),
+    )
+    return album_id
+
+
+__all__ = [
+    "TrackCard",
+    "ensure_track",
+    "ensure_artist",
+    "ensure_album",
+    "prefixed",
+    "track_id",
+]
