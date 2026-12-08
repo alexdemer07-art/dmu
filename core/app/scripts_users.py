@@ -8,6 +8,7 @@
     .venv/bin/python -m app.scripts_users disable dasha
     .venv/bin/python -m app.scripts_users kick dasha
     .venv/bin/python -m app.scripts_users remove dasha
+    .venv/bin/python -m app.scripts_users invite --url https://music.demerdxbx.ru
 
 Почему отдельный CLI, а не кнопки в вебе: добавление учётки — редкое действие
 с последствиями (человек получает доступ к серверу и каталогу), и делать его
@@ -30,7 +31,7 @@ import string
 import sys
 from pathlib import Path
 
-from . import users
+from . import invites, users
 from .config import load_settings
 from .db import connect
 from .security import load_key
@@ -150,6 +151,87 @@ def cmd_passwd(args) -> int:
     return 0
 
 
+def cmd_invite(args) -> int:
+    """Выдаёт ссылку-приглашение: человек сам выбирает логин и пароль.
+
+    Это замена «завести учётку руками»: владелец не придумывает пароль и не
+    пересылает его в мессенджере — одноразовый код живёт ограниченное время,
+    а в базе лежит только его хеш.
+
+    `--shared` — «общая» ссылка: много использований и без срока. Такая ссылка
+    равносильна сайту с открытой регистрацией, поэтому её надо уметь отозвать
+    (`invites` + `revoke`).
+    """
+    settings = load_settings()
+    role = args.role
+    uses = invites.MAX_MAX_USES if args.shared else args.uses
+    ttl_hours = None if args.shared or args.days == 0 else args.days * 24
+    try:
+        with connect(settings.db_path) as conn:
+            # `created_by` ссылается на `users.id`, а не на логин: разбираем
+            # и логин, и id, иначе INSERT падает по внешнему ключу.
+            who = (args.by or settings.user).strip()
+            row = users.user_by_username(conn, who) or conn.execute(
+                "SELECT id FROM users WHERE id = ?", (who,)
+            ).fetchone()
+            if row is None:
+                raise SystemExit(f"нет такого пользователя для --by: {who}")
+            invite_id, code = invites.create_invite(
+                conn,
+                created_by=row["id"],
+                role=role,
+                max_uses=uses,
+                ttl_hours=ttl_hours,
+            )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+
+    base = (args.url or getattr(settings, "public_url", "") or "").rstrip("/")
+    kind = "общая" if args.shared else "одноразовая"
+    print(f"инвайт {invite_id}: {kind}, роль {role}, использований до {uses}"
+          + (" , без срока" if ttl_hours is None else f", {ttl_hours // 24} дн."))
+    if base:
+        print(f"ссылка: {invites.invite_url(code, base)}")
+    print(f"код: {code}")
+    print("код показывается один раз: в базе только хеш. Отозвать — `invites` и `revoke`.")
+    return 0
+
+
+def cmd_invites(args) -> int:
+    """Список выданных ссылок: чем делились, сколько раз сработало, живая ли."""
+    settings = load_settings()
+    with connect(settings.db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, role, uses, max_uses, expires_at, revoked_at, created_at "
+            "FROM invites ORDER BY created_at DESC LIMIT 50"
+        ).fetchall()
+
+    if not rows:
+        print("инвайтов нет")
+        return 0
+
+    print(f"{'id':<20} {'роль':<6} {'исп.':>9}  {'до':<20} {'статус'}")
+    for row in rows:
+        status = "отозван" if row["revoked_at"] else "живой"
+        print(
+            f"{row['id']:<20} {row['role']:<6} "
+            f"{str(row['uses']) + '/' + str(row['max_uses']):>9}  "
+            f"{(row['expires_at'] or 'без срока'):<20} {status}"
+        )
+    return 0
+
+
+def cmd_revoke(args) -> int:
+    """Отзыв ссылки: перестаёт работать сразу, даже если использования остались."""
+    settings = load_settings()
+    with connect(settings.db_path) as conn:
+        ok = invites.revoke_invite(conn, args.invite_id)
+    if not ok:
+        raise SystemExit(f"нечего отзывать: {args.invite_id} нет или уже отозван")
+    print(f"инвайт {args.invite_id} отозван")
+    return 0
+
+
 def cmd_kick(args) -> int:
     """Выкидывает все живые сессии человека, не меняя пароль.
 
@@ -229,6 +311,22 @@ def main(argv: list[str] | None = None) -> int:
     p_kick = sub.add_parser("kick", help="выкинуть все сессии человека")
     p_kick.add_argument("username")
     p_kick.set_defaults(func=cmd_kick)
+
+    p_invite = sub.add_parser("invite", help="выдать ссылку-приглашение на регистрацию")
+    p_invite.add_argument("--role", default=invites.ROLE_USER, choices=invites.ALLOWED_ROLES)
+    p_invite.add_argument("--uses", type=int, default=invites.DEFAULT_MAX_USES)
+    p_invite.add_argument("--days", type=int, default=invites.DEFAULT_TTL_HOURS // 24, help="0 — без срока")
+    p_invite.add_argument("--shared", action="store_true", help="общая ссылка: до 1000 регистраций и без срока")
+    p_invite.add_argument("--by", default=None, help="логин или id того, кто выдал (по умолчанию владелец из настроек)")
+    p_invite.add_argument("--url", default=None, help="адрес сервера для ссылки (по умолчанию из настроек)")
+    p_invite.set_defaults(func=cmd_invite)
+
+    p_invites = sub.add_parser("invites", help="список выданных ссылок")
+    p_invites.set_defaults(func=cmd_invites)
+
+    p_revoke = sub.add_parser("revoke", help="отозвать ссылку")
+    p_revoke.add_argument("invite_id")
+    p_revoke.set_defaults(func=cmd_revoke)
 
     p_dis = sub.add_parser("disable", help="закрыть вход и сбросить сессии")
     p_dis.add_argument("username")

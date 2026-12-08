@@ -244,24 +244,39 @@ def register(request: Request, body: RegisterRequest) -> object:
         raise SubsonicError(0, "Сервер не готов принимать регистрации, обратись к владельцу") from None
 
     with connect(settings.db_path) as conn:
-        invite = find_invite(conn, body.code)
-        if not invite_usable(invite):
-            # Истёкший, отозванный, использованный и неверный код — один ответ.
-            raise SubsonicError(10, USELESS_MESSAGE)
+        code_value = (body.code or "").strip()
+        invite = None
+        if code_value:
+            invite = find_invite(conn, code_value)
+            if not invite_usable(invite):
+                # Истёкший, отозванный, использованный и неверный код — один ответ.
+                raise SubsonicError(10, USELESS_MESSAGE)
 
-        if not consume_invite(conn, invite["id"]):
-            # Между проверкой и расходом инвайт успели забрать или отозвать.
-            raise SubsonicError(10, USELESS_MESSAGE)
+            if not consume_invite(conn, invite["id"]):
+                # Между проверкой и расходом инвайт успели забрать или отозвать.
+                raise SubsonicError(10, USELESS_MESSAGE)
+        elif not settings.open_registration:
+            # Пустой код, а сервер закрыт: отдельный код ошибки (20), иначе клиент
+            # не отличит «нужен пригласительный код» от «логин занят» и не покажет
+            # поле кода. Пригласительный код остаётся рабочей дверью.
+            raise SubsonicError(
+                20,
+                "Свободной регистрации нет: нужен код приглашения",
+            )
 
         if user_by_username(conn, username) is not None:
             raise SubsonicError(10, USERNAME_MESSAGE)
 
         try:
-            who = create_user(conn, key, username, password, role=invite["role"])
+            who = create_user(conn, key, username, password, role=invite["role"] if invite else "user")
         except sqlite3.IntegrityError:
             # Уникальность логина держит база: две одновременные регистрации
             # не должны превращаться в 500.
             raise SubsonicError(10, USERNAME_MESSAGE) from None
 
-    logger.info("зарегистрирован пользователь %r по инвайту %s", who.username, invite["id"])
+    logger.info(
+        "зарегистрирован пользователь %r (%s)",
+        who.username,
+        f"по инвайту {invite['id']}" if invite else "открытая регистрация",
+    )
     return ok({"user": {"username": who.username, "role": who.role}})

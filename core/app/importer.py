@@ -6,6 +6,7 @@ parse → resolve → commit. Ничего не пишется в библиот
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
 from dataclasses import dataclass, asdict
@@ -18,6 +19,10 @@ SEPARATORS = re.compile(r"\s+[-–—]\s+|\t+|\s*\|\s*")
 PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
 SPACES = re.compile(r"\s+")
 MAX_LINES = 500
+
+# Сколько строк ищем одновременно. Deezer держит ~10 запросов/с, шесть
+# параллельных дают ~3 с на строку вместо 1.8 с последовательных и не ловят 429.
+CONCURRENCY = 6
 
 
 @dataclass
@@ -91,15 +96,21 @@ def _score(candidate: dict, line: ParsedLine) -> int:
 
 
 async def resolve(db_path, lines: list[ParsedLine], per_line: int = 4) -> list[dict]:
-    """Ищет каждую строку в каталоге и выбирает лучшее совпадение."""
-    results: list[dict] = []
-    for line in lines:
+    """Ищет каждую строку в каталоге и выбирает лучшее совпадение.
+
+    Строки ищутся параллельно (не больше `CONCURRENCY` запросов одновременно):
+    последовательный цикл стоил ~1.8 с на строку, и импорт сотни строк упирался
+    в таймаут клиента. Порядок ответов сохраняется — его задаёт порядок строк.
+    """
+    semaphore = asyncio.Semaphore(CONCURRENCY)
+
+    async def one(line: ParsedLine) -> dict:
         query = f"{line.artist} {line.title}"
-        try:
-            found = await catalog.search(db_path, query, per_line)
-        except catalog.CatalogError as exc:
-            results.append({"line": line.as_dict(), "matched": False, "error": str(exc), "track": None})
-            continue
+        async with semaphore:
+            try:
+                found = await catalog.search(db_path, query, per_line)
+            except catalog.CatalogError as exc:
+                return {"line": line.as_dict(), "matched": False, "error": str(exc), "track": None}
 
         candidates = found.get("tracks", [])
         best: dict | None = None
@@ -109,16 +120,14 @@ async def resolve(db_path, lines: list[ParsedLine], per_line: int = 4) -> list[d
             if score > best_score:
                 best, best_score = candidate, score
 
-        results.append(
-            {
-                "line": line.as_dict(),
-                "matched": best is not None,
-                "track": best,
-                "score": best_score,
-            }
-        )
+        return {
+            "line": line.as_dict(),
+            "matched": best is not None,
+            "track": best,
+            "score": best_score,
+        }
 
-    return results
+    return list(await asyncio.gather(*(one(line) for line in lines)))
 
 
 def commit(conn: sqlite3.Connection, tracks: list[dict], save_wanted) -> dict:

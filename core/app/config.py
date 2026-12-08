@@ -33,6 +33,10 @@ class Settings:
     # Зеркала HitMo (`DMU_HITMO_MIRRORS`, через запятую). Пусто — дефолт: без
     # зеркал русские треки перестали бы находиться вовсе.
     hitmo_mirrors: tuple[str, ...] = DEFAULT_HITMO_MIRRORS
+    # Регистрация без кода (DMU_OPEN_REGISTRATION). По умолчанию выключена:
+    # сервер раздаёт чужие библиотеки, и открытая запись — первый кандидат на
+    # абьюз. Включается одной переменной окружения, лимит попыток остаётся.
+    open_registration: bool = False
 
     @property
     def covers_dir(self) -> Path:
@@ -90,4 +94,6 @@ def load_settings() -> Settings:
         public_url=os.environ.get("DMU_PUBLIC_URL", "https://music.demerdxbx.ru"),
         hitmo_cdn=_csv(os.environ.get("DMU_HITMO_CDN"), DEFAULT_HITMO_CDN),
         hitmo_mirrors=_csv(os.environ.get("DMU_HITMO_MIRRORS"), DEFAULT_HITMO_MIRRORS),
+        open_registration=os.environ.get("DMU_OPEN_REGISTRATION", "0").strip().lower()
+        in ("1", "true", "yes", "on"),
     )

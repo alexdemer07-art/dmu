@@ -330,15 +330,35 @@ _RECOMMEND_TABLES = "".join(
     statement.strip() + ";\n" for statement in _RECOMMEND_TABLE_STATEMENTS
 )
 
+# Предпочтения по артисту из меню трека: «чаще этого» и «не играть этого».
+# Одна строка на пару (пользователь, артист): режим важнее истории событий.
+_ARTIST_PREF_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS artist_prefs (
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        artist_id  TEXT NOT NULL,
+        mode       TEXT NOT NULL CHECK (mode IN ('more', 'mute')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, artist_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_artist_prefs_user ON artist_prefs(user_id, mode)",
+)
+
+_ARTIST_PREF_TABLES = "".join(
+    statement.strip() + ";\n" for statement in _ARTIST_PREF_STATEMENTS
+)
+
 SCHEMA = (
     SCHEMA
     + "\n"
     + _SOURCE_STREAM_TABLES
     + _LISTEN_TABLES
     + _RECOMMEND_TABLES
+    + _ARTIST_PREF_TABLES
 )
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -780,6 +800,9 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     # v8 → v9: таблицы рекомендаций. Только создание таблиц, ничего не
     # переписывается: старые данные волне нужны как есть.
     9: list(_RECOMMEND_TABLE_STATEMENTS),
+    # v9 → v10: предпочтения по артисту («чаще» / «не играть») из меню трека.
+    # Новая таблица, данные не трогаем.
+    10: list(_ARTIST_PREF_STATEMENTS),
 }
 
 

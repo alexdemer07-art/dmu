@@ -22,11 +22,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
-from . import catalog, history, listenbrainz, recommend
+from . import artist_prefs, catalog, history, listenbrainz, recommend
 from .db import connect
 from .history import bare_artist
 from .tracks import TrackCard, ensure_track
@@ -43,8 +44,22 @@ MAX_SEEDS = 3
 # Похожие артисты: с каждого семени не больше пяти, всего — не больше пяти.
 RELATED_PER_SEED = 5
 MAX_RELATED = 5
+# Сколько свежих альбомов смотреть у артиста из лайков: его новые треки должны
+# попадать в волну, иначе любимый артист в предложке навсегда застывает в старом.
+NEW_RELEASES_PER_SEED = 3
+# Скольких любимых артистов проверяем на новинки: три — это 3 запроса альбомов
+# и до 6 запросов треков, всё кэшируется на час.
+MAX_FRESH_ARTISTS = 5
+# «Забытое любимое»: сколько дней тишины считаем забытым и какая доля волны.
+REDISCOVER_AGE_DAYS = 30
+REDISCOVER_SHARE = 0.15
+# Не больше половины волны одним жанром: иначе «волна» — это один плейлист.
+MAX_TAG_SHARE = 0.5
 # Треков с артиста: больше двух — и волна превращается в альбом одного человека.
 MAX_PER_ARTIST = 2
+# Радио артиста: его самого можно больше, иначе от «Сектора Газа» остаются два
+# трека и пятнадцать соседей — человек жал «Радио», а не «микс похожего».
+ARTIST_RADIO_PER_ARTIST = 5
 TOP_PER_ARTIST = 10
 # Чарт — только добор, поэтому с запасом: половина отсеется фильтрами.
 CHART_LIMIT = 50
@@ -60,6 +75,10 @@ MAX_LIMIT = 50
 # Насколько трек самого семени сильнее соседа при равном вкусе. Число маленькое:
 # оно решает только ничьи, а не подменяет профиль.
 SEED_BONUS = 0.5
+# Свежий релиз любимого артиста чуть сильнее соседа, но слабее самого семени.
+NEW_BONUS = 0.6
+# «Чаще этого артиста»: заметно выше соседей, ниже явного запроса (SEED_BONUS).
+MORE_ARTIST_BONUS = 0.8
 
 # Текст для «слишком часто»: код 50, как у «нет прав» — отдельный код рассказал
 # бы клиенту, что именно он делает не так, а это уже подсказка для скрипта.
@@ -72,9 +91,149 @@ TrackKey = tuple[str, str]
 # --- чистые функции -------------------------------------------------------
 
 
+def rediscover_tracks(db_path, user_id: str, limit: int, now=None) -> list[dict]:
+    """Треки, которые человек дослушивал, но давно не слушал — «забытое любимое».
+
+    Чистый SQL по `listens`: берём то, что хотя бы раз доиграно до конца (или
+    почти), и не звучало `REDISCOVER_AGE_DAYS` дней. Это самый дешёвый способ
+    дать волне «о, я это любил» без всякой модели.
+    """
+    if limit <= 0:
+        return []
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT t.id AS id, t.title AS title, t.duration AS duration,
+                   ar.name AS artist, ar.id AS artist_id,
+                   al.name AS album, al.id AS album_id, al.cover_art AS cover,
+                   MAX(l.played_at) AS last_play,
+                   COUNT(*) AS plays,
+                   SUM(
+                       CASE WHEN l.completed = 1
+                             OR (t.duration > 0 AND l.seconds >= t.duration * 0.8)
+                            THEN 1 ELSE 0 END
+                   ) AS full_plays
+              FROM listens l
+              JOIN tracks t ON t.id = l.track_id
+              JOIN artists ar ON ar.id = t.artist_id
+              LEFT JOIN albums al ON al.id = t.album_id
+             WHERE l.user_id = ?
+               AND t.artist_id IS NOT NULL
+             GROUP BY t.id
+            HAVING last_play < datetime('now', ?)
+               AND full_plays >= 1
+             ORDER BY full_plays DESC, plays DESC, last_play DESC
+             LIMIT ?
+            """,
+            (user_id, f"-{REDISCOVER_AGE_DAYS} days", max(1, limit)),
+        ).fetchall()
+
+    items: list[dict] = []
+    for row in rows:
+        raw_id = str(row["id"] or "")
+        if raw_id.startswith("tr_"):
+            raw_id = raw_id[3:]
+        if not raw_id.isdigit():
+            continue
+        items.append(
+            {
+                "id": raw_id,
+                "title": row["title"],
+                "artist": row["artist"],
+                "artist_id": bare_artist(row["artist_id"]),
+                "album": row["album"],
+                "album_id": str(row["album_id"] or "").removeprefix("al_"),
+                "duration": row["duration"],
+                "cover": row["cover"],
+                "explicit": False,
+                "preview": None,
+                "source": "deezer",
+                "origin": "rediscover",
+            }
+        )
+    return items
+
+
+def spread(main: list[dict], extra: list[dict], limit: int) -> list[dict]:
+    """Вставляет `extra` в `main` равномерно, а не пачкой в конец.
+
+    «Забытое любимое» одним блоком подряд выглядит как отдельный плейлист;
+    по одному треку каждые несколько позиций — как часть волны.
+    """
+    if not extra or not main:
+        return (main + extra)[:limit]
+    result: list[dict] = []
+    step = max(1, len(main) // (len(extra) + 1))
+    source = list(extra)
+    for index, track in enumerate(main):
+        if index and index % step == 0 and source:
+            result.append(source.pop(0))
+        result.append(track)
+    result.extend(source)
+    return result[:limit]
+
+
+def cap_by_tag(
+    tracks: list[dict],
+    tags_by_artist: dict[str, list[str]],
+    limit: int,
+    share: float = MAX_TAG_SHARE,
+) -> list[dict]:
+    """Не больше `share` треков одного главного жанра.
+
+    Без этого волна по одному жанру набирает его же на 80%: у нас теги уже
+    посчитаны, а порядок их не учитывал. «Лишние» не выбрасываются, а уходят
+    в конец — если других жанров не хватило, лучше добор, чем дырка.
+    """
+    cap = max(2, round(limit * share))
+    counts: dict[str, int] = {}
+    kept: list[dict] = []
+    later: list[dict] = []
+    for track in tracks:
+        tags = tags_by_artist.get(str(track.get("artist_id") or "")) or []
+        primary = tags[0] if tags else None
+        if primary and counts.get(primary, 0) >= cap:
+            later.append(track)
+            continue
+        if primary:
+            counts[primary] = counts.get(primary, 0) + 1
+        kept.append(track)
+    return (kept + later)[:limit]
+
+
 def _norm(text: Any) -> str:
     """Нормализация для сравнения: регистр, двойные пробелы, ё/е не трогаем."""
     return " ".join(str(text or "").casefold().split())
+
+
+# Пометки версий в скобках: для человека «Song» и «Song (Remastered 2011)» —
+# один трек, а волна с двумя версиями подряд выглядит сломанной.
+VERSION_MARKERS = re.compile(
+    r"[\(\[\{]\s*(?:"
+    r"remaster(?:ed)?(?:[^\)\]\}]*)|"
+    r"deluxe(?:[^\)\]\}]*)|"
+    r"radio\s*edit|radio\s*version|single\s*version|album\s*version|"
+    r"(?:explicit|clean)|(?:instrumental|inst\.)|"
+    r"live(?:\s+at[^\)\]\}]*)?|(?:acoustic|unplugged)(?:[^\)\]\}]*)|"
+    r"demo(?:[^\)\]\}]*)|mono|stereo|"
+    r"feat\.[^\)\]\}]*|ft\.[^\)\]\}]*|"
+    r"bonus\s*track|(?:from|из)\s+[^\)\]\}]*"
+    r")\s*[\)\]\}]",
+    re.IGNORECASE,
+)
+# То же самое, но дефисом в конце: «Song - Remastered 2011», «Song - Radio Edit».
+VERSION_SUFFIX = re.compile(
+    r"\s+[-–—]\s*(?:remaster(?:ed)?|deluxe|radio\s*edit|single\s*version|"
+    r"album\s*version|instrumental|live|acoustic|mono|stereo)\b.*$",
+    re.IGNORECASE,
+)
+
+
+def _norm_title(text: Any) -> str:
+    """Название без пометок версий, для дедупа волны."""
+    title = VERSION_MARKERS.sub(" ", str(text or ""))
+    title = VERSION_SUFFIX.sub("", title)
+    return _norm(title)
 
 
 def track_key(track: dict) -> TrackKey:
@@ -83,8 +242,11 @@ def track_key(track: dict) -> TrackKey:
     Сравниваем по артисту и названию, а не по id: у Deezer и у нашего трека
     идентификаторы разные (`3135556` против `tr_3135556`), а один и тот же трек
     приезжает из поиска, из топа артиста и из чарта — с разными полями.
+
+    Название нормализуется: «Song», «Song (Remastered 2011)» и «Song - Radio Edit»
+    для человека один трек, а волна с двумя его версиями подряд выглядит сломанной.
     """
-    return _norm(track.get("artist")), _norm(track.get("title"))
+    return _norm(track.get("artist")), _norm_title(track.get("title"))
 
 
 def deezer_artist_id(value: Any) -> str | None:
@@ -439,6 +601,41 @@ async def _chart(db_path, limit: int = CHART_LIMIT) -> list[dict]:
     return [item for item in payload.get("data") or [] if isinstance(item, dict)]
 
 
+async def _fresh_albums(db_path, artist_id: str, limit: int = NEW_RELEASES_PER_SEED) -> list[dict]:
+    """Последние релизы артиста, свежие сверху. Ответ без даты не считается новым."""
+    payload = await catalog.deezer(
+        f"/artist/{artist_id}/albums", {"limit": 8}, db_path, ttl=WAVE_CACHE_TTL
+    )
+    rows = [item for item in payload.get("data") or [] if isinstance(item, dict) and item.get("id")]
+    rows = [item for item in rows if item.get("release_date")]
+    rows.sort(key=lambda item: str(item.get("release_date")), reverse=True)
+    return rows[:limit]
+
+
+async def _album_tracks(db_path, album: dict) -> list[dict]:
+    """Треки альбома в формате карточки: `/album/{id}/tracks` не несёт сам альбом."""
+    album_id = str(album.get("id"))
+    payload = await catalog.deezer(
+        f"/album/{album_id}/tracks", {"limit": 12}, db_path, ttl=WAVE_CACHE_TTL
+    )
+    album_ref = {
+        "id": album_id,
+        "title": album.get("title"),
+        "cover": album.get("cover"),
+        "cover_medium": album.get("cover_medium"),
+        "cover_big": album.get("cover_big"),
+        "cover_xl": album.get("cover_xl"),
+    }
+    out: list[dict] = []
+    for raw in payload.get("data") or []:
+        if not isinstance(raw, dict):
+            continue
+        track = dict(raw)
+        track["album"] = album_ref
+        out.append(track)
+    return out
+
+
 def _tracks(raw: Iterable[dict], origin: str) -> list[dict]:
     items = []
     for item in raw:
@@ -604,12 +801,15 @@ def _disliked_tracks(db_path, user_id: str) -> set[str]:
     return {str(row["track_id"]) for row in rows}
 
 
-def _keep(candidates, history_data, disliked: set[str]) -> list[dict]:
-    """Убирает лайкнутое, недавно звучавшее и запрещённое."""
+def _keep(candidates, history_data, disliked: set[str], muted: set[str] = frozenset()) -> list[dict]:
+    """Убирает лайкнутое, недавно звучавшее, запрещённое и заглушённых артистов."""
     excluded = set(history_data["liked_keys"]) | set(history_data["played_keys"])
     kept = []
     for item in candidates:
         if f"tr_{item.get('id')}" in disliked:
+            continue
+        # «Не играть этого артиста» из меню трека — жёсткий запрет, как дизлайк.
+        if muted and deezer_artist_id(item.get("artist_id")) in muted:
             continue
         if track_key(item) in excluded:
             continue
@@ -617,7 +817,12 @@ def _keep(candidates, history_data, disliked: set[str]) -> list[dict]:
     return kept
 
 
-async def _candidates(db_path, seeds: list[dict], errors: list[Exception]) -> list[dict]:
+async def _candidates(
+    db_path,
+    seeds: list[dict],
+    errors: list[Exception],
+    liked_artist_ids: Sequence[str] = (),
+) -> list[dict]:
     """Семена и их соседи → треки. ListenBrainz первый, Deezer добирает."""
     if not seeds:
         return []
@@ -668,6 +873,36 @@ async def _candidates(db_path, seeds: list[dict], errors: list[Exception]) -> li
             continue
         origin = "seed" if artist_id in seed_ids else "similar"
         candidates += _tracks(raw, origin)
+
+    # Свежие релизы артистов из лайков — впереди топа: любимый артист должен
+    # приносить новое, а не только свои старые хиты. Семена тут не помощник:
+    # топ вкуса часто состоит из недавних прослушиваний, а не из лайков.
+    fresh_ids: list[str] = []
+    for artist_id in liked_artist_ids:
+        if artist_id and artist_id not in fresh_ids:
+            fresh_ids.append(artist_id)
+    fresh_ids = fresh_ids[:MAX_FRESH_ARTISTS]
+    if fresh_ids:
+        albums_by_artist, album_errors = await _gather(
+            [_fresh_albums(db_path, artist_id) for artist_id in fresh_ids]
+        )
+        errors += album_errors
+        pairs = [
+            album
+            for albums in albums_by_artist
+            for album in (albums or [])
+            if isinstance(album, dict)
+        ]
+        if pairs:
+            tracks_by_album, track_errors = await _gather(
+                [_album_tracks(db_path, album) for album in pairs]
+            )
+            errors += track_errors
+            fresh: list[dict] = []
+            for raw in tracks_by_album:
+                fresh += _tracks(raw or [], "new")
+            candidates = fresh + candidates
+
     return candidates
 
 
@@ -693,18 +928,38 @@ async def wave_for_user(
     session = _session_state(db_path, user_id, moment)
     seeds = _seed_rows(db_path, seed_artist, taste, session, history_data)
 
+    # «Радио в стиле артиста» — это только этот артист и его соседи. История
+    # пользователя и его лайки сюда не подмешиваются: иначе от «Сектора Газа»
+    # остаются два трека, а остальное — то, что человек слушал вчера.
+    explicit = deezer_artist_id(seed_artist)
+    muted, more = artist_prefs.read_prefs(db_path, user_id)
+    if muted:
+        # Заглушённый артист не может быть семенем: иначе вся волна пойдёт от
+        # него и тут же отфильтруется в пустоту.
+        seeds = [seed for seed in seeds if seed["id"] not in muted]
+    if explicit:
+        seeds = [seed for seed in seeds if seed["from"] == "request"] or seeds[:1]
+
     # Режим отвечает на вопрос «откуда волна»: от конкретного артиста, от истории
     # или от чарта. Клиент показывает это человеку одной строкой.
     mode = "artist" if deezer_artist_id(seed_artist) else ("history" if seeds else "chart")
 
     errors: list[Exception] = []
-    candidates = await _candidates(db_path, seeds, errors)
+    liked_ids: list[str] = []
+    if not explicit:
+        # Новинки любимых артистов — только для волны «по истории». В радио
+        # конкретного артиста чужие новинки — тот самый мусор.
+        for row in history_data.get("liked_seeds") or []:
+            artist_id = deezer_artist_id(_field(row, "artist_id"))
+            if artist_id and artist_id not in liked_ids:
+                liked_ids.append(artist_id)
+    candidates = await _candidates(db_path, seeds, errors, liked_ids)
     disliked = _disliked_tracks(db_path, user_id)
     familiar = {bare_artist(artist) for artist in history_data["familiar_artists"]}
 
     def rank(pool: list[dict]) -> list[dict]:
         scored = recommend.score_candidates(
-            _keep(pool, history_data, disliked),
+            _keep(pool, history_data, disliked, muted),
             taste,
             tags_by_artist,
             familiar_artists=familiar,
@@ -712,18 +967,34 @@ async def wave_for_user(
         for item in scored:
             # Треки самого семени идут первыми: человек либо явно попросил
             # артиста, либо это якорь вечера. Соседи — уже после.
-            bonus = SEED_BONUS if item.get("origin") == "seed" else 0.0
+            bonus = SEED_BONUS if item.get("origin") == "seed" else (NEW_BONUS if item.get("origin") == "new" else 0.0)
+            # «Чаще этого артиста» из меню трека: поднимаем его выше соседей,
+            # но не выше явного запроса.
+            if more and deezer_artist_id(item.get("artist_id")) in more:
+                bonus += MORE_ARTIST_BONUS
             item["score"] = round(
                 item["score"]
                 + bonus
                 + recommend.adjustment(session, item["artist_key"], item["tags"], moment),
                 6,
             )
-        return recommend.order_wave(scored, limit)
+        # В радио артиста его собственных треков должно быть больше двух: за это
+        # человек и нажал «Радио <артист>», а не чтобы услышать два знакомых и
+        # пятнадцать чужих.
+        return recommend.order_wave(
+            scored,
+            limit,
+            max_per_artist=ARTIST_RADIO_PER_ARTIST if explicit else recommend.DEFAULT_PER_ARTIST,
+        )
 
     tracks = rank(candidates)
 
-    if len(tracks) < limit:
+    # Жанровый баланс: один жанр не больше половины волны (в радио артиста не
+    # нужно — там как раз один стиль и просили).
+    if not explicit:
+        tracks = cap_by_tag(tracks, tags_by_artist, limit)
+
+    if len(tracks) < limit and not explicit:
         try:
             chart_tracks = _tracks(await _chart(db_path), "chart")
         except catalog.CatalogError as exc:
@@ -732,8 +1003,22 @@ async def wave_for_user(
         if chart_tracks:
             # Чарт — добор в конец, а не участник баланса 40/60. Иначе при пустом
             # пуле похожих он занимает все «новые» слоты, и волна превращается в
-            # глобальный топ, никак не связанный со вкусом.
+            # глобальный топ, никак не связанный со вкусом. В радио артиста чарта
+            # нет вовсе: там он гарантированно мимо.
             tracks += rank(chart_tracks)[: limit - len(tracks)]
+
+    # «Забытое любимое»: 15% волны — то, что человек дослушивал, но не слушал
+    # месяц. Вставляем равномерно, а не блоком в конце.
+    if not explicit and tracks:
+        want = max(2, round(limit * REDISCOVER_SHARE))
+        taken = {track_key(track) for track in tracks}
+        extra = [
+            item
+            for item in rediscover_tracks(db_path, user_id, want * 3)
+            if track_key(item) not in taken
+        ][:want]
+        if extra:
+            tracks = spread(tracks, extra, limit)
 
     if not tracks and errors:
         # Честная ошибка вместо пустого ответа: «Deezer недоступен» — это не «музыки нет».

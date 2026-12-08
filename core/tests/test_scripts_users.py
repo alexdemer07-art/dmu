@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from app import scripts_users, sessions, users
+from app import invites, scripts_users, sessions, users
 from app.config import Settings
 from app.db import connect, init_db
 from app.security import decrypt_secret, load_key, verify_password
@@ -167,3 +167,40 @@ def test_kick_closes_sessions_without_touching_password(cli, capsys):
         stored = users.user_by_username(conn, USER)
     assert after == 0
     assert decrypt_secret(load_key(SECRET), stored["subsonic_password_enc"], stored["key_version"]) == PASSWORD
+
+
+def test_invite_command_prints_link_and_creates_usable_code(cli, capsys):
+    """`invite` — замена ручному заведению учётки: печатает ссылку, код годен."""
+    assert scripts_users.main(["invite", "--url", "https://music.example", "--by", "owner"]) == 0
+    out = capsys.readouterr().out
+    assert "https://music.example/invite/" in out
+    code = out.split("/invite/", 1)[1].split()[0]
+    with connect(cli.db_path) as conn:
+        row = invites.find_invite(conn, code)
+        assert row is not None
+        assert invites.invite_usable(row)
+        assert row["role"] == "user"
+        assert row["max_uses"] == 1
+
+
+def test_shared_invite_has_no_expiry_and_many_uses(cli, capsys):
+    """`--shared` — общая ссылка: сотни регистраций, без срока, отзывается."""
+    assert scripts_users.main(["invite", "--shared", "--url", "https://music.example"]) == 0
+    out = capsys.readouterr().out
+    code = out.split("/invite/", 1)[1].split()[0]
+    with connect(cli.db_path) as conn:
+        row = invites.find_invite(conn, code)
+        assert row is not None
+        assert row["max_uses"] == invites.MAX_MAX_USES
+        assert row["expires_at"] is None
+        assert invites.invite_usable(row)
+        invite_id = row["id"]
+
+    assert scripts_users.main(["invites"]) == 0
+    listing = capsys.readouterr().out
+    assert invite_id in listing
+    assert "живой" in listing
+
+    assert scripts_users.main(["revoke", invite_id]) == 0
+    with connect(cli.db_path) as conn:
+        assert not invites.invite_usable(invites.find_invite(conn, code))

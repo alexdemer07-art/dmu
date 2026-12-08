@@ -14,7 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .. import catalog, importer, wave, yandex
+from .. import artist_prefs, catalog, importer, wave, yandex
 from ..db import connect
 from ..sharing import visible_peer_condition
 from ..subsonic import SubsonicError, current_user
@@ -313,6 +313,34 @@ def want(request: Request, item: WantItem, user: Principal = Depends(current_use
     return {"status": "ok", "track_id": track_id, "liked": True}
 
 
+class ArtistPrefRequest(BaseModel):
+    """«Чаще этого артиста» / «не играть этого артиста» из меню трека."""
+
+    artist_id: str
+    mode: Literal["more", "mute"]
+
+
+@router.post("/artist-pref")
+def set_artist_pref(
+    request: Request, body: ArtistPrefRequest, user: Principal = Depends(current_user)
+) -> object:
+    try:
+        with connect(request.app.state.settings.db_path) as conn:
+            artist_id = artist_prefs.set_pref(conn, user.user_id, body.artist_id, body.mode)
+    except ValueError as exc:
+        raise SubsonicError(10, str(exc)) from None
+    return {"status": "ok", "artist_id": artist_id, "mode": body.mode}
+
+
+@router.delete("/artist-pref/{artist_id}")
+def clear_artist_pref(
+    request: Request, artist_id: str, user: Principal = Depends(current_user)
+) -> object:
+    with connect(request.app.state.settings.db_path) as conn:
+        removed = artist_prefs.clear_pref(conn, user.user_id, artist_id)
+    return {"status": "ok", "removed": removed}
+
+
 @router.post("/import/parse")
 def import_parse(body: ParseRequest) -> object:
     lines = importer.parse_text(body.text)
@@ -332,7 +360,10 @@ async def import_resolve(request: Request, body: ResolveRequest) -> object:
     parsed = importer.parse_text(body.text)[: max(1, min(body.limit, 200))]
     results = await importer.resolve(request.app.state.settings.db_path, parsed)
     matched = [item for item in results if item["matched"]]
+    # `status` обязателен: клиент (DMU 0.1.24) считает ответ без него отказом
+    # сервера и не доходит до `commit`.
     return {
+        "status": "ok",
         "results": results,
         "total": len(results),
         "matched": len(matched),

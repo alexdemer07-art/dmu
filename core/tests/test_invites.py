@@ -79,6 +79,25 @@ def register(client, code_value, username="bob", password="bob-password") -> obj
     )
 
 
+def test_open_registration_accepts_empty_code_when_enabled(tmp_path, secret_key):
+    """Флаг `open_registration`: регистрация без кода — владелец решает сам."""
+    import dataclasses
+
+    settings = dataclasses.replace(make_settings(tmp_path, secret_key), open_registration=True)
+    client = TestClient(create_app(settings), base_url="https://testserver")
+
+    response = register(client, "", username="openuser")
+    assert response.json()["subsonic-response"]["status"] == "ok"
+    assert response.json()["subsonic-response"]["user"]["role"] == "user"
+
+
+def test_open_registration_is_off_by_default(client):
+    """Без флага пустой код — отдельный код 20: клиент по нему показывает поле кода."""
+    response = register(client, "", username="openuser")
+    assert code(response) == 20
+    assert "код приглашения" in response.json()["subsonic-response"]["error"]["message"]
+
+
 def invitation(settings, code_value) -> dict:
     """Строка инвайта «как в базе», без ручного знания id."""
     with connect(settings.db_path) as conn:
@@ -269,7 +288,9 @@ def test_unknown_code_rejected(client):
 
 
 def test_garbage_code_does_not_crash(client):
-    for bad in ("", "../../etc/passwd", "короче", "a b c", "!" * 40):
+    # Пустой код — отдельный случай (сервер просит приглашение, код 20):
+    # см. test_open_registration_is_off_by_default.
+    for bad in ("../../etc/passwd", "короче", "a b c", "!" * 40):
         assert code(register(client, bad)) == 10, bad
 
 

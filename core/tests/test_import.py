@@ -153,6 +153,8 @@ def test_resolve_endpoint_matches_through_catalog(client, monkeypatch):
     body = {"text": "Сплин - Романс", "limit": 5}
     result = client.post("/api/import/resolve", params=auth(), json=body).json()
 
+    # Клиент по ссылке (Android/desktop) считает ответ без `status` отказом.
+    assert result["status"] == "ok"
     assert result["matched"] == 1
     assert result["not_found"] == 0
     assert result["results"][0]["track"]["id"] == "1"
