@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Info
@@ -599,6 +600,14 @@ fun DesktopSettingsScreen(navController: NavHostController) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 }
             },
+        )
+        // Импорт из Яндекс Музыки — в настройках, а не только иконкой в шапке:
+        // после закрытого приветствия это единственная понятная дверь.
+        SettingRow(
+            icon = { Icon(Icons.Rounded.FileDownload, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = s.importTitle,
+            subtitle = s.importSettingsHint,
+            onClick = { navController.navigate("import") },
         )
 
         SectionHeader(s.settingsAppearanceSection)

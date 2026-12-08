@@ -497,6 +497,14 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
                 }
             },
         )
+        // Импорт из Яндекс Музыки — здесь, а не только иконкой в «Библиотеке»:
+        // человек, который закрыл приветствие, должен найти дверь в настройках.
+        SettingRow(
+            icon = { Icon(Icons.Rounded.FileDownload, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = strings.importTitle,
+            subtitle = strings.importSettingsHint,
+            onClick = { navController.navigate("import") },
+        )
 
         // ---- ÖNBELLEK ----
         SectionHeader(strings.settingsCacheSection)

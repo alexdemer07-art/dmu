@@ -6,7 +6,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ozgen.navicloud.data.DownloadRepository
@@ -23,6 +28,8 @@ import kotlinx.coroutines.launch
 import com.ozgen.navicloud.ui.AppContainer
 import com.ozgen.navicloud.ui.LocalAppContainer
 import com.ozgen.navicloud.ui.NaviCloudRoot
+import com.ozgen.navicloud.ui.components.UpdateBanner
+import com.ozgen.navicloud.update.AppUpdater
 import com.ozgen.navicloud.ui.screens.servers.ServersScreen
 import com.ozgen.navicloud.ui.theme.NaviCloudTheme
 import com.ozgen.navicloud.ui.theme.rememberAutoAccent
@@ -41,6 +48,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var audioEffects: com.ozgen.navicloud.audio.AudioEffectsController
     @Inject lateinit var queueSync: QueueSyncManager
     @Inject lateinit var remoteControl: com.ozgen.navicloud.remote.RemoteControlManager
+    @Inject lateinit var appUpdater: AppUpdater
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +58,12 @@ class MainActivity : ComponentActivity() {
         // этого foreground-сервис работает, но человек его не видит.
         requestNotificationPermissionOnce()
         queueSync.start()
+        // Проверка обновления на каждом запуске: баннер + уведомление.
+        lifecycleScope.launch {
+            com.ozgen.navicloud.update.UpdateNotifier.check(
+                this@MainActivity, appUpdater, BuildConfig.VERSION_CODE, AppInfo.VERSION,
+            )
+        }
         handleOpenPlayerIntent(intent)
         setContent {
             val appearance by settingsRepository.appearance.collectAsStateWithLifecycle(
@@ -80,9 +94,16 @@ class MainActivity : ComponentActivity() {
                 LocalAppContainer provides container,
             ) {
                 NaviCloudTheme(appearance = appearance, autoAccent = autoAccent) {
-                    NaviCloudRoot(
-                        platformSettings = { nav -> ServersScreen(nav) },
-                    )
+                    Box(Modifier.fillMaxSize()) {
+                        NaviCloudRoot(
+                            platformSettings = { nav -> ServersScreen(nav) },
+                        )
+                        // Плашка обновления — поверх всего и под статус-баром.
+                        UpdateBanner(
+                            updater = appUpdater,
+                            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
+                        )
+                    }
                 }
             }
         }

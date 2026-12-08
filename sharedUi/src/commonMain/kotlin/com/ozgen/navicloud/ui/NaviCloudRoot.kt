@@ -143,11 +143,15 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
     var collapseTick by remember { mutableIntStateOf(0) }
 
     val container = LocalAppContainer.current
+    // Пустая библиотека = первый заход: показываем приветствие с импортом.
+    // Флаг не храним: как только человек что-то импортирует, окно гаснет само.
+    var showWelcome by remember(server.id) { mutableStateOf(false) }
     // Запуск клиента: докачать любимое, которого нет на этом устройстве.
     // «Любимое» — на сервере; локальный офлайн-набор доводим до него при старте.
     LaunchedEffect(server.id) {
         runCatching {
             val starred = container.music.starred(force = true).songs
+            showWelcome = starred.isEmpty()
             if (starred.isNotEmpty()) {
                 val have = container.downloads.downloadedIds.first().toSet()
                 container.likeDownloads.syncMissing(starred, have)
@@ -207,6 +211,7 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
                 )
             }
             composable("servers") { platformSettings(navController) }
+            composable("import") { com.ozgen.navicloud.ui.screens.import.ImportScreen(navController) }
         }
     }
 
@@ -348,6 +353,16 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
                 // Uzaktan kumanda dialog/toast'ları (banner DEĞİL): alıcı PIN gösterimi,
                 // controller PIN/parola girişi, bağlantı-koptu bildirimi.
                 RemoteControlDialogs()
+
+                if (showWelcome) {
+                    com.ozgen.navicloud.ui.components.WelcomeDialog(
+                        onImport = {
+                            showWelcome = false
+                            navController.navigate("import")
+                        },
+                        onDismiss = { showWelcome = false },
+                    )
+                }
             }
         }
     }

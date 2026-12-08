@@ -186,6 +186,11 @@ class MusicRepository @Inject constructor(
     private val _starredVersion = MutableStateFlow(0)
     val starredVersion: StateFlow<Int> = _starredVersion
 
+    // Первый запрос микса/волны после запуска приложения всегда идёт в сеть:
+    // «обновлять при каждом заходе» — требование, а не эффект смены даты.
+    private var mixBuiltThisRun = false
+    private var waveBuiltThisRun = false
+
     /**
      * Префикс ключей кэша. Версия в нём — рубильник: когда сервер получает
      * исправление, которое клиент кэшировал (пустой список треков, обложки
@@ -194,7 +199,9 @@ class MusicRepository @Inject constructor(
      * изменениях — старые ключи просто перестают читаться.
      */
     private suspend fun serverPrefix(): String =
-        "${servers.activeServer.first()?.id ?: 0}:c2:"
+        // c3 (2026-12-08): серверный фикс поиска альбомов и полного треклиста.
+        // Без бампа старые ответы `album:*` жили бы в Room до 24 часов.
+        "${servers.activeServer.first()?.id ?: 0}:c3:"
 
     /**
      * Offline-first okuma: TTL içinde cache'ten (ağa hiç çıkmadan), bayatsa
@@ -560,21 +567,28 @@ class MusicRepository @Inject constructor(
     }
 
     /**
-     * Günün Mix'i (50). Tazelik TTL değil TAKVİM GÜNÜ: cache'teki DailyMix.day bugünden
-     * farklıysa zorla yeniden üretilir — materyalize kadansıyla aynı karar, tek yerden.
+     * Микс дня (50). Свежесть — 12 часов, а не календарный день, и первый запрос
+     * после запуска приложения всегда идёт в сеть: «обновилось при заходе» — это
+     * требование, а не побочный эффект смены даты.
      */
     suspend fun naviCloudMix(force: Boolean = false): List<Song> {
+        val mustRefresh = force || !mixBuiltThisRun
+        mixBuiltThisRun = true
         val build: suspend () -> DailyMix = {
             val seeds = forYouSeeds()
             val pools = coroutineScope {
                 seeds.map { (id, _) -> async { similarSongs(id, 25) } }.map { it.await() }
             }
-            DailyMix(ForYouMixer.todayStamp(), ForYouMixer.blend(pools, perArtistCap = 3, target = 50))
+            DailyMix(
+                day = ForYouMixer.todayStamp(),
+                songs = ForYouMixer.blend(pools, perArtistCap = 3, target = 50),
+                builtAt = System.currentTimeMillis(),
+            )
         }
-        val cachedMix = runCatching { cached("foryou:mix", TTL_STABLE * 2, force) { build() } }
+        val cachedMix = runCatching { cached("foryou:mix", TTL_STABLE * 2, mustRefresh) { build() } }
             .getOrElse { return emptyList() }
-        if (cachedMix.day == ForYouMixer.todayStamp()) return cachedMix.songs
-        // Gün değişti: zorla tazele; ağ yoksa cached() bayata düşer → eski mix (sessiz)
+        if (ForYouMixer.isFresh(cachedMix.builtAt)) return cachedMix.songs
+        // Просрочено: пробуем пересобрать; без сети остаётся прошлый микс (молча).
         return runCatching { cached("foryou:mix", TTL_STABLE * 2, force = true) { build() }.songs }
             .getOrDefault(cachedMix.songs)
     }
@@ -694,24 +708,31 @@ class MusicRepository @Inject constructor(
     /**
      * DMU "wave": server-side endless radio over likes and plays.
      *
-     * Without a seed the first batch is cached for the calendar day (same cadence as the Mix) and
-     * the "Refresh" button passes `force`. With a seed it is a live refill for the queue — never
-     * cached, or every refill would replay yesterday's tail.
+     * Без seed первый пакет живёт 12 часов и **всегда пересобирается на старте
+     * приложения** (флаг `waveBuiltThisRun`): волна должна обновляться при каждом
+     * заходе. С seed — живая дозаправка очереди, кэш не используется вовсе.
      */
     suspend fun wave(count: Int = 30, seedArtistId: String? = null, force: Boolean = false): Wave {
         // Любой запрос волны доказывает, что сеть есть: очередь запретов уходит
         // здесь, а не по таймеру (таймер будил бы телефон зря).
         flushPendingDislikes()
         if (!seedArtistId.isNullOrBlank()) return fetchWave(count, seedArtistId)
+        val mustRefresh = force || !waveBuiltThisRun
+        waveBuiltThisRun = true
         val build: suspend () -> DailyWave = {
             val fetched = fetchWave(count, null)
-            // Boş sonucu gün boyu cache'lemeyiz: Deezer bir dakika sustu diye raf gün boyu kaybolmasın.
+            // Boş sonucu 12 saat cache'lemeyiz: Deezer bir dakika sustu diye raf kaybolmasın.
             if (fetched.songs.isEmpty()) throw IllegalStateException("empty wave")
-            DailyWave(ForYouMixer.todayStamp(), fetched.songs, fetched.seed)
+            DailyWave(
+                day = ForYouMixer.todayStamp(),
+                songs = fetched.songs,
+                seed = fetched.seed,
+                builtAt = System.currentTimeMillis(),
+            )
         }
-        val cachedWave = runCatching { cached("foryou:wave", TTL_STABLE * 2, force) { build() } }
+        val cachedWave = runCatching { cached("foryou:wave", TTL_STABLE * 2, mustRefresh) { build() } }
             .getOrElse { return Wave() }
-        if (cachedWave.day == ForYouMixer.todayStamp()) return Wave(cachedWave.songs, cachedWave.seed)
+        if (ForYouMixer.isFresh(cachedWave.builtAt)) return Wave(cachedWave.songs, cachedWave.seed)
         return runCatching {
             val fresh = cached("foryou:wave", TTL_STABLE * 2, force = true) { build() }
             Wave(fresh.songs, fresh.seed)

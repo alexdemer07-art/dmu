@@ -11,8 +11,17 @@ import java.time.LocalDate
  */
 object ForYouMixer {
 
-    /** Takvim günü damgası (lokal saat, "2026-07-21"). Mix tazeliği TTL değil GÜN ile ölçülür. */
+    /** Takvim günü damgası (lokal saat, "2026-07-21"). Eski kache gövdelerinde kalıyor. */
     fun todayStamp(): String = LocalDate.now().toString()
+
+    /** Свежесть «микса дня» и волны: полсуток. Раньше было «до смены даты» — теперь
+     *  волна обновляется при каждом запуске приложения и раз в 12 часов, если оно
+     *  висит открытым. */
+    const val FRESH_MS: Long = 12L * 60 * 60 * 1000
+
+    /** `builtAt` моложе 12 часов. 0 (старая запись кэша) — уже несвежая. */
+    fun isFresh(builtAt: Long, now: Long = System.currentTimeMillis()): Boolean =
+        builtAt > 0 && now - builtAt in 0 until FRESH_MS
 
     /**
      * Seed havuzlarını round-robin dokuyarak tek mix üretir:
@@ -64,14 +73,24 @@ object ForYouMixer {
     }
 }
 
-/** Günlük mix'in cache gövdesi — day değişince yeniden üretilir (TTL yerine takvim). */
+/** Günlük mix'in cache gövdesi — 12 saatten eskiyse yeniden üretilir. */
 @Serializable
-data class DailyMix(val day: String, val songs: List<Song>)
+data class DailyMix(
+    val day: String,
+    val songs: List<Song>,
+    /** Epoch ms, когда мик был собран. Старые кэши без поля = 0 = несвежий. */
+    val builtAt: Long = 0,
+)
 
-/** DMU "wave" ilk paketi — mix ile aynı kadans: gün değişince yeniden istenir. */
+/** DMU "wave" ilk paketi — mix ile aynı kadans: 12 saat ve каждый запуск. */
 /** seed по умолчанию null: старые записи кэша (без поля) читаются без миграции. */
 @Serializable
-data class DailyWave(val day: String, val songs: List<Song>, val seed: WaveSeed? = null)
+data class DailyWave(
+    val day: String,
+    val songs: List<Song>,
+    val seed: WaveSeed? = null,
+    val builtAt: Long = 0,
+)
 
 /** Materyalize durumunun cache gövdesi ("foryou:mixstate" anahtarı). */
 @Serializable

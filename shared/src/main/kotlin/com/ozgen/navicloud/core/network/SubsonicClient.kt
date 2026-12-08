@@ -12,6 +12,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
 
 class SubsonicException(val code: Int, message: String) : Exception(message)
 
@@ -48,12 +49,29 @@ class SubsonicClient(
         .addInterceptor(authInterceptor)
         .build()
 
+    /**
+     * `/api/import/…` ищет в каталоге каждую строку: 100 строк — это десятки
+     * секунд. Обычные 30 с чтения из DI такой ответ не дождутся.
+     */
+    private val importHttp: OkHttpClient = okHttp.newBuilder()
+        .readTimeout(180, TimeUnit.SECONDS)
+        .callTimeout(240, TimeUnit.SECONDS)
+        .build()
+
     val api: SubsonicApi = Retrofit.Builder()
         .baseUrl(restUrl)
         .client(okHttp)
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
         .create(SubsonicApi::class.java)
+
+    /** Наш `/api/…` рядом с `/rest`: тот же сервер, тот же интерсептор авторизации. */
+    val dmu: DmuApi = Retrofit.Builder()
+        .baseUrl((server.baseUrl.trimEnd('/') + "/api/").toHttpUrl())
+        .client(importHttp)
+        .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+        .build()
+        .create(DmuApi::class.java)
 
     private fun authedUrl(endpoint: String): HttpUrl.Builder =
         restUrl.newBuilder().addPathSegment(endpoint)

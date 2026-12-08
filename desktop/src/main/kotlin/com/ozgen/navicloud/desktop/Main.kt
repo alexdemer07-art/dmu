@@ -1,6 +1,7 @@
 package com.ozgen.navicloud.desktop
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,6 +60,22 @@ private val NaviCloudIconPainter: Painter by lazy {
         )
     } else {
         androidx.compose.ui.graphics.painter.ColorPainter(Color(0xFFFF8A1E))
+    }
+}
+
+/**
+ * Значок для системного трея: отдельный PNG с полями и прозрачностью. Полноразмерная
+ * иконка в 16 px выглядела оранжевым квадратом — в трее её не используем.
+ */
+private val TrayIconPainter: Painter by lazy {
+    val bytes = Thread.currentThread().contextClassLoader
+        ?.getResourceAsStream("/navicloud-tray.png")?.use { it.readBytes() }
+    if (bytes != null) {
+        androidx.compose.ui.graphics.painter.BitmapPainter(
+            org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap(),
+        )
+    } else {
+        NaviCloudIconPainter
     }
 }
 
@@ -258,6 +275,8 @@ private fun runApp() = application {
     val strings = com.ozgen.navicloud.i18n.stringsFor(language)
     var windowVisible by remember { mutableStateOf(true) }
     var miniOpen by remember { mutableStateOf(false) }
+    // Трей-меню рисуем сами: системный Win32-popup не подчиняется теме.
+    var trayMenuAt by remember { mutableStateOf<java.awt.Point?>(null) }
     // Mini pencere durumu (konum + varyant) tek kaynaktan — motordan bağımsız
     val miniModel = remember { MiniWindowModel() }
     val windowState = rememberWindowState(size = DpSize(1280.dp, 800.dp))
@@ -324,25 +343,67 @@ private fun runApp() = application {
             )
         }
     } else {
-        // AWT tepsisi (Windows + SNI'siz Linux): sol tık pencereyi getirir, sağ tık menüyü açar.
-        Tray(
-            icon = NaviCloudIconPainter,
-            tooltip = playerState.currentTrack?.let { "${it.song.artist} — ${it.song.title}" } ?: "DMU",
-            onAction = { showWindow() },
-            menu = {
-                Item(strings.trayShow, onClick = { showWindow() })
-                Item(strings.playerMiniPlayer, onClick = { openMini() })
-                Separator()
-                Item(
-                    if (playerState.isPlaying) strings.commonPause else strings.commonPlay,
-                    enabled = playerState.currentTrack != null,
-                    onClick = { player.togglePlayPause() },
+        // Свой AWT-трей, а не Compose `Tray`: он умеет только левый клик, а
+        // системное меню правой кнопки перекрасить нельзя. Здесь оба клика
+        // открывают наше меню в теме приложения, значок — отдельный трей-PNG
+        // (полноразмерная иконка в 16 px выглядела оранжевым квадратом).
+        var trayIcon by remember { mutableStateOf<java.awt.TrayIcon?>(null) }
+        DisposableEffect(Unit) {
+            val supported = java.awt.SystemTray.isSupported()
+            val image = runCatching {
+                Thread.currentThread().contextClassLoader
+                    ?.getResourceAsStream("/navicloud-tray.png")
+                    ?.use { javax.imageio.ImageIO.read(it) }
+                    ?.getScaledInstance(16, 16, java.awt.Image.SCALE_SMOOTH)
+            }.getOrNull()
+            if (!supported || image == null) {
+                onDispose { }
+            } else {
+                val systemTray = java.awt.SystemTray.getSystemTray()
+                val icon = java.awt.TrayIcon(image, "DMU")
+                icon.isImageAutoSize = true
+                icon.addMouseListener(
+                    object : java.awt.event.MouseAdapter() {
+                        override fun mouseReleased(event: java.awt.event.MouseEvent) {
+                            // Правая кнопка на Windows приходит как release с popup-trigger,
+                            // на некоторых тулках — как BUTTON3. Левый клик тоже открывает
+                            // меню: это единственный способ добраться до «Выход» из трея.
+                            if (event.isPopupTrigger ||
+                                event.button == java.awt.event.MouseEvent.BUTTON3 ||
+                                event.button == java.awt.event.MouseEvent.BUTTON1
+                            ) {
+                                trayMenuAt = java.awt.Point(event.xOnScreen, event.yOnScreen)
+                            }
+                        }
+                    },
                 )
-                Item(strings.commonPrevious, enabled = playerState.currentTrack != null, onClick = { player.skipPrevious() })
-                Item(strings.commonNext, enabled = playerState.currentTrack != null, onClick = { player.skipNext() })
-                Separator()
-                Item(strings.trayExit, onClick = { quitApp() })
-            },
+                runCatching { systemTray.add(icon) }
+                trayIcon = icon
+                onDispose {
+                    runCatching { systemTray.remove(icon) }
+                    trayIcon = null
+                }
+            }
+        }
+        // Подсказку трея обновлять нельзя без хаков: у java.awt.TrayIcon Kotlin
+        // мапит tooltip в приватное поле. Оставляем статичную «DMU» — клики важнее.
+    }
+
+    trayMenuAt?.let { point ->
+        TrayMenuWindow(
+            anchorX = point.x,
+            anchorY = point.y,
+            appearance = appearance,
+            autoAccent = autoAccent,
+            isPlaying = playerState.isPlaying,
+            hasTrack = playerState.currentTrack != null,
+            onShow = { trayMenuAt = null; showWindow() },
+            onMini = { trayMenuAt = null; openMini() },
+            onPlayPause = { trayMenuAt = null; player.togglePlayPause() },
+            onPrevious = { trayMenuAt = null; player.skipPrevious() },
+            onNext = { trayMenuAt = null; player.skipNext() },
+            onExit = { trayMenuAt = null; quitApp() },
+            onDismiss = { trayMenuAt = null },
         )
     }
 

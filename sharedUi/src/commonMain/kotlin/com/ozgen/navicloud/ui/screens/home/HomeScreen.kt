@@ -4,15 +4,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,7 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -45,27 +42,15 @@ import androidx.navigation.NavController
 import com.ozgen.navicloud.core.model.Album
 import com.ozgen.navicloud.core.model.Artist
 import com.ozgen.navicloud.core.model.HomeSection
-import com.ozgen.navicloud.core.model.Song
-import com.ozgen.navicloud.core.model.Wave
-import com.ozgen.navicloud.core.model.WaveNote
-import com.ozgen.navicloud.core.model.WaveSeed
-import com.ozgen.navicloud.core.model.waveNote
-import com.ozgen.navicloud.data.MixResult
 import com.ozgen.navicloud.data.MusicRepository
-import com.ozgen.navicloud.data.WAVE_WARM_AHEAD
 import com.ozgen.navicloud.i18n.Strings
 import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.ui.components.ArtistCard
 import com.ozgen.navicloud.ui.components.GhostCard
-import com.ozgen.navicloud.ui.components.LocalCoverTarget
-import com.ozgen.navicloud.ui.components.coverColumns
-import com.ozgen.navicloud.ui.components.MixHeroCard
-import com.ozgen.navicloud.ui.components.MixHeroStrip
 import com.ozgen.navicloud.ui.components.NaviRefreshBox
 import com.ozgen.navicloud.ui.components.OverlayAlbumCard
 import com.ozgen.navicloud.ui.components.RadioCard
-import com.ozgen.navicloud.ui.components.WaveCard
 import com.ozgen.navicloud.ui.containerViewModel
 import com.ozgen.navicloud.ui.i18n.LocalStrings
 import com.ozgen.navicloud.ui.rememberToaster
@@ -82,20 +67,12 @@ data class HomeUiState(
     val sections: List<HomeSection> = emptyList(),
     val error: String? = null,
     // For You rafları — her biri bağımsız damlar (progressive), boş+yüklenmiyor = raf gizli
-    val mix: List<Song> = emptyList(),
-    val mixLoading: Boolean = true,
-    val mixPlaylistId: String? = null,
     val radioArtists: List<Artist> = emptyList(),
     val radioLoading: Boolean = true,
     val similarArtists: List<Artist> = emptyList(),
     val similarLoading: Boolean = true,
     val rediscover: List<Album> = emptyList(),
     val rediscoverLoading: Boolean = true,
-    // DMU «Волна» — бесконечное радио; первый пакет кешируется на календарный день
-    val wave: List<Song> = emptyList(),
-    val waveSeed: WaveSeed? = null,
-    val waveLoading: Boolean = true,
-    val waveRefreshing: Boolean = false,
 )
 
 class HomeViewModel(
@@ -120,7 +97,7 @@ class HomeViewModel(
         }
     }
 
-    /** Pull-to-refresh: klasik rafları tazeler; mix YENİDEN ÜRETİLMEZ (günlük kadans). */
+    /** Pull-to-refresh: klasik rafları tazeler. Микс дня живёт в «Волне». */
     fun refresh() {
         load(force = true)
         loadForYou()
@@ -151,64 +128,7 @@ class HomeViewModel(
                 val v = runCatching { repo.rediscoverAlbums() }.getOrDefault(emptyList())
                 _state.update { it.copy(rediscover = v, rediscoverLoading = false) }
             }
-            launch { loadWave(force = false) }
-            launch {
-                val v = runCatching { repo.naviCloudMix() }.getOrDefault(emptyList())
-                _state.update { it.copy(mix = v, mixLoading = false, mixPlaylistId = runCatching { repo.naviCloudMixPlaylistId() }.getOrNull()) }
-                // Materyalize tetiği TEK yer burası (home iki platformda da startDestination)
-                val r = runCatching { repo.materializeNaviCloudMix() }.getOrDefault(MixResult.FAILED)
-                println("NaviCloudMix: materialize=$r")
-                if (r == MixResult.WRITTEN) {
-                    _state.update { it.copy(mixPlaylistId = runCatching { repo.naviCloudMixPlaylistId() }.getOrNull()) }
-                }
-            }
         }
-    }
-
-    fun playMix(label: String) {
-        val songs = _state.value.mix
-        if (songs.isEmpty()) return
-        player.play(songs, context = _state.value.mixPlaylistId?.let { PlaybackContext.Playlist(it) }, contextLabel = label)
-    }
-
-    /**
-     * DMU «Волна»: первый пакет кешируется на день, кнопка «Обновить» пересобирает (`force`).
-     * Пустой ответ не должен стирать уже показанную строку.
-     */
-    private suspend fun loadWave(force: Boolean) {
-        _state.update { it.copy(waveLoading = it.wave.isEmpty() && !force, waveRefreshing = force) }
-        val fetched = runCatching { repo.wave(force = force) }.getOrElse { Wave() }
-        _state.update { s ->
-            s.copy(
-                wave = fetched.songs.ifEmpty { s.wave },
-                // Пустой ответ не должен стирать объяснение к уже показанному списку.
-                waveSeed = if (fetched.songs.isEmpty()) s.waveSeed else fetched.seed,
-                waveLoading = false,
-                waveRefreshing = false,
-            )
-        }
-        // Голову волны прогреваем сразу: холодный резолв — 4–13 с, и первый тап
-        // иначе встречает тишину. Дальше очередь держит PlayerController.
-        val head = _state.value.wave.take(WAVE_WARM_AHEAD).map { it.id }
-        if (head.isNotEmpty()) viewModelScope.launch { repo.warm(head) }
-    }
-
-    fun refreshWave() {
-        if (_state.value.waveRefreshing) return
-        viewModelScope.launch { loadWave(force = true) }
-    }
-
-    /** Тап по карточке: играем с неё, а дальше очередь держит серверная волна. */
-    fun playWave(index: Int, label: String) {
-        val songs = _state.value.wave
-        if (songs.isEmpty()) return
-        val start = index.coerceIn(0, songs.lastIndex)
-        player.play(
-            songs,
-            startIndex = start,
-            context = PlaybackContext.Wave(songs[start].artistId),
-            contextLabel = label,
-        )
     }
 
     /** Radyo: topSongs+benzerler kuyruğu — Artist bağlamıyla endless sürer. */
@@ -229,14 +149,6 @@ private fun greeting(s: Strings): String = when (Calendar.getInstance().get(Cale
     in 12..17 -> s.homeGreetingAfternoon
     else -> s.homeGreetingEvening
 }
-
-/** Текст объяснения волны; null означает «строку не рисуем». */
-private fun waveNoteText(seed: WaveSeed?, strings: Strings): String? =
-    when (val note = waveNote(seed)) {
-        is WaveNote.Tags -> note.tags.joinToString(", ")
-        WaveNote.ChartHint -> strings.homeWaveChartHint
-        WaveNote.None -> null
-    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -282,8 +194,10 @@ fun HomeScreen(
                         )
                         IconButton(onClick = { navController.navigate("servers") }) {
                             Icon(
-                                Icons.Rounded.Dns,
-                                contentDescription = strings.homeServers,
+                                // Та же дверь, что и в «Библиотеке»: один экран — одна
+                                // иконка (шестерня), а не стойка серверов на одной вкладке.
+                                Icons.Rounded.Settings,
+                                contentDescription = strings.commonSettings,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -315,112 +229,8 @@ fun HomeScreen(
                         )
                     }
                 }
-                // --- For You: Günün Mix'i — TAM GENİŞLİK. Geniş ekran (≥600dp) ince tek-satır
-                // strip, telefon 2x yüksek kolaj hero. Yükleniyorken aynı biçimde ghost.
-                if (state.mixLoading || state.mix.isNotEmpty()) {
-                    item(key = "mix-hero", contentType = "mix-hero") {
-                        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            val wide = maxWidth >= 600.dp
-                            when {
-                                state.mix.isEmpty() && wide ->
-                                    GhostCard(Modifier.fillMaxWidth().height(92.dp), RoundedCornerShape(16.dp))
-                                state.mix.isEmpty() ->
-                                    GhostCard(Modifier.fillMaxWidth().aspectRatio(1.9f), RoundedCornerShape(16.dp))
-                                wide -> MixHeroStrip(
-                                    songs = state.mix,
-                                    onPlay = { vm.playMix(strings.homeMixTitle) },
-                                    onOpen = state.mixPlaylistId?.let { id -> { navController.navigate("playlist/$id") } },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                else -> MixHeroCard(
-                                    songs = state.mix,
-                                    onPlay = { vm.playMix(strings.homeMixTitle) },
-                                    onBadgeClick = state.mixPlaylistId?.let { id -> { navController.navigate("playlist/$id") } },
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(1.9f),
-                                )
-                            }
-                        }
-                    }
-                }
-                // --- DMU «Волна»: бесконечное радио, отдельной строкой ниже героя ---
-                if (state.waveLoading || state.wave.isNotEmpty()) {
-                    item(key = "wave-shelf", contentType = "foryou-shelf") {
-                        Column(Modifier.padding(top = 12.dp, bottom = 8.dp)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    strings.homeWaveSection,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = { vm.refreshWave() },
-                                    enabled = !state.waveRefreshing,
-                                ) {
-                                    Text(strings.commonRefresh)
-                                }
-                            }
-                            // Объяснение волны: метки жанров или честное «истории мало».
-                            // Пусто — строки нет вовсе, а не пустой отступ на её месте.
-                            waveNoteText(state.waveSeed, strings)?.let { note ->
-                                Text(
-                                    text = note,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp),
-                                )
-                            }
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                if (state.wave.isEmpty()) {
-                                    items(4, key = { "wave-ghost-$it" }) { GhostCard(Modifier.size(160.dp)) }
-                                } else {
-                                    items(state.wave.size, key = { state.wave[it].id }) { j ->
-                                        WaveCard(
-                                            song = state.wave[j],
-                                            onClick = { vm.playWave(j, strings.homeWaveSection) },
-                                            modifier = Modifier.size(160.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                // İlk bölüm: hızlı erişim grid'i (üstte bilgi yoğunluğu). Kolon sayısı içerik
-                // genişliğinden türer — telefonda 2, geniş ekranda 3-4 (karolar devleşmesin).
-                val firstSection = state.sections.firstOrNull()
-                if (firstSection != null) {
-                    item(key = "quick-grid", contentType = "grid") {
-                        BoxWithConstraints(Modifier.padding(horizontal = 16.dp)) {
-                            // Kolon = genişlik/hedef (cap'li) → 4K'da 4 dev kapak yerine tutarlı boyut.
-                            // Telefonda (hedef 176) 2 döner: eski coerceIn(2,4) ile birebir.
-                            val cols = coverColumns(maxWidth, LocalCoverTarget.current)
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                firstSection.albums.take(cols * 3).chunked(cols).forEach { rowAlbums ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        rowAlbums.forEach { album ->
-                                            OverlayAlbumCard(
-                                                album,
-                                                onClick = { navController.navigate("album/${album.id}") },
-                                                modifier = Modifier.weight(1f).aspectRatio(1f),
-                                            )
-                                        }
-                                        repeat(cols - rowAlbums.size) { Spacer(Modifier.weight(1f)) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                // «Микс дня» и «Моя волна» живут во вкладке «Волна»: на главной
+                // остаётся то, что включает музыку сразу — поиск и радио.
                 // --- For You: Sanatçı radyosu (kart tık = direkt çal, morph'lu spinner) ---
                 if (state.radioLoading || state.radioArtists.isNotEmpty()) {
                     item(key = "radio-shelf", contentType = "foryou-shelf") {
