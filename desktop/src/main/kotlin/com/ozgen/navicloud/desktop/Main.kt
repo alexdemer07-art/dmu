@@ -62,24 +62,22 @@ private val NaviCloudIconPainter: Painter = object : Painter() {
             ),
             cornerRadius = CornerRadius(size.minDimension * 0.22f),
         )
-        // Bulut (beyaz): taban + üç puf
-        drawRoundRect(
-            color = Color.White,
-            topLeft = Offset(w * 0.352f, h * 0.504f),
-            size = Size(w * 0.316f, h * 0.142f),
-            cornerRadius = CornerRadius(w * 0.064f),
-        )
-        drawCircle(Color.White, radius = w * 0.117f, center = Offset(w * 0.363f, h * 0.532f))
-        drawCircle(Color.White, radius = w * 0.137f, center = Offset(w * 0.656f, h * 0.520f))
-        drawCircle(Color.White, radius = w * 0.168f, center = Offset(w * 0.500f, h * 0.447f))
-        // Play üçgeni (mor)
-        val tri = Path().apply {
-            moveTo(w * 0.457f, h * 0.451f)
-            lineTo(w * 0.457f, h * 0.607f)
-            lineTo(w * 0.600f, h * 0.529f)
-            close()
+        // Волна: 5 белых столбиков-эквалайзер (тема DMU/«Волна»)
+        val inner = w - 2 * (w * 0.05f)
+        val fracs = floatArrayOf(0.34f, 0.62f, 0.90f, 0.58f, 0.40f)
+        val bw = inner * 0.10f
+        val gap = (inner - fracs.size * bw) / (fracs.size + 1)
+        for (i in fracs.indices) {
+            val bh = inner * fracs[i]
+            val bx = w * 0.05f + gap + i * (bw + gap)
+            val by = w * 0.05f + (inner - bh) / 2f
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(bx, by),
+                size = Size(bw, bh),
+                cornerRadius = CornerRadius(bw / 2f),
+            )
         }
-        drawPath(tri, Color(0xFF6D28D9))
     }
 }
 
