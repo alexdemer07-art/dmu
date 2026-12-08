@@ -13,4 +13,7 @@ object AppInfo {
      * формы; другой сервер добавляется в настройках (и через «Другой сервер»).
      */
     const val DEFAULT_SERVER_URL = "https://music.demerdxbx.ru"
+
+    /** Числовой код версии десктопа для авто-обновления; поднимать при релизе. */
+    const val DESKTOP_VERSION_CODE = 28
 }

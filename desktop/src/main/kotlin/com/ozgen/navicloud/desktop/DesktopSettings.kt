@@ -69,6 +69,8 @@ import com.ozgen.navicloud.ui.screens.settings.commonLicenses
 import com.ozgen.navicloud.ui.screens.settings.desktopLicenses
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -430,6 +432,51 @@ fun DesktopSettingsScreen(navController: NavHostController) {
                     internetLyrics = it
                     DesktopPrefs.internetLyrics = it
                 })
+            },
+        )
+
+        SectionHeader("Обновление приложения")
+        var updateMsg by remember { mutableStateOf<String?>(null) }
+        var updateBusy by remember { mutableStateOf(false) }
+        val runUpdateCheck: () -> Unit = {
+            val base = active?.baseUrl
+            if (base == null) {
+                updateMsg = "Сначала подключи сервер"
+            } else if (!updateBusy) {
+                updateBusy = true
+                updateMsg = "Проверяю…"
+                scope.launch {
+                    val upd = withContext(Dispatchers.IO) { DesktopUpdater.check(base) }
+                    if (upd == null) {
+                        updateBusy = false
+                        updateMsg = "У тебя последняя версия (${AppInfo.VERSION})"
+                    } else {
+                        val dir = DesktopUpdater.installDir()
+                        if (dir == null) {
+                            updateBusy = false
+                            updateMsg = "Обновление только для установленной версии"
+                        } else {
+                            updateMsg = "Качаю ${upd.versionName}…"
+                            val ok = withContext(Dispatchers.IO) { DesktopUpdater.apply(base, upd, dir) }
+                            if (ok) {
+                                updateMsg = "Перезапускаюсь…"
+                                kotlin.system.exitProcess(0)
+                            } else {
+                                updateBusy = false
+                                updateMsg = "Не удалось обновиться"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SettingRow(
+            icon = { Icon(Icons.Rounded.CloudSync, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = "Версия ${AppInfo.VERSION}",
+            subtitle = updateMsg ?: "Проверить обновление",
+            onClick = runUpdateCheck,
+            trailing = {
+                TextButton(onClick = runUpdateCheck) { Text(if (updateBusy) "…" else "Проверить") }
             },
         )
 
