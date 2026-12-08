@@ -137,23 +137,41 @@ def get_artist(request: Request, id: str) -> object:
 
 @router.get("/getAlbum.view")
 @router.get("/getAlbum")
-def get_album(
+async def get_album(
     request: Request, id: str, user: Principal = Depends(current_user)
 ) -> object:
+    settings = request.app.state.settings
+    album_sql = """
+        SELECT al.id, al.name, al.year, al.artist_id, al.cover_art, al.created_at,
+               ar.name AS artist_name
+        FROM albums al
+        LEFT JOIN artists ar ON ar.id = al.artist_id
+        WHERE al.id = ?
+    """
     with _db(request) as conn:
-        album_row = conn.execute(
-            """
-            SELECT al.id, al.name, al.year, al.artist_id, al.cover_art, al.created_at,
-                   ar.name AS artist_name
-            FROM albums al
-            LEFT JOIN artists ar ON ar.id = al.artist_id
-            WHERE al.id = ?
-            """,
-            (id,),
-        ).fetchone()
-        if album_row is None:
-            raise SubsonicError(70, f"Album not found: {id}")
+        album_row = conn.execute(album_sql, (id,)).fetchone()
+    if album_row is None:
+        raise SubsonicError(70, f"Album not found: {id}")
 
+    # Год: Deezer в поиске дату не отдаёт — она только в деталях альбома.
+    # Подтягиваем один раз (кэш 10 мин) и закрепляем в albums/tracks, чтобы
+    # дальше год приходил клиенту без лишних запросов.
+    if album_row["year"] is None and id.startswith("al_"):
+        try:
+            detail = await catalog.deezer(f"/album/{id[3:]}", {}, settings.db_path)
+            raw_date = str(detail.get("release_date") or "")
+            year = int(raw_date[:4]) if raw_date[:4].isdigit() else None
+            if year:
+                with connect(settings.db_path) as conn2:
+                    conn2.execute("UPDATE albums SET year = ? WHERE id = ? AND year IS NULL", (year, id))
+                    conn2.execute(
+                        "UPDATE tracks SET year = ? WHERE album_id = ? AND year IS NULL", (year, id)
+                    )
+        except catalog.CatalogError:
+            pass
+
+    with _db(request) as conn:
+        album_row = conn.execute(album_sql, (id,)).fetchone()
         track_rows = conn.execute(
             """
             SELECT t.*, al.name AS album_name, ar.name AS artist_name
