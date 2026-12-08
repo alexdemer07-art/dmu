@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
@@ -49,35 +50,15 @@ private class DesktopDeps(
 )
 
 /** Uygulama/tepsi ikonu: mor→indigo gradyan yuvarlak kare + beyaz bulut + mor play. */
-private val NaviCloudIconPainter: Painter = object : Painter() {
-    override val intrinsicSize = Size(512f, 512f)
-    override fun DrawScope.onDraw() {
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF8E5BFF), Color(0xFF5B34E0)),
-                start = Offset(0f, 0f),
-                end = Offset(w, h),
-            ),
-            cornerRadius = CornerRadius(size.minDimension * 0.22f),
+private val NaviCloudIconPainter: Painter by lazy {
+    val bytes = Thread.currentThread().contextClassLoader
+        ?.getResourceAsStream("/navicloud-icon.png")?.use { it.readBytes() }
+    if (bytes != null) {
+        androidx.compose.ui.graphics.painter.BitmapPainter(
+            org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap(),
         )
-        // Волна: 5 белых столбиков-эквалайзер (тема DMU/«Волна»)
-        val inner = w - 2 * (w * 0.05f)
-        val fracs = floatArrayOf(0.34f, 0.62f, 0.90f, 0.58f, 0.40f)
-        val bw = inner * 0.10f
-        val gap = (inner - fracs.size * bw) / (fracs.size + 1)
-        for (i in fracs.indices) {
-            val bh = inner * fracs[i]
-            val bx = w * 0.05f + gap + i * (bw + gap)
-            val by = w * 0.05f + (inner - bh) / 2f
-            drawRoundRect(
-                color = Color.White,
-                topLeft = Offset(bx, by),
-                size = Size(bw, bh),
-                cornerRadius = CornerRadius(bw / 2f),
-            )
-        }
+    } else {
+        androidx.compose.ui.graphics.painter.ColorPainter(Color(0xFFFF8A1E))
     }
 }
 
