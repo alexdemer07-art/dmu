@@ -58,6 +58,7 @@ fun TrackInfoSheet(song: Song, quality: StreamQuality, isLocal: Boolean) {
         InfoRow(strings.trackInfoBitDepth, info.bitDepth?.let { "$it bit" })
         InfoRow(strings.trackInfoChannels, info.channels?.let { channelLabel(it, strings) })
         InfoRow(strings.trackInfoDuration, formatDuration(info.durationSec))
+        InfoRow(strings.trackInfoYear, info.year?.toString())
         InfoRow(strings.trackInfoSize, info.sizeBytes?.let { formatBytes(it) })
 
         Spacer(Modifier.height(4.dp))

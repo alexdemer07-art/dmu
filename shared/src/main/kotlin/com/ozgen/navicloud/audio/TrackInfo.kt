@@ -20,6 +20,8 @@ data class TrackInfo(
     val bitDepth: Int?,
     val durationSec: Int,
     val sizeBytes: Long?,
+    /** Год выпуска (из каталога/тегов); null — неизвестен. */
+    val year: Int?,
     /** true → sunucu bu parçayı transcode ederek gönderir (kaynak → çıkış). */
     val transcoded: Boolean,
     val outputCodec: String?,
@@ -45,6 +47,7 @@ fun buildTrackInfo(song: Song, quality: StreamQuality, isLocal: Boolean): TrackI
         bitDepth = song.bitDepth,
         durationSec = song.duration,
         sizeBytes = song.size,
+        year = song.year,
         transcoded = transcoded,
         outputCodec = if (transcoded) "MP3" else null,
         outputBitrateKbps = if (transcoded) quality.kbps else null,

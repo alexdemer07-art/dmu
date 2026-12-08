@@ -178,6 +178,7 @@
   "trackInfoBitDepth": "Bit depth",
   "trackInfoChannels": "Channels",
   "trackInfoDuration": "Duration",
+  "trackInfoYear": "Year",
   "trackInfoSize": "Size",
   "trackInfoStream": "Stream",
   "trackInfoStreamOriginal": "Original • no transcode",
