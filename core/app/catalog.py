@@ -126,17 +126,90 @@ def artist_item(raw: dict) -> dict:
     }
 
 
+# --- Кириллица → латиница для поиска в Deezer ------------------------------
+# Deezer индексирует по латинскому написанию артиста: «Krapiva Jazz» находится
+# по `krapiva jazz`, но не по `крапива джаз`. Поэтому кириллический запрос
+# дополнительно транслитерируется, а результаты обоих поисков сливаются.
+# Заимствования (жанры) пишем по-английски: «джаз» → `jazz`, а не `dzhaz`.
+_TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+_LOANWORDS = {
+    "джаз": "jazz", "рок": "rock", "блюз": "blues", "поп": "pop", "рэп": "rap",
+    "хип-хоп": "hip hop", "хип": "hip", "хоп": "hop", "метал": "metal",
+    "металл": "metal", "панк": "punk", "фанк": "funk", "соул": "soul",
+    "кантри": "country", "регги": "reggae", "техно": "techno", "хаус": "house",
+    "транс": "trance", "дабстеп": "dubstep", "инди": "indie",
+    "электроника": "electronic", "лоуфай": "lofi", "лоу-фай": "lofi",
+}
+
+
+def _has_cyrillic(text: str) -> bool:
+    return any("\u0400" <= ch <= "\u04ff" for ch in text)
+
+
+def latin_hint(query: str) -> str:
+    """Латинская подсказка для кириллицы: «крапива джаз» → `krapiva jazz`."""
+    words = []
+    for word in query.split():
+        low = word.lower()
+        if low in _LOANWORDS:
+            words.append(_LOANWORDS[low])
+        else:
+            words.append("".join(_TRANSLIT.get(ch, ch) for ch in word))
+    return " ".join(words).strip()
+
+
 async def search(db_path: Path, query: str, limit: int = 25) -> dict:
-    """Один запрос — три среза каталога. Треки важнее, поэтому они первыми."""
-    tracks_raw = await deezer("/search", {"q": query, "limit": limit}, db_path)
-    albums_raw = await deezer("/search/album", {"q": query, "limit": limit // 2 or 1}, db_path)
-    artists_raw = await deezer("/search/artist", {"q": query, "limit": limit // 2 or 1}, db_path)
+    """Три среза каталога. Для кириллицы — плюс латинская транслитерация.
+
+    Оригинал и подсказку ищем оба и **чередуем** по одному (после дедупа по id):
+    кириллический артист найдётся кириллицей, а Latin-named вроде «Krapiva Jazz»
+    — транслитерацией. Чередование важно: `search3` берёт первые `limit`, и при
+    простом «оригинал + транслит» латинские результаты срезались бы целиком.
+    """
+    queries = [query]
+    if _has_cyrillic(query):
+        hint = latin_hint(query)
+        if hint and hint.lower() != query.strip().lower():
+            queries.append(hint)
+
+    per_q_tracks: list[list[dict]] = []
+    per_q_albums: list[list[dict]] = []
+    per_q_artists: list[list[dict]] = []
+    for q in queries:
+        per_q_tracks.append((await deezer("/search", {"q": q, "limit": limit}, db_path)).get("data", []) or [])
+        per_q_albums.append((await deezer("/search/album", {"q": q, "limit": limit // 2 or 1}, db_path)).get("data", []) or [])
+        per_q_artists.append((await deezer("/search/artist", {"q": q, "limit": limit // 2 or 1}, db_path)).get("data", []) or [])
+
+    def _merge(groups: list[list[dict]]) -> list[dict]:
+        seen: set = set()
+        out: list[dict] = []
+        idx = [0] * len(groups)
+        while True:
+            progressed = False
+            for gi, g in enumerate(groups):
+                if idx[gi] < len(g):
+                    item = g[idx[gi]]
+                    idx[gi] += 1
+                    progressed = True
+                    key = item.get("id")
+                    if key not in seen:
+                        seen.add(key)
+                        out.append(item)
+            if not progressed:
+                break
+        return out
 
     return {
         "query": query,
-        "tracks": [track_item(item) for item in tracks_raw.get("data", [])],
-        "albums": [album_item(item) for item in albums_raw.get("data", [])],
-        "artists": [artist_item(item) for item in artists_raw.get("data", [])],
+        "tracks": [track_item(item) for item in _merge(per_q_tracks)],
+        "albums": [album_item(item) for item in _merge(per_q_albums)],
+        "artists": [artist_item(item) for item in _merge(per_q_artists)],
     }
 
 
