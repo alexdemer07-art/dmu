@@ -30,6 +30,8 @@ import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.outlined.Waves
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,6 +81,7 @@ import com.ozgen.navicloud.ui.screens.album.AlbumScreen
 import com.ozgen.navicloud.ui.screens.artist.ArtistScreen
 import com.ozgen.navicloud.ui.screens.home.HomeScreen
 import com.ozgen.navicloud.ui.screens.library.LibraryScreen
+import com.ozgen.navicloud.ui.screens.wave.WaveScreen
 import com.ozgen.navicloud.ui.screens.login.LoginScreen
 import com.ozgen.navicloud.ui.screens.nowplaying.NowPlayingViewModel
 import com.ozgen.navicloud.ui.screens.playlist.PlaylistScreen
@@ -116,6 +119,7 @@ private data class BottomTab(
 
 private val tabs = listOf(
     BottomTab("home", Icons.Outlined.Home, Icons.Rounded.Home),
+    BottomTab("wave", Icons.Outlined.Waves, Icons.Rounded.Waves),
     // Поиск живёт строкой на главной: вкладка внизу была лишним экраном-посредником.
     BottomTab("library", Icons.Outlined.LibraryMusic, Icons.Rounded.LibraryMusic),
 )
@@ -125,6 +129,7 @@ private fun tabLabel(route: String): String {
     val s = LocalStrings.current
     return when (route) {
         "home" -> s.rootTabHome
+        "wave" -> s.homeWaveSection
         "search" -> s.rootTabSearch
         else -> s.rootTabLibrary
     }
@@ -183,6 +188,7 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
             modifier = navModifier,
         ) {
             composable("home") { HomeScreen(navController) }
+            composable("wave") { WaveScreen(navController) }
             composable("search") { SearchScreen(navController) }
             composable("library") { LibraryScreen(navController) }
             composable("album/{id}") { entry ->
