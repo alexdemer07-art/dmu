@@ -50,7 +50,11 @@ def migrated_db(tmp_path) -> Path:
 
 def test_v8_to_v9_adds_recommendation_tables(migrated_db):
     with connect(migrated_db) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 9
+        # Дальше схема растёт своими миграциями; здесь важно, что v8→v9
+        # применилась и база дошла до актуальной версии, а не застряла на 8.
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        assert version == SCHEMA_VERSION
+        assert version >= 9
         for table in ("artist_tags", "dislikes"):
             assert shape(conn, table), f"нет таблицы {table}"
 

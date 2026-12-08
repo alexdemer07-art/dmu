@@ -9,6 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from .. import catalog, models, wave
 from ..db import connect
 from ..subsonic import SubsonicError, current_user, ok
+from ..tracks import TrackCard, ensure_track
 from ..users import Principal
 
 router = APIRouter()
@@ -16,6 +17,52 @@ router = APIRouter()
 
 def _db(request: Request) -> sqlite3.Connection:
     return connect(request.app.state.settings.db_path)
+
+
+def _persist_album_detail(db_path, album_id: str, detail: dict) -> None:
+    """Досоздаёт в каталоге все треки альбома из ответа Deezer.
+
+    Поиск заводит лишь те треки, что попали в выдачу, а на экране альбома
+    нужен весь треклист. Позиции берём из порядка ответа: отдельного поля в
+    `/album` нет, но массив уже отсортирован. Существующие строки не теряют
+    флаг «без цензуры» — `ensure_track` его не перезаписывает.
+    """
+    raw_date = str(detail.get("release_date") or "")
+    year = int(raw_date[:4]) if raw_date[:4].isdigit() else None
+    album_title = detail.get("title")
+    cover = detail.get("cover_medium") or detail.get("cover")
+    tracks = (detail.get("tracks") or {}).get("data") or []
+
+    with connect(db_path) as conn:
+        conn.execute(
+            "UPDATE albums SET year = COALESCE(year, ?), cover_art = COALESCE(cover_art, ?) "
+            "WHERE id = ?",
+            (year, cover, album_id),
+        )
+        for index, raw in enumerate(tracks, start=1):
+            artist = raw.get("artist") or {}
+            ensure_track(
+                conn,
+                TrackCard(
+                    id=str(raw.get("id") or ""),
+                    title=raw.get("title_short") or raw.get("title") or "",
+                    artist=artist.get("name"),
+                    artist_id=str(artist.get("id") or ""),
+                    album=album_title,
+                    album_id=str(detail.get("id") or ""),
+                    duration=raw.get("duration"),
+                    explicit=bool(raw.get("explicit_lyrics")),
+                    cover=cover,
+                    preview=raw.get("preview"),
+                    source="deezer",
+                    track_no=raw.get("track_position") or index,
+                    disc_no=raw.get("disk_number") or 1,
+                ),
+            )
+        if year:
+            conn.execute(
+                "UPDATE tracks SET year = COALESCE(year, ?) WHERE album_id = ?", (year, album_id)
+            )
 
 
 def _liked_ids(conn: sqlite3.Connection, user_id: str) -> set[str]:
@@ -153,22 +200,18 @@ async def get_album(
     if album_row is None:
         raise SubsonicError(70, f"Album not found: {id}")
 
-    # Год: Deezer в поиске дату не отдаёт — она только в деталях альбома.
-    # Подтягиваем один раз (кэш 10 мин) и закрепляем в albums/tracks, чтобы
-    # дальше год приходил клиенту без лишних запросов.
-    if album_row["year"] is None and id.startswith("al_"):
+    # Карточка из поиска заводит в базу только те треки, что попали в выдачу.
+    # Поэтому экран альбома показывал один-два трека вместо всего треклиста.
+    # Тянем детали альбома из Deezer (кэш 10 мин) и досоздаём треки; настоящую
+    # библиотеку это не ломает: `ensure_track` только дополняет строки.
+    raw_id = id[3:] if id.startswith("al_") and id[3:].isdigit() else ""
+    if raw_id:
         try:
-            detail = await catalog.deezer(f"/album/{id[3:]}", {}, settings.db_path)
-            raw_date = str(detail.get("release_date") or "")
-            year = int(raw_date[:4]) if raw_date[:4].isdigit() else None
-            if year:
-                with connect(settings.db_path) as conn2:
-                    conn2.execute("UPDATE albums SET year = ? WHERE id = ? AND year IS NULL", (year, id))
-                    conn2.execute(
-                        "UPDATE tracks SET year = ? WHERE album_id = ? AND year IS NULL", (year, id)
-                    )
+            detail = await catalog.deezer(f"/album/{raw_id}", {}, settings.db_path)
         except catalog.CatalogError:
-            pass
+            detail = None
+        if detail is not None:
+            _persist_album_detail(settings.db_path, id, detail)
 
     with _db(request) as conn:
         album_row = conn.execute(album_sql, (id,)).fetchone()

@@ -181,6 +181,8 @@ async def search3(
                         cover=item.get("cover"),
                         preview=item.get("preview"),
                         source=item.get("source") or "deezer",
+                        track_no=item.get("track_no"),
+                        disc_no=item.get("disc_no"),
                     )
                     ids.append(ensure_track(conn, card))
                 if ids:

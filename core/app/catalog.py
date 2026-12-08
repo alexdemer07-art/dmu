@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -164,6 +165,183 @@ def latin_hint(query: str) -> str:
     return " ".join(words).strip()
 
 
+# --- Альбомный запрос ------------------------------------------------------
+# «from zero» — это ещё и имя группы From Zero. Deezer в таком случае отдаёт
+# её треки, а от Linkin Park оставляет два вступления, и человек, искавший
+# альбом, видит мусор. Поэтому если запрос похож на название альбома, треки
+# этого альбома идут первыми, а рядом встают его версии (Deluxe, A Cappellas).
+# Сравнение — по «ядру» названия: скобки и хвосты вроде «Deluxe Edition»,
+# «20th Anniversary Edition» или «A Cappellas + Instrumentals» отрезаются.
+_PARENS = re.compile(r"[\(\{\[][^\)\}\]]*[\)\}\]]")
+_WORDS = re.compile(r"[0-9]+(?:st|nd|rd|th)?|[^\W\d_]+", re.UNICODE)
+_EDITION_WORD = re.compile(
+    r"(?:"
+    r"[0-9]+(?:st|nd|rd|th)?|"
+    r"deluxe|expanded|bonus|anniversary|edition|remaster(?:ed)?|reissue|"
+    r"special|collector'?s?|super|version|remix(?:es)?|"
+    r"instrumentals?|cappellas?|live|acoustic|unplugged|mono|stereo|"
+    r"a|an|the|and|of"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _words(text: Any) -> list[str]:
+    return _WORDS.findall(str(text or "").casefold())
+
+
+def _album_core_tokens(title: Any) -> list[str]:
+    """Название альбома без версии: «From Zero (Deluxe Edition)» → `from zero`."""
+    words = _words(_PARENS.sub(" ", str(title or "")))
+    while words and _EDITION_WORD.fullmatch(words[-1]):
+        words.pop()
+    return words
+
+
+def _album_artist_tokens(raw: dict) -> list[str]:
+    return _words((raw.get("artist") or {}).get("name"))
+
+
+def _album_match_strength(
+    query_words: list[str], album_words: list[str], artist_words: list[str]
+) -> int:
+    """0 — не альбомный запрос, 2 — версия/артист+альбом, 3 — точное название.
+
+    Ядро названия должно совпасть с запросом целиком. Единственные исключения:
+    в запросе после названия стоят только пометки версии («from zero deluxe»),
+    либо перед названием стоит имя артиста («linkin park from zero»). Иначе
+    «queen» цеплялось бы за альбом «Queen Budapest», а «from zero» — за
+    одноимённую группу.
+    """
+    if not query_words or not album_words:
+        return 0
+    if album_words == query_words:
+        return 3
+    size = len(album_words)
+    if query_words[:size] == album_words:
+        tail = query_words[size:]
+        if all(_EDITION_WORD.fullmatch(word) for word in tail):
+            return 2
+    if query_words[-size:] == album_words:
+        head = query_words[:-size]
+        if head and set(head) <= set(artist_words):
+            return 2
+    return 0
+
+
+def _album_target(query: str, albums: list[dict]) -> dict | None:
+    """Самый правдоподобный «этот запрос — название альбома» среди первых пяти.
+
+    Первые пять — потому что дальше Deezer уже откровенно угадывает. Точное
+    совпадение важнее версии; при равенстве выигрывает альбом, чьё сырое
+    название начинается с запроса («from zero deluxe» → Deluxe Edition).
+    """
+    query_words = _words(query)
+    if not query_words:
+        return None
+    best: tuple[tuple[int, int], dict] | None = None
+    for raw in albums[:5]:
+        strength = _album_match_strength(
+            query_words, _album_core_tokens(raw.get("title")), _album_artist_tokens(raw)
+        )
+        if not strength:
+            continue
+        raw_words = _words(raw.get("title"))
+        exact = 1 if raw_words[: len(query_words)] == query_words else 0
+        score = (strength, exact)
+        if best is None or score > best[0]:
+            best = (score, raw)
+    return best[1] if best else None
+
+
+def _album_track_items(detail: dict) -> list[dict]:
+    """Треки альбома в формате `/api/search`, с номерами по порядку Deezer."""
+    album_id = str(detail.get("id") or "")
+    album_title = detail.get("title")
+    cover = _cover(detail)
+    items: list[dict] = []
+    raw_tracks = (detail.get("tracks") or {}).get("data") or []
+    for index, raw in enumerate(raw_tracks, start=1):
+        item = track_item(raw)
+        item["album"] = album_title
+        item["album_id"] = album_id
+        item["cover"] = item["cover"] or cover
+        # В `/album` отдельного поля позиции нет — порядок массива и есть порядок.
+        item["track_no"] = raw.get("track_position") or index
+        item["disc_no"] = raw.get("disk_number") or 1
+        items.append(item)
+    return items
+
+
+def _dedup_by_id(items: list[dict]) -> list[dict]:
+    seen: set[str] = set()
+    out: list[dict] = []
+    for item in items:
+        key = str(item.get("id") or "")
+        if key and key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
+async def _album_family(
+    db_path: Path, query: str, albums: list[dict]
+) -> tuple[list[dict], list[dict]]:
+    """Альбомы запроса одной семьёй + полный треклист главного.
+
+    Возвращает (`альбомы`, `треки`). Если запрос не альбомный или Deezer не
+    ответил на дополнительные запросы, отдаём то, что было: поиск не должен
+    падать из-за необязательного улучшения.
+    """
+    target = _album_target(query, albums)
+    if target is None:
+        return [], []
+
+    query_words = _words(query)
+    target_id = str(target.get("id") or "")
+
+    family: dict[str, dict] = {}
+    artist = target.get("artist") or {}
+    artist_id = str(artist.get("id") or "")
+    if artist_id:
+        try:
+            owned = await deezer(f"/artist/{artist_id}/albums", {"limit": 100}, db_path)
+        except CatalogError:
+            owned = {}
+        for raw in owned.get("data", []) or []:
+            # В дискографии Deezer нет поля `artist` — подставляем владельца,
+            # иначе карточка альбома останется без исполнителя.
+            raw = {**raw, "artist": artist}
+            if _album_match_strength(
+                query_words, _album_core_tokens(raw.get("title")), _album_artist_tokens(raw)
+            ):
+                family[str(raw.get("id"))] = raw
+    family.setdefault(target_id, target)
+
+    primary = family[target_id]
+    others = [raw for key, raw in family.items() if key != target_id]
+    # Сначала сама пластинка, затем версии — от свежей к старой.
+    others.sort(
+        key=lambda raw: (str(raw.get("release_date") or ""), str(raw.get("id") or "")),
+        reverse=True,
+    )
+    ordered = [primary] + others
+
+    # В дискографии нет числа треков, а в выдаче поиска у части версий оно есть.
+    # Забираем оттуда, чтобы карточка не показывала «0 треков».
+    known = {str(raw.get("id") or ""): raw for raw in albums}
+    for raw in ordered:
+        source = known.get(str(raw.get("id") or "")) or {}
+        if source.get("nb_tracks") is not None:
+            raw["nb_tracks"] = source["nb_tracks"]
+
+    try:
+        detail = await deezer(f"/album/{target_id}", {}, db_path)
+    except CatalogError:
+        return ordered, []
+    return ordered, _album_track_items(detail)
+
+
 async def search(db_path: Path, query: str, limit: int = 25) -> dict:
     """Три среза каталога. Для кириллицы — плюс латинская транслитерация.
 
@@ -205,11 +383,20 @@ async def search(db_path: Path, query: str, limit: int = 25) -> dict:
                 break
         return out
 
+    raw_tracks = _merge(per_q_tracks)
+    raw_albums = _merge(per_q_albums)
+    artists = _merge(per_q_artists)
+
+    family, album_tracks = await _album_family(db_path, query, raw_albums)
+    family_ids = {str(raw.get("id") or "") for raw in family}
+    albums = family + [raw for raw in raw_albums if str(raw.get("id") or "") not in family_ids]
+
     return {
         "query": query,
-        "tracks": [track_item(item) for item in _merge(per_q_tracks)],
-        "albums": [album_item(item) for item in _merge(per_q_albums)],
-        "artists": [artist_item(item) for item in _merge(per_q_artists)],
+        # Полный треклист альбома — первым: искал альбом, получил альбом.
+        "tracks": _dedup_by_id(album_tracks + [track_item(item) for item in raw_tracks]),
+        "albums": [album_item(item) for item in albums],
+        "artists": [artist_item(item) for item in artists],
     }
 
 
@@ -236,12 +423,6 @@ async def track_preview(db_path: Path, deezer_id: str, *, ttl: int = 300) -> str
 async def album_with_tracks(db_path: Path, album_id: str) -> dict:
     album = await deezer(f"/album/{album_id}", {}, db_path)
     album_card = album_item(album)
-    tracks = []
-    for raw in (album.get("tracks") or {}).get("data", []):
-        # В ответе /album/{id} у треков нет вложенного album — подставляем из карточки.
-        item = track_item(raw)
-        item["album"] = album_card["title"]
-        item["album_id"] = album_card["id"]
-        item["cover"] = item["cover"] or album_card["cover"]
-        tracks.append(item)
-    return {"album": album_card, "tracks": tracks}
+    # В ответе /album/{id} у треков может не быть вложенного album — подставляем
+    # из карточки, а позицию берём из порядка Deezer.
+    return {"album": album_card, "tracks": _album_track_items(album)}

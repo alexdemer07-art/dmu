@@ -28,6 +28,11 @@ class TrackCard(BaseModel):
     cover: str | None = None
     preview: str | None = None
     source: str = Field(default="deezer")
+    # Позиция в альбоме. Нужна, чтобы экран альбома шёл по порядку, а не по
+    # алфавиту: каталог отдаёт треки списком, и этот список — единственный
+    # источник правильного номера (в `/album` отдельного поля нет).
+    track_no: int | None = None
+    disc_no: int | None = None
 
 
 def prefixed(prefix: str, raw: str) -> str:
@@ -63,11 +68,22 @@ def ensure_track(conn: sqlite3.Connection, card: TrackCard) -> str:
         (album_id, artist_id, card.album or "Unknown album", card.cover),
     )
     conn.execute(
-        "INSERT INTO tracks(id, album_id, artist_id, title, duration, is_uncensored) "
-        "VALUES(?, ?, ?, ?, ?, ?) "
+        "INSERT INTO tracks(id, album_id, artist_id, title, track_no, disc_no, duration, is_uncensored) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(id) DO UPDATE SET title = excluded.title, "
+        "track_no = COALESCE(excluded.track_no, tracks.track_no), "
+        "disc_no = COALESCE(excluded.disc_no, tracks.disc_no), "
         "duration = COALESCE(excluded.duration, tracks.duration)",
-        (track, album_id, artist_id, card.title, card.duration, 1 if card.explicit else 0),
+        (
+            track,
+            album_id,
+            artist_id,
+            card.title,
+            card.track_no,
+            card.disc_no,
+            card.duration,
+            1 if card.explicit else 0,
+        ),
     )
 
     if card.preview:
