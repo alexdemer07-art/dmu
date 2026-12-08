@@ -76,7 +76,10 @@ class LikeDownloads(
      * [have] — уже скачанные id (их не трогаем).
      */
     fun syncMissing(starred: List<Song>, have: Set<String>) {
+        // ОТКЛЮЧЕНО 2026-12-08: массовый серверный резолв стримов ломает БД (fd-баг,
+        // инцидент dmu.db header corruption). Скачивание — вручную (меню трека /
+        // альбом / плейлист). Включить, когда починят сервер.
+        @Suppress("UNUSED_VARIABLE")
         val missing = starred.filter { it.id !in have }
-        if (missing.isNotEmpty()) events.trySend(Event.Sync(missing))
     }
 }

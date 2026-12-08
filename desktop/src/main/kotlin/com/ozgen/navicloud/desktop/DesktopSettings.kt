@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -113,6 +114,8 @@ object DesktopPrefs {
         val albumArtGlow: Boolean = true,
         // hi-DPI ilk-açılış ipucu bir kez gösterildi mi.
         val hiDpiHintShown: Boolean = false,
+        // Папка скачивания треков (ПК). null → default (S:\DMU\music или ~/.navicloud/music).
+        val downloadsDir: String? = null,
     )
 
     private val file = File(System.getProperty("user.home"), ".navicloud/settings.json")
@@ -177,6 +180,23 @@ object DesktopPrefs {
         set(value) {
             downloadWifiOnlyFlow.value = value
             save(load().copy(downloadWifiOnly = value))
+        }
+
+    /** Папка скачивания треков (ПК). Default — S:\DMU\music, иначе ~/.navicloud/music. */
+    val downloadsDirFlow: MutableStateFlow<String> =
+        MutableStateFlow(load().downloadsDir ?: defaultDownloadsDir())
+
+    var downloadsDir: String
+        get() = downloadsDirFlow.value
+        set(value) {
+            downloadsDirFlow.value = value
+            save(load().copy(downloadsDir = value))
+        }
+
+    private fun defaultDownloadsDir(): String =
+        File("S:/DMU/music").let {
+            if (it.isDirectory || it.mkdirs()) it.absolutePath
+            else File(System.getProperty("user.home"), ".navicloud/music").absolutePath
         }
 
     /** Mini oynatıcının son konumu (AWT ekran px); hiç taşınmadıysa null. */
@@ -445,6 +465,23 @@ fun DesktopSettingsScreen(navController: NavHostController) {
                     DesktopPrefs.downloadWifiOnly = it
                 })
             },
+        )
+        val dlDir by DesktopPrefs.downloadsDirFlow.collectAsState()
+        val pickDir: () -> Unit = {
+            val chooser = javax.swing.JFileChooser().apply {
+                fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
+                dialogTitle = "Папка для скачивания"
+            }
+            if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
+                chooser.selectedFile?.let { DesktopPrefs.downloadsDir = it.absolutePath }
+            }
+        }
+        SettingRow(
+            icon = { Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = "Папка для скачивания",
+            subtitle = dlDir,
+            onClick = pickDir,
+            trailing = { TextButton(onClick = pickDir) { Text("Изменить") } },
         )
         activeDl?.let { dl ->
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {

@@ -49,9 +49,10 @@ class DesktopDownloads(
 
     private val root = File(System.getProperty("user.home"), ".navicloud")
     private val indexFile = File(root, "downloads.json")
-    /** Треки (крупные файлы) — на S:, фолбэк на C:, если S: недоступен. */
-    private val musicRoot: File =
-        File("S:/DMU/music").let { if (it.isDirectory || it.mkdirs()) it else File(root, "music") }
+
+    /** Папка треков: из настроек, фолбэк — ~/.navicloud/music. */
+    private fun musicDir(): File =
+        File(DesktopPrefs.downloadsDir).let { if (it.isDirectory || it.mkdirs()) it else File(root, "music") }
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<Song>(Channel.UNLIMITED)
@@ -161,13 +162,19 @@ class DesktopDownloads(
         val client = servers.clientFor(server)
         _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount)
 
-        val dir = File(musicRoot, "${server.id}").apply { mkdirs() }
+        val dir = File(musicDir(), "${server.id}").apply { mkdirs() }
         val tmp = File(dir, "${song.id}.tmp")
 
         // Dmu: /rest/download требует ПК-держателя, без него отдаёт JSON-ошибку.
         // /rest/stream сервер резолвит из источника или отдаёт с пира — это настоящий звук.
         val request = Request.Builder().url(client.streamUrl(song.id)).build()
-        val call = client.okHttp.newCall(request)
+        // Резолв источника на сервере занимает 15-27 с до первого байта; дефолтный
+        // read-timeout 10 с обрывал скачивание не-кэшированных треков.
+        val dlHttp = client.okHttp.newBuilder()
+            .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val call = dlHttp.newCall(request)
         activeCalls[song.id] = call
         var contentType = ""
         try {
