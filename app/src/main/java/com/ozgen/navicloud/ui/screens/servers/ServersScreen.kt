@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.ui.platform.LocalUriHandler
@@ -68,6 +69,7 @@ import com.ozgen.navicloud.data.ServerRepository
 import com.ozgen.navicloud.data.SettingsRepository
 import com.ozgen.navicloud.data.StreamQuality
 import com.ozgen.navicloud.i18n.AppLanguage
+import com.ozgen.navicloud.ui.LocalAppContainer
 import com.ozgen.navicloud.ui.i18n.LocalStrings
 import com.ozgen.navicloud.ui.screens.login.LoginScreen
 import com.ozgen.navicloud.ui.screens.settings.LicensesScreen
@@ -94,6 +96,14 @@ private data class DownloadInfo(
     val appearance: AppearancePreferences,
 )
 
+/** Переключатели скачивания и предзагрузки одним потоком (combine на 3 значения уже занят). */
+private data class DownloadPolicy(
+    val wifiOnly: Boolean,
+    val prefetch: Boolean,
+    val prefetchWifiOnly: Boolean,
+    val liked: Boolean,
+)
+
 /** Состояние строки «Обновление» в «О приложении». */
 sealed interface UpdateUi {
     /** Ещё не проверяли (экран только открылся). */
@@ -118,6 +128,8 @@ data class SettingsUiState(
     val favouritesCount: Int = 0,
     val streamCacheMaxMb: Int = 512,
     val downloadWifiOnly: Boolean = true,
+    /** «Скачивать лайкнутые треки» — глобальный запрет загрузок на это устройство. */
+    val downloadLiked: Boolean = false,
     val prefetchEnabled: Boolean = true,
     val prefetchWifiOnly: Boolean = true,
     val internetLyrics: Boolean = true,
@@ -148,7 +160,12 @@ class SettingsViewModel @Inject constructor(
         serverRepo.servers,
         serverRepo.activeServer,
         combine(settings.streamQuality, settings.offlineMode, settings.streamCacheMaxMb) { q, o, mb -> Triple(q, o, mb) },
-        combine(settings.downloadWifiOnly, settings.prefetchEnabled, settings.prefetchWifiOnly) { w, p, pw -> Triple(w, p, pw) },
+        combine(
+            settings.downloadWifiOnly,
+            settings.prefetchEnabled,
+            settings.prefetchWifiOnly,
+            settings.downloadLiked,
+        ) { w, p, pw, liked -> DownloadPolicy(w, p, pw, liked) },
         combine(
             downloads.totalCount,
             downloads.totalSizeBytes,
@@ -166,9 +183,10 @@ class SettingsViewModel @Inject constructor(
             downloadBytes = dl.bytes,
             favouritesCount = dl.favourites,
             streamCacheMaxMb = playback.third,
-            downloadWifiOnly = net.first,
-            prefetchEnabled = net.second,
-            prefetchWifiOnly = net.third,
+            downloadWifiOnly = net.wifiOnly,
+            downloadLiked = net.liked,
+            prefetchEnabled = net.prefetch,
+            prefetchWifiOnly = net.prefetchWifiOnly,
             internetLyrics = dl.internetLyrics,
             appearance = dl.appearance,
         )
@@ -299,6 +317,7 @@ class SettingsViewModel @Inject constructor(
     fun setStreamCacheMax(mb: Int) = viewModelScope.launch { settings.setStreamCacheMaxMb(mb) }
     fun setInternetLyrics(on: Boolean) = viewModelScope.launch { settings.setInternetLyrics(on) }
     fun setDownloadWifiOnly(on: Boolean) = viewModelScope.launch { settings.setDownloadWifiOnly(on) }
+    fun setDownloadLiked(on: Boolean) = viewModelScope.launch { settings.setDownloadLiked(on) }
     fun setPrefetchEnabled(on: Boolean) = viewModelScope.launch { settings.setPrefetchEnabled(on) }
     fun setPrefetchWifiOnly(on: Boolean) = viewModelScope.launch { settings.setPrefetchWifiOnly(on) }
     fun setAccentColor(accent: AccentColor) = viewModelScope.launch { settings.setAccentColor(accent) }
@@ -348,10 +367,14 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
     var showLicenses by remember { mutableStateOf(false) }
     var qualityDialog by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
+    var disableDialog by remember { mutableStateOf(false) }
     var cacheSizeDialog by remember { mutableStateOf(false) }
     var languageDialog by remember { mutableStateOf(false) }
     val strings = LocalStrings.current
     val language by vm.language.collectAsStateWithLifecycle()
+    // Стирание скачанного делает координатор: он же забывает свой набор, иначе
+    // повторное включение не поставило бы эти треки в очередь.
+    val container = LocalAppContainer.current
 
     LaunchedEffect(Unit) { vm.refreshCacheSizes() }
     // Один дешёвый GET version.json за вход в настройки. Тихо: если сервер
@@ -534,14 +557,32 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
         // ---- İNDİRMELER ----
         SectionHeader(strings.settingsDownloadsSection)
         SettingRow(
-            icon = { Icon(Icons.Rounded.Wifi, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-            title = strings.settingsDownloadWifiOnly,
-            subtitle = strings.settingsDownloadWifiOnlyDesc,
-            onClick = { vm.setDownloadWifiOnly(!state.downloadWifiOnly) },
+            icon = { Icon(Icons.Rounded.FavoriteBorder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = strings.settingsDownloadLiked,
+            subtitle = strings.settingsDownloadLikedDesc,
+            onClick = {
+                if (state.downloadLiked) disableDialog = true else vm.setDownloadLiked(true)
+            },
             trailing = {
-                Switch(checked = state.downloadWifiOnly, onCheckedChange = { vm.setDownloadWifiOnly(it) })
+                Switch(
+                    checked = state.downloadLiked,
+                    onCheckedChange = { on ->
+                        if (on) vm.setDownloadLiked(true) else disableDialog = true
+                    },
+                )
             },
         )
+        if (state.downloadLiked) {
+            SettingRow(
+                icon = { Icon(Icons.Rounded.Wifi, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                title = strings.settingsDownloadWifiOnly,
+                subtitle = strings.settingsDownloadWifiOnlyDesc,
+                onClick = { vm.setDownloadWifiOnly(!state.downloadWifiOnly) },
+                trailing = {
+                    Switch(checked = state.downloadWifiOnly, onCheckedChange = { vm.setDownloadWifiOnly(it) })
+                },
+            )
+        }
         SettingRow(
             icon = { Icon(Icons.Rounded.DownloadForOffline, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
             title = strings.commonSongCount(state.downloadCount),
@@ -809,6 +850,24 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
             },
             dismissButton = {
                 TextButton(onClick = { clearDialog = false }) { Text(strings.commonCancel) }
+            },
+        )
+    }
+
+    if (disableDialog) {
+        AlertDialog(
+            onDismissRequest = { disableDialog = false },
+            title = { Text(strings.settingsClearDownloadsDialogTitle) },
+            text = { Text(strings.settingsClearDownloadsBody(state.downloadCount, formatBytes(state.downloadBytes))) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.setDownloadLiked(false)
+                    container.likeDownloads.wipe()
+                    disableDialog = false
+                }) { Text(strings.commonDelete, color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { disableDialog = false }) { Text(strings.commonCancel) }
             },
         )
     }

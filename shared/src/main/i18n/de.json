@@ -238,6 +238,8 @@
   "settingsImageCache": "Bild-Cache",
   "settingsImageCacheDesc": "{size} • Cover-Art",
   "settingsDownloadsSection": "Downloads",
+  "settingsDownloadLiked": "Gelikte Titel herunterladen",
+  "settingsDownloadLikedDesc": "Ein Like speichert den Titel hier. Beim Ausschalten wird Heruntergeladenes gelöscht.",
   "settingsDownloadWifiOnly": "Nur über WLAN herunterladen",
   "settingsDownloadWifiOnlyDesc": "Bei mobilen Daten wird auf WLAN gewartet",
   "settingsDownloadDeleteAll": "Alle löschen",

@@ -58,6 +58,7 @@ dependencies {
 
     // Чистая логика обновления приложения проверяется без Android и без сети.
     testImplementation(kotlin("test"))
+    testImplementation(libs.kotlinx.coroutines.test)
 }
 
 tasks.test {

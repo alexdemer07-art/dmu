@@ -36,9 +36,21 @@ class AppContainer(
     /** Seçili uygulama dili (SYSTEM/TR/EN). Kök bunu LocalStrings'e çevirir. */
     val language: kotlinx.coroutines.flow.Flow<com.ozgen.navicloud.i18n.AppLanguage> =
         kotlinx.coroutines.flow.flowOf(com.ozgen.navicloud.i18n.AppLanguage.SYSTEM),
+    /**
+     * «Скачивать лайкнутые треки» — настройка устройства, не аккаунта: ПК и телефон
+     * решают сами. Выключено → лайк живёт только на сервере.
+     */
+    val likedDownloadsEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> =
+        kotlinx.coroutines.flow.MutableStateFlow(false),
 ) {
     /** «Лайк = скачивание»: один координатор на всё приложение. */
-    val likeDownloads: LikeDownloads by lazy { LikeDownloads(downloads) }
+    val likeDownloads: LikeDownloads by lazy {
+        LikeDownloads(
+            downloads,
+            enabled = likedDownloadsEnabled,
+            starred = { music.starred(force = true).songs },
+        )
+    }
 }
 
 val LocalAppContainer = staticCompositionLocalOf<AppContainer> {

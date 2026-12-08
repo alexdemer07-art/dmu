@@ -220,6 +220,7 @@ private fun runApp() = application {
                 queueSync = queueSync,
                 remoteControl = rcManager,
                 language = DesktopPrefs.languageFlow,
+                likedDownloadsEnabled = DesktopPrefs.downloadLikedFlow,
                 // Ses/EQ efektleri: mpv af zinciri (lokal motora uygulanır)
                 audioEffects = DesktopAudioEffects(engine, json),
             ),

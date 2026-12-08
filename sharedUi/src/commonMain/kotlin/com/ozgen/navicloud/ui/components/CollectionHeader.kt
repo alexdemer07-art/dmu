@@ -91,6 +91,8 @@ fun CollectionActionRow(
     isPlaying: Boolean = false,
     /** Boş koleksiyonda çalma/indirme kapalı. */
     playbackEnabled: Boolean = true,
+    /** «Скачивать лайкнутые треки» выкл → кнопки загрузки нет вообще. */
+    downloadsEnabled: Boolean = true,
 ) {
     val strings = LocalStrings.current
 
@@ -122,23 +124,26 @@ fun CollectionActionRow(
             )
         }
 
-        when (downloadState) {
-            DownloadState.DOWNLOADING -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-            }
-            DownloadState.DONE -> IconButton(onClick = onDownloadedTap) {
-                Icon(
-                    Icons.Rounded.DownloadDone,
-                    contentDescription = strings.collectionDownloaded,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-            DownloadState.NONE -> IconButton(onClick = onDownload, enabled = playbackEnabled) {
-                Icon(
-                    Icons.Rounded.DownloadForOffline,
-                    contentDescription = strings.commonDownload,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        when {
+            !downloadsEnabled -> Unit
+            else -> when (downloadState) {
+                DownloadState.DOWNLOADING -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+                DownloadState.DONE -> IconButton(onClick = onDownloadedTap) {
+                    Icon(
+                        Icons.Rounded.DownloadDone,
+                        contentDescription = strings.collectionDownloaded,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                DownloadState.NONE -> IconButton(onClick = onDownload, enabled = playbackEnabled) {
+                    Icon(
+                        Icons.Rounded.DownloadForOffline,
+                        contentDescription = strings.commonDownload,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

@@ -22,6 +22,9 @@ import okhttp3.Request
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
+/** Задание очереди с номером поколения: после «стереть всё» старые задания мертвы. */
+private data class DownloadJob(val song: Song, val epoch: Int)
+
 /**
  * Masaüstü indirme sistemi — Android DownloadRepository'nin JVM karşılığı.
  * Dosyalar ~/.navicloud/music/{serverId}/, kayıt defteri downloads.json.
@@ -55,8 +58,15 @@ class DesktopDownloads(
         File(DesktopPrefs.downloadsDir).let { if (it.isDirectory || it.mkdirs()) it else File(root, "music") }
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val queue = Channel<Song>(Channel.UNLIMITED)
+    private val queue = Channel<DownloadJob>(Channel.UNLIMITED)
     private var queuedCount = 0
+
+    /**
+     * Поколение очереди. `wipeAll()` поднимает его: всё, что лежит в канале или
+     * ещё не записано в индекс, после стирания отбрасывается.
+     */
+    @Volatile
+    private var epoch = 0
 
     /** Отменённые треки: очередь их пропускает, а текущий запрос обрывается. */
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
@@ -100,9 +110,12 @@ class DesktopDownloads(
 
     init {
         scope.launch {
-            for (song in queue) {
-                if (!cancelled.contains(song.id)) {
-                    runCatching { download(song) }
+            // Файлы, которые в прошлый раз держал плеер, добиваем, как только можем.
+            retryPendingDeletes()
+            for (job in queue) {
+                val song = job.song
+                if (job.epoch == epoch && !cancelled.contains(song.id)) {
+                    runCatching { download(job) }
                         .onFailure { println("İndirme hatası: ${song.title} — ${it.message}") }
                 }
                 queuedCount = (queuedCount - 1).coerceAtLeast(0)
@@ -114,11 +127,12 @@ class DesktopDownloads(
     override fun enqueue(songs: List<Song>) {
         scope.launch {
             val have = entries.value.map { it.songId }.toSet()
+            val generation = epoch
             for (song in songs) {
                 if (song.id !in have) {
                     cancelled.remove(song.id)
                     queuedCount++
-                    queue.send(song)
+                    queue.send(DownloadJob(song, generation))
                 }
             }
         }
@@ -142,6 +156,42 @@ class DesktopDownloads(
     }
 
     /**
+     * «Ничего не скачивается на устройство»: очередь устаревает (поколение
+     * растёт), активный запрос обрывается, всё готовое удаляется.
+     *
+     * Windows не даёт удалить файл, который держит плеер: такой путь уходит в
+     * `pendingDeletes` и добивается при следующем запуске, а не остаётся тайным
+     * мусором в папке загрузок.
+     */
+    override suspend fun wipeAll() {
+        epoch++
+        activeCalls.values.forEach { it.cancel() }
+        activeCalls.clear()
+        cancelled.clear()
+        queuedCount = 0
+        val leftovers = mutableListOf<String>()
+        entries.value.forEach { entry ->
+            val file = File(entry.filePath)
+            if (file.exists() && !file.delete()) leftovers += entry.filePath
+        }
+        entries.value = emptyList()
+        saveIndex()
+        if (leftovers.isNotEmpty()) DesktopPrefs.pendingDeletes = DesktopPrefs.pendingDeletes + leftovers
+        _active.value = null
+    }
+
+    /** Добивает файлы, которые в прошлый раз не отдавались (открыты плеером). */
+    private fun retryPendingDeletes() {
+        val pending = DesktopPrefs.pendingDeletes
+        if (pending.isEmpty()) return
+        val left = pending.filter { path ->
+            val file = File(path)
+            file.exists() && !file.delete()
+        }
+        if (left.size != pending.size) DesktopPrefs.pendingDeletes = left
+    }
+
+    /**
      * "Sadece Wi-Fi'de indir" açıkken metered ağda kuyruğu bekletir; Wi-Fi gelince
      * (ya da ayar kapatılınca) kendiliğinden devam eder. Metered tespit edilemezse
      * (fail-open) bloklamaz — bkz. [DesktopNetwork].
@@ -154,10 +204,11 @@ class DesktopDownloads(
         }
     }
 
-    private suspend fun download(song: Song) {
-        if (cancelled.contains(song.id)) return
+    private suspend fun download(job: DownloadJob) {
+        val song = job.song
+        if (job.epoch != epoch || cancelled.contains(song.id)) return
         awaitAllowedNetwork(song)
-        if (cancelled.contains(song.id)) return
+        if (job.epoch != epoch || cancelled.contains(song.id)) return
         val server = servers.activeServer.first() ?: return
         val client = servers.clientFor(server)
         _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount)
@@ -193,7 +244,7 @@ class DesktopDownloads(
                         var copied = 0L
                         var lastEmit = 0L
                         while (true) {
-                            if (cancelled.contains(song.id)) error("cancelled")
+                            if (job.epoch != epoch || cancelled.contains(song.id)) error("cancelled")
                             val read = input.read(buffer)
                             if (read < 0) break
                             output.write(buffer, 0, read)
@@ -213,7 +264,7 @@ class DesktopDownloads(
         } finally {
             activeCalls.remove(song.id)
         }
-        if (cancelled.contains(song.id)) {
+        if (job.epoch != epoch || cancelled.contains(song.id)) {
             tmp.delete()
             return
         }

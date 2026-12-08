@@ -38,6 +38,9 @@ private const val ATTEMPTS = 3
 /** Пауза между попытками: сеть «икнула» — не повод терять трек. */
 private const val RETRY_DELAY_MS = 3_000L
 
+/** Задание очереди с номером поколения: после «стереть всё» старые задания мертвы. */
+private data class DownloadJob(val song: Song, val epoch: Int)
+
 @Singleton
 class DownloadRepository @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -46,7 +49,14 @@ class DownloadRepository @Inject constructor(
     private val settings: SettingsRepository,
 ) : DownloadsPort {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val queue = Channel<Song>(Channel.UNLIMITED)
+    private val queue = Channel<DownloadJob>(Channel.UNLIMITED)
+
+    /**
+     * Поколение очереди. `wipeAll()` поднимает его: всё, что уже лежит в канале
+     * или висит в retry, перестаёт быть нужным и не возвращает записи после стирания.
+     */
+    @Volatile
+    private var epoch = 0
 
     /**
      * Сколько треков ещё в очереди. Счётчик общий для нескольких качалок,
@@ -88,6 +98,22 @@ class DownloadRepository @Inject constructor(
         downloadDao.deleteAll()
     }
 
+    /**
+     * «Ничего не скачивается на устройство»: очередь глушится, активные запросы
+     * обрываются, готовое удаляется. Поколение растёт первым — иначе воркер,
+     * который уже качал трек, докачал бы его и вернул запись.
+     */
+    override suspend fun wipeAll() {
+        epoch++
+        activeCalls.values.forEach { it.cancel() }
+        activeCalls.clear()
+        cancelled.clear()
+        queuedCount.set(0)
+        clearAll()
+        _active.value = null
+        drained()
+    }
+
     init {
         // Три качалки, а не одна. Скачивание 293 любимых одной ниткой означало
         // «полтора часа на экране и обрыв на 9-м треке»: сверка при запуске
@@ -95,11 +121,12 @@ class DownloadRepository @Inject constructor(
         // Теперь три параллельных погружения и по три попытки на каждый трек.
         repeat(WORKERS) {
             scope.launch {
-                for (song in queue) {
-                    if (!cancelled.contains(song.id)) {
+                for (job in queue) {
+                    val song = job.song
+                    if (job.epoch == epoch && !cancelled.contains(song.id)) {
                         awaitAllowedNetwork(song)
-                        if (!cancelled.contains(song.id)) {
-                            attempt(song)
+                        if (job.epoch == epoch && !cancelled.contains(song.id)) {
+                            attempt(job)
                         }
                     }
                     if (queuedCount.decrementAndGet() <= 0) {
@@ -113,16 +140,17 @@ class DownloadRepository @Inject constructor(
     }
 
     /** Скачивание с повторами: одна сеть-икота не должна терять трек до перезапуска. */
-    private suspend fun attempt(song: Song) {
+    private suspend fun attempt(job: DownloadJob) {
+        val song = job.song
         var last: Throwable? = null
         for (tryNo in 1..ATTEMPTS) {
-            if (cancelled.contains(song.id)) return
+            if (job.epoch != epoch || cancelled.contains(song.id)) return
             try {
-                download(song)
+                download(job)
                 return
             } catch (e: Exception) {
                 last = e
-                if (cancelled.contains(song.id)) return
+                if (job.epoch != epoch || cancelled.contains(song.id)) return
                 android.util.Log.e(
                     "NaviDownload",
                     "İndirme hatası (${song.title}, попытка $tryNo/$ATTEMPTS)",
@@ -137,13 +165,14 @@ class DownloadRepository @Inject constructor(
     override fun enqueue(songs: List<Song>) {
         scope.launch {
             var added = false
+            val generation = epoch
             for (song in songs) {
                 if (downloadDao.byId(song.id) == null) {
                     // Новый лайк отменяет прежнюю отмену того же трека.
                     cancelled.remove(song.id)
                     queuedCount.incrementAndGet()
                     added = true
-                    queue.send(song)
+                    queue.send(DownloadJob(song, generation))
                 }
             }
             if (added) startService()
@@ -234,8 +263,9 @@ class DownloadRepository @Inject constructor(
         downloadDao.delete(songId)
     }
 
-    private suspend fun download(song: Song) {
-        if (cancelled.contains(song.id)) return
+    private suspend fun download(job: DownloadJob) {
+        val song = job.song
+        if (job.epoch != epoch || cancelled.contains(song.id)) return
         val server = servers.activeServer.first() ?: return
         val client = servers.clientFor(server)
         _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount.get())
@@ -258,7 +288,7 @@ class DownloadRepository @Inject constructor(
                         var copied = 0L
                         var lastEmit = 0L
                         while (true) {
-                            if (cancelled.contains(song.id)) error("cancelled")
+                            if (job.epoch != epoch || cancelled.contains(song.id)) error("cancelled")
                             val read = input.read(buffer)
                             if (read < 0) break
                             output.write(buffer, 0, read)
@@ -282,7 +312,8 @@ class DownloadRepository @Inject constructor(
         } finally {
             activeCalls.remove(song.id)
         }
-        if (cancelled.contains(song.id)) {
+        // Пока качали, человек мог стереть всё: не воскрешаем запись.
+        if (job.epoch != epoch || cancelled.contains(song.id)) {
             tmp.delete()
             return
         }

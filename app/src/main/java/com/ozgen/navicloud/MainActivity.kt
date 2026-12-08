@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
                     queueSync = queueSync,
                     remoteControl = remoteControl,
                     language = settingsRepository.language,
+                    likedDownloadsEnabled = settingsRepository.downloadLiked,
                 )
             }
             CompositionLocalProvider(

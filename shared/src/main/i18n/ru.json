@@ -238,6 +238,8 @@
   "settingsImageCache": "Кэш картинок",
   "settingsImageCacheDesc": "{size} • обложки",
   "settingsDownloadsSection": "Скачанное",
+  "settingsDownloadLiked": "Скачивать лайкнутые треки",
+  "settingsDownloadLikedDesc": "Лайк сохраняет трек на это устройство. Выключение удалит скачанное.",
   "settingsDownloadWifiOnly": "Скачивать только по Wi-Fi",
   "settingsDownloadWifiOnlyDesc": "По мобильному интернету скачивание ждёт Wi-Fi",
   "settingsDownloadDeleteAll": "Удалить всё",

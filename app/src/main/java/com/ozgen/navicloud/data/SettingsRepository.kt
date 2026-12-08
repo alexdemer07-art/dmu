@@ -6,9 +6,15 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -16,6 +22,7 @@ private val KEY_STREAM_QUALITY = stringPreferencesKey("stream_quality")
 private val KEY_OFFLINE_MODE = booleanPreferencesKey("offline_mode")
 private val KEY_STREAM_CACHE_MAX_MB = intPreferencesKey("stream_cache_max_mb")
 private val KEY_DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
+private val KEY_DOWNLOAD_LIKED = booleanPreferencesKey("download_liked_tracks")
 private val KEY_PREFETCH_ENABLED = booleanPreferencesKey("prefetch_enabled")
 private val KEY_PREFETCH_WIFI_ONLY = booleanPreferencesKey("prefetch_wifi_only")
 private val KEY_INTERNET_LYRICS = booleanPreferencesKey("internet_lyrics")
@@ -31,6 +38,9 @@ private val KEY_ALBUM_ART_GLOW = booleanPreferencesKey("appearance_album_art_glo
 class SettingsRepository @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) : OfflineModeSource, LyricsSettings {
+    /** Свой scope: флаг нужен синхронно (StateFlow), а не только внутри Compose. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val streamQuality: Flow<StreamQuality> = dataStore.data.map { prefs ->
         prefs[KEY_STREAM_QUALITY]?.let { runCatching { StreamQuality.valueOf(it) }.getOrNull() }
             ?: StreamQuality.RAW
@@ -58,6 +68,19 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setDownloadWifiOnly(enabled: Boolean) {
         dataStore.edit { it[KEY_DOWNLOAD_WIFI_ONLY] = enabled }
+    }
+
+    /**
+     * «Скачивать лайкнутые треки» — по умолчанию ВЫКЛ: лайк живёт на сервере, а
+     * устройство наполняется только если человек сам попросил. Уже скачанное при
+     * обновлении не стирается: стирание — отдельное действие в настройках.
+     */
+    val downloadLiked: StateFlow<Boolean> = dataStore.data
+        .map { it[KEY_DOWNLOAD_LIKED] ?: false }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    suspend fun setDownloadLiked(enabled: Boolean) {
+        dataStore.edit { it[KEY_DOWNLOAD_LIKED] = enabled }
     }
 
     /** Sıradaki şarkıların ilk kısmını önden akış cache'ine ısıt. */

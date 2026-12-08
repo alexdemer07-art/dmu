@@ -64,6 +64,7 @@ import com.ozgen.navicloud.ui.components.PlaylistCoverMosaic
 import com.ozgen.navicloud.ui.components.PlaylistNameDialog
 import com.ozgen.navicloud.ui.components.SongItem
 import com.ozgen.navicloud.ui.containerViewModel
+import com.ozgen.navicloud.ui.LocalAppContainer
 import com.ozgen.navicloud.ui.i18n.LocalStrings
 import com.ozgen.navicloud.ui.rememberToaster
 import kotlinx.coroutines.channels.Channel
@@ -336,6 +337,8 @@ private fun SuggestionGhostRow() {
 fun PlaylistScreen(navController: NavController, playlistId: String, vm: PlaylistViewModel = containerViewModel(key = "playlist-$playlistId") { PlaylistViewModel(it.music, it.downloads, it.player, playlistId, it.offline) }) {
     val strings = LocalStrings.current
     val state by vm.state.collectAsStateWithLifecycle()
+    // Галочка «скачивать лайкнутые» выключена → загрузку не предлагаем нигде
+    val downloadsEnabled by LocalAppContainer.current.likedDownloadsEnabled.collectAsStateWithLifecycle()
 
     when {
         state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -463,6 +466,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, vm: Playlis
                         val isThisPlaying =
                             (currentCtx as? PlaybackContext.Playlist)?.playlistId == detail.playlist.id
                         CollectionActionRow(
+                            downloadsEnabled = downloadsEnabled,
                             isPlaying = isThisPlaying && playerUi.isPlaying,
                             onPlay = {
                                 if (isThisPlaying) {

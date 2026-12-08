@@ -238,6 +238,8 @@
   "settingsImageCache": "Image cache",
   "settingsImageCacheDesc": "{size} • cover art",
   "settingsDownloadsSection": "Downloads",
+  "settingsDownloadLiked": "Download liked tracks",
+  "settingsDownloadLikedDesc": "A like saves the track to this device. Turning it off deletes downloads.",
   "settingsDownloadWifiOnly": "Download on Wi-Fi only",
   "settingsDownloadWifiOnlyDesc": "On cellular, downloads wait for Wi-Fi",
   "settingsDownloadDeleteAll": "Delete all",

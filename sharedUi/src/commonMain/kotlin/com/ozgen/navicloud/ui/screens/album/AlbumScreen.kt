@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ozgen.navicloud.ui.containerViewModel
+import com.ozgen.navicloud.ui.LocalAppContainer
 import com.ozgen.navicloud.ui.i18n.LocalStrings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -139,6 +140,8 @@ class AlbumViewModel(
 fun AlbumScreen(navController: NavController, albumId: String, vm: AlbumViewModel = containerViewModel(key = "album-$albumId") { AlbumViewModel(it.music, it.downloads, it.player, albumId) }) {
     val strings = LocalStrings.current
     val state by vm.state.collectAsStateWithLifecycle()
+    // Галочка «скачивать лайкнутые» выключена → загрузку не предлагаем нигде
+    val downloadsEnabled by LocalAppContainer.current.likedDownloadsEnabled.collectAsStateWithLifecycle()
 
     when {
         state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -234,6 +237,7 @@ fun AlbumScreen(navController: NavController, albumId: String, vm: AlbumViewMode
                         val isThisPlaying =
                             (currentCtx as? PlaybackContext.Album)?.albumId == detail.album.id
                         CollectionActionRow(
+                            downloadsEnabled = downloadsEnabled,
                             isPlaying = isThisPlaying && playerUi.isPlaying,
                             onPlay = {
                                 if (isThisPlaying) {

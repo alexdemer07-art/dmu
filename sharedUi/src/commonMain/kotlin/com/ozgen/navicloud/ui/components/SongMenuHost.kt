@@ -48,6 +48,8 @@ class SongMenuViewModel(
     private val downloads: DownloadsPort,
     private val repo: MusicRepository,
     private val likeDownloads: LikeDownloads,
+    /** Настройка устройства: выкл → пункт «Скачать» в меню скрыт. */
+    val downloadsEnabled: StateFlow<Boolean>,
 ) : ViewModel() {
 
     val downloadedIds: StateFlow<Set<String>> =
@@ -101,15 +103,18 @@ fun SongMenuHost(
     onBeforeNavigate: () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
-    val vm: SongMenuViewModel = containerViewModel { SongMenuViewModel(it.player, it.downloads, it.music, it.likeDownloads) }
+    val vm: SongMenuViewModel = containerViewModel {
+        SongMenuViewModel(it.player, it.downloads, it.music, it.likeDownloads, it.likedDownloadsEnabled)
+    }
     val toast = rememberToaster()
     val strings = LocalStrings.current
     val downloadedIds by vm.downloadedIds.collectAsStateWithLifecycle()
+    val downloadsEnabled by vm.downloadsEnabled.collectAsStateWithLifecycle()
     var playlistPickerSong by remember { mutableStateOf<Song?>(null) }
     var newPlaylistFor by remember { mutableStateOf<Song?>(null) }
     var infoSong by remember { mutableStateOf<Song?>(null) }
 
-    val actions = remember(navController, strings) {
+    val actions = remember(navController, strings, downloadsEnabled) {
         SongMenuActions(
             playNext = { song ->
                 vm.player.playNext(listOf(song))
@@ -141,6 +146,7 @@ fun SongMenuHost(
             removeFromQueue = { uid -> vm.player.removeQueueItemByUid(uid) },
             isDownloaded = { songId -> songId in downloadedIds },
             showInfo = { song -> infoSong = song },
+            downloadsEnabled = downloadsEnabled,
         )
     }
 

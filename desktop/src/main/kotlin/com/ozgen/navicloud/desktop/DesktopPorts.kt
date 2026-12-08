@@ -137,6 +137,7 @@ class NoDownloads : DownloadsPort {
     override suspend fun delete(songId: String) = Unit
     override fun cancel(songId: String) = Unit
     override suspend fun clearAll() = Unit
+    override suspend fun wipeAll() = Unit
 }
 
 class InMemoryRecentSearches : RecentSearchesStore {

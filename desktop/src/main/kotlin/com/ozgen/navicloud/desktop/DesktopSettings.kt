@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.ui.platform.LocalUriHandler
@@ -95,6 +96,8 @@ object DesktopPrefs {
         val internetLyrics: Boolean = true,
         // "Sadece Wi-Fi'de indir": metered (ölçülü) bağlantıda indirmeyi bekletir.
         val downloadWifiOnly: Boolean = false,
+        // «Скачивать лайкнутые треки»: выкл → лайк только на сервере, устройство чистое.
+        val downloadLiked: Boolean = false,
         // Mini oynatıcı: son pencere konumu (AWT ekran px) + görünüm varyantı.
         // null konum = henüz taşınmadı → varsayılan (sağ-alt) konuma çık.
         val miniX: Int? = null,
@@ -119,6 +122,9 @@ object DesktopPrefs {
         val hiDpiHintShown: Boolean = false,
         // Папка скачивания треков (ПК). null → default (S:\DMU\music или ~/.navicloud/music).
         val downloadsDir: String? = null,
+        // Файлы, которые не удалось удалить при «ничего не скачивать» (держит плеер):
+        // добиваются при следующем запуске, чтобы не оставлять их тайным мусором.
+        val pendingDeletes: List<String> = emptyList(),
     )
 
     private val file = File(System.getProperty("user.home"), ".navicloud/settings.json")
@@ -185,6 +191,20 @@ object DesktopPrefs {
             save(load().copy(downloadWifiOnly = value))
         }
 
+    /**
+     * «Скачивать лайкнутые треки». Дефолт — выкл: лайк живёт на сервере, а
+     * устройство наполняется только по явной просьбе. Уже скачанное при
+     * обновлении не стирается — стирание отдельным подтверждённым действием.
+     */
+    val downloadLikedFlow: MutableStateFlow<Boolean> = MutableStateFlow(load().downloadLiked)
+
+    var downloadLiked: Boolean
+        get() = downloadLikedFlow.value
+        set(value) {
+            downloadLikedFlow.value = value
+            save(load().copy(downloadLiked = value))
+        }
+
     /** Папка скачивания треков (ПК). Default — S:\DMU\music, иначе ~/.navicloud/music. */
     val downloadsDirFlow: MutableStateFlow<String> =
         MutableStateFlow(load().downloadsDir ?: defaultDownloadsDir())
@@ -201,6 +221,11 @@ object DesktopPrefs {
             if (it.isDirectory || it.mkdirs()) it.absolutePath
             else File(System.getProperty("user.home"), ".navicloud/music").absolutePath
         }
+
+    /** Файлы, отложенные на удаление (их держал плеер); добьём при следующем старте. */
+    var pendingDeletes: List<String>
+        get() = load().pendingDeletes
+        set(value) = save(load().copy(pendingDeletes = value.distinct()))
 
     /** Mini oynatıcının son konumu (AWT ekran px); hiç taşınmadıysa null. */
     var miniPosition: java.awt.Point?
@@ -319,6 +344,7 @@ fun DesktopSettingsScreen(navController: NavHostController) {
     var qualityDialog by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf<Pair<Boolean, Long>?>(null) }
     var languageDialog by remember { mutableStateOf(false) }
+    var disableDownloadsDialog by remember { mutableStateOf(false) }
     val language by DesktopPrefs.languageFlow.collectAsState()
 
     if (adding) {
@@ -499,21 +525,37 @@ fun DesktopSettingsScreen(navController: NavHostController) {
             },
         )
         var dlWifiOnly by remember { mutableStateOf(DesktopPrefs.downloadWifiOnly) }
+        val dlLiked by DesktopPrefs.downloadLikedFlow.collectAsState()
         SettingRow(
-            icon = { Icon(Icons.Rounded.Wifi, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-            title = s.settingsDownloadWifiOnly,
-            subtitle = s.settingsDownloadWifiOnlyDesc,
+            icon = { Icon(Icons.Rounded.FavoriteBorder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = s.settingsDownloadLiked,
+            subtitle = s.settingsDownloadLikedDesc,
             onClick = {
-                dlWifiOnly = !dlWifiOnly
-                DesktopPrefs.downloadWifiOnly = dlWifiOnly
+                if (dlLiked) disableDownloadsDialog = true else DesktopPrefs.downloadLiked = true
             },
             trailing = {
-                Switch(checked = dlWifiOnly, onCheckedChange = {
-                    dlWifiOnly = it
-                    DesktopPrefs.downloadWifiOnly = it
+                Switch(checked = dlLiked, onCheckedChange = { on ->
+                    if (on) DesktopPrefs.downloadLiked = true else disableDownloadsDialog = true
                 })
             },
         )
+        if (dlLiked) {
+            SettingRow(
+                icon = { Icon(Icons.Rounded.Wifi, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                title = s.settingsDownloadWifiOnly,
+                subtitle = s.settingsDownloadWifiOnlyDesc,
+                onClick = {
+                    dlWifiOnly = !dlWifiOnly
+                    DesktopPrefs.downloadWifiOnly = dlWifiOnly
+                },
+                trailing = {
+                    Switch(checked = dlWifiOnly, onCheckedChange = {
+                        dlWifiOnly = it
+                        DesktopPrefs.downloadWifiOnly = it
+                    })
+                },
+            )
+        }
         val dlDir by DesktopPrefs.downloadsDirFlow.collectAsState()
         val pickDir: () -> Unit = {
             val chooser = javax.swing.JFileChooser().apply {
@@ -731,6 +773,26 @@ fun DesktopSettingsScreen(navController: NavHostController) {
             onClick = { showLicenses = true },
         )
         Spacer(Modifier.height(32.dp))
+    }
+
+    if (disableDownloadsDialog) {
+        val count by container.downloads.totalCount.collectAsState(0)
+        val bytes by container.downloads.totalSizeBytes.collectAsState(0L)
+        AlertDialog(
+            onDismissRequest = { disableDownloadsDialog = false },
+            title = { Text(s.settingsClearDownloadsDialogTitle) },
+            text = { Text(s.settingsClearDownloadsBody(count, formatBytes(bytes))) },
+            confirmButton = {
+                TextButton(onClick = {
+                    DesktopPrefs.downloadLiked = false
+                    container.likeDownloads.wipe()
+                    disableDownloadsDialog = false
+                }) { Text(s.commonDelete, color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { disableDownloadsDialog = false }) { Text(s.commonCancel) }
+            },
+        )
     }
 
     if (qualityDialog) {

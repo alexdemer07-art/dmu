@@ -61,6 +61,8 @@ data class SongMenuActions(
     val removeFromQueue: (String) -> Unit,
     val isDownloaded: (String) -> Boolean,
     val showInfo: (Song) -> Unit,
+    /** «Скачивать лайкнутые треки»: выкл → на устройство ничего не качается, пункта «Скачать» нет. */
+    val downloadsEnabled: Boolean = true,
 )
 
 val LocalSongMenu = staticCompositionLocalOf<SongMenuActions?> { null }
@@ -265,7 +267,7 @@ fun SongContextMenuItems(
                 leadingIcon = { Icon(Icons.Rounded.Delete, null) },
                 onClick = { onDismiss(); actions.removeDownload(song.id) },
             )
-        } else {
+        } else if (actions.downloadsEnabled) {
             DropdownMenuItem(
                 text = { Text(strings.commonDownload) },
                 leadingIcon = { Icon(Icons.Rounded.DownloadForOffline, null) },

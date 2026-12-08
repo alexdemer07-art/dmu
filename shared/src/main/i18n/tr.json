@@ -238,6 +238,8 @@
   "settingsImageCache": "Görsel önbelleği",
   "settingsImageCacheDesc": "{size} • kapak görselleri",
   "settingsDownloadsSection": "İndirmeler",
+  "settingsDownloadLiked": "Beğenilenleri indir",
+  "settingsDownloadLikedDesc": "Beğeni parçayı bu cihaza kaydeder. Kapatınca indirilenler silinir.",
   "settingsDownloadWifiOnly": "Sadece Wi-Fi'de indir",
   "settingsDownloadWifiOnlyDesc": "Hücresel ağda indirmeler Wi-Fi'yi bekler",
   "settingsDownloadDeleteAll": "Tümünü sil",
