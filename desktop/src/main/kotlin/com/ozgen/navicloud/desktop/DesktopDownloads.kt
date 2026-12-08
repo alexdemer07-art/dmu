@@ -49,6 +49,9 @@ class DesktopDownloads(
 
     private val root = File(System.getProperty("user.home"), ".navicloud")
     private val indexFile = File(root, "downloads.json")
+    /** Треки (крупные файлы) — на S:, фолбэк на C:, если S: недоступен. */
+    private val musicRoot: File =
+        File("S:/DMU/music").let { if (it.isDirectory || it.mkdirs()) it else File(root, "music") }
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<Song>(Channel.UNLIMITED)
@@ -158,16 +161,23 @@ class DesktopDownloads(
         val client = servers.clientFor(server)
         _active.value = ActiveDownload(song.id, song.title, 0f, queuedCount)
 
-        val dir = File(root, "music/${server.id}").apply { mkdirs() }
-        val target = File(dir, "${song.id}.${song.suffix ?: "mp3"}")
+        val dir = File(musicRoot, "${server.id}").apply { mkdirs() }
         val tmp = File(dir, "${song.id}.tmp")
 
-        val request = Request.Builder().url(client.downloadUrl(song.id)).build()
+        // Dmu: /rest/download требует ПК-держателя, без него отдаёт JSON-ошибку.
+        // /rest/stream сервер резолвит из источника или отдаёт с пира — это настоящий звук.
+        val request = Request.Builder().url(client.streamUrl(song.id)).build()
         val call = client.okHttp.newCall(request)
         activeCalls[song.id] = call
+        var contentType = ""
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) error("İndirme başarısız: HTTP ${response.code}")
+                contentType = response.header("Content-Type").orEmpty().lowercase()
+                // Никогда не сохраняем JSON/текст (ошибку сервера) как трек.
+                if (contentType.startsWith("application/json") || contentType.startsWith("text/")) {
+                    error("İndirme ses değil: ${contentType}")
+                }
                 val body = response.body ?: error("Boş yanıt")
                 val total = body.contentLength()
                 body.byteStream().use { input ->
@@ -200,6 +210,14 @@ class DesktopDownloads(
             tmp.delete()
             return
         }
+        val ext = when {
+            contentType.contains("mp4") || contentType.contains("m4a") || contentType.contains("aac") -> "m4a"
+            contentType.contains("mpeg") -> "mp3"
+            contentType.contains("ogg") || contentType.contains("opus") -> "ogg"
+            contentType.contains("flac") -> "flac"
+            else -> song.suffix ?: "mp3"
+        }
+        val target = File(dir, "${song.id}.$ext")
         tmp.copyTo(target, overwrite = true)
         tmp.delete()
 

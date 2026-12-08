@@ -368,6 +368,16 @@ private fun runApp() = application {
     ) {
         // Pencere AWT referansını tek-instance "öne getir" için dışarı ver
         androidx.compose.runtime.SideEffect { windowRef = window }
+        // Windows: тёмная шапка окна вместо белой полосы ОС над тёмным UI.
+        LaunchedEffect(Unit) {
+            repeat(25) {
+                if (window.isDisplayable) {
+                    runCatching { applyDarkTitleBar(window) }
+                    return@LaunchedEffect
+                }
+                kotlinx.coroutines.delay(100)
+            }
+        }
         // Gizliyken tekrar gösterilince öne getir (tepsiden dönüş) + başka cihazın
         // bıraktığı kuyruğu yeniden yokla (açıkken de sync yakalasın)
         LaunchedEffect(windowVisible) {
