@@ -523,6 +523,25 @@ def _fill_missing(client, tracks: list[HitmoTrack], base: str, limit: int = 3) -
         track.date = track.date or detail.date
 
 
+_HITMO_CLIENT = None
+
+
+def _shared_client():
+    """Общий sync-клиент HitMo на процесс (httpx.Client потокобезопасен).
+
+    НЕ закрываем его после использования: `_race_mirrors` гасит пул зеркал без
+    ожидания, и проигравший поток ещё пишет в сокет. Закрытие клиента под ним
+    освобождало fd, который тут же забирал SQLite (`PRAGMA journal_mode=WAL`
+    открывает файл), и TLS-байты дописывались в `dmu.db` — инцидент
+    «file is not a database» 2026-12-08 (`Bad file descriptor` на hitmo).
+    """
+    global _HITMO_CLIENT
+    if _HITMO_CLIENT is None:
+        import httpx
+        _HITMO_CLIENT = httpx.Client(headers=HEADERS, timeout=TIMEOUT, follow_redirects=True)
+    return _HITMO_CLIENT
+
+
 def search(
     artist: str,
     title: str,
@@ -550,7 +569,7 @@ def search(
 
     own_client = client is None
     if own_client:
-        client = httpx.Client(headers=HEADERS, timeout=TIMEOUT, follow_redirects=True)
+        client = _shared_client()
     try:
         mirror_list = list(mirrors or DEFAULT_MIRRORS)
         for query in queries:
@@ -561,8 +580,10 @@ def search(
                 log.info("hitmo: %s дал %d треков на «%s»", mirror, len(tracks), query)
                 return tracks
     finally:
-        if own_client:
-            client.close()
+        # Общий клиент НЕ закрываем — он живёт на процесс. Закрытие под ещё
+        # работающим потоком зеркала освобождало fd, его забирал SQLite,
+        # и TLS-байты писались в `dmu.db` (инцидент 2026-12-08).
+        pass
     return []
 
 
