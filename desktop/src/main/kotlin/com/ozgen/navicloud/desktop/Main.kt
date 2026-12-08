@@ -36,6 +36,7 @@ import com.ozgen.navicloud.ui.theme.NaviCloudTheme
 import com.ozgen.navicloud.ui.theme.rememberAutoAccent
 import com.ozgen.navicloud.remote.rcServerId
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.io.File
@@ -244,6 +245,24 @@ private fun runApp() = application {
     }
 
     val player = deps.container.player
+    // Авто-обновление: при запуске фоном проверяем новую версию и ставим её сами.
+    // Пользователю ничего нажимать не нужно. Офлайн/сервер недоступен — пропускаем.
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(5000)
+        try {
+            val base = deps.container.servers.activeServer.first()?.baseUrl ?: return@LaunchedEffect
+            val dir = DesktopUpdater.installDir() ?: return@LaunchedEffect
+            val upd = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                DesktopUpdater.check(base)
+            } ?: return@LaunchedEffect
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                DesktopUpdater.apply(base, upd, dir)
+            }
+            if (ok) exitApplication()
+        } catch (_: Throwable) {
+            // офлайн или сервер недоступен — просто работаем дальше
+        }
+    }
     val playerState by player.state.collectAsState()
     val language by DesktopPrefs.languageFlow.collectAsState()
     val uiScale by DesktopPrefs.uiScaleFlow.collectAsState()

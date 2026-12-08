@@ -14,6 +14,13 @@ object AppInfo {
      */
     const val DEFAULT_SERVER_URL = "https://music.demerdxbx.ru"
 
-    /** Числовой код версии десктопа для авто-обновления; поднимать при релизе. */
-    const val DESKTOP_VERSION_CODE = 28
+    /**
+     * Числовой код версии десктопа для авто-обновления, вычисляется из [VERSION]:
+     * «0.1.9» → 0*1_000_000 + 1*1_000 + 9 = 1009. Растёт вместе с версией —
+     * отдельно поднимать не нужно.
+     */
+    val DESKTOP_VERSION_CODE: Int = run {
+        val parts = VERSION.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        parts.getOrElse(0) { 0 } * 1_000_000 + parts.getOrElse(1) { 0 } * 1_000 + parts.getOrElse(2) { 0 }
+    }
 }
