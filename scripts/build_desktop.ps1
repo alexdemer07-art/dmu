@@ -41,7 +41,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($appDir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
 $versionName = ((Select-String -Path (Join-Path $client 'gradle.properties') -Pattern '^navicloudVersion=(.+)$').Matches[0].Groups[1].Value).Trim()
-$versionCode = [int]((Select-String -Path (Join-Path $client 'shared\src\main\kotlin\com\ozgen\navicloud\AppInfo.kt') -Pattern 'DESKTOP_VERSION_CODE\s*=\s*(\d+)').Matches[0].Groups[1].Value)
+$vparts = ($versionName -replace '-.*$','').Split('.')
+$versionCode = ([int]$vparts[0]) * 1000000 + ([int]$vparts[1]) * 1000 + ([int]$vparts[2])
 $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
 $size = (Get-Item $zip).Length
 
