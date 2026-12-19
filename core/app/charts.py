@@ -16,7 +16,9 @@ import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import catalog, importer, yandex
+import httpx
+
+from . import catalog, importer
 from .db import connect
 
 log = logging.getLogger("dmu.charts")
@@ -28,10 +30,18 @@ RUSSIA_KEY = "chart_russia"
 _META_KEYS = {"world": WORLD_KEY, "russia": RUSSIA_KEY}
 
 CHART_LIMIT = 30
-# Сколько строк Яндекса резолвим: чарт отдаёт 100, нам нужно 30 совпадений,
-# поэтому берём запас — часть треков в Deezer не найдётся.
+# Сколько строк чарта резолвим: нужно 30 совпадений, поэтому берём запас —
+# часть треков в Deezer не найдётся.
 RUSSIA_RESOLVE_LIMIT = 100
 DEEZER_CHART_TTL = 3600
+DEEZER_SEARCH_TTL = 6 * 3600
+# Apple Music RSS: чарт России. Публичный Яндекс-API отдаёт с эстонского IP
+# 451 (геоблок), поэтому источник тот же по смыслу — официальный чарт страны —
+# но доступный с сервера. Резолв в Deezer — по строке «Артист - Название».
+APPLE_RUSSIA_URL = (
+    "https://rss.applemarketingtools.com/api/v2/ru/music/most-played/100/songs.json"
+)
+APPLE_TIMEOUT = 20
 
 
 # --- чистые функции времени ------------------------------------------------
@@ -129,41 +139,102 @@ async def fetch_world(db_path: Path, limit: int = CHART_LIMIT) -> list[dict]:
     return cards
 
 
+async def apple_russia_lines(limit: int = RUSSIA_RESOLVE_LIMIT) -> list[str]:
+    """Строки «Артист - Название» официального чарта России Apple Music RSS."""
+    try:
+        async with httpx.AsyncClient(
+            timeout=APPLE_TIMEOUT, follow_redirects=True
+        ) as client:
+            response = await client.get(APPLE_RUSSIA_URL)
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Apple chart unavailable: {exc}") from exc
+    except ValueError as exc:
+        raise RuntimeError("Apple chart returned non-JSON") from exc
+    results = ((payload or {}).get("feed") or {}).get("results") or []
+    lines: list[str] = []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        artist = str(item.get("artistName") or "").strip()
+        title = str(item.get("name") or "").strip()
+        if artist and title:
+            lines.append(f"{artist} - {title}")
+        if len(lines) >= limit:
+            break
+    return lines
+
+
+async def _resolve_chart_lines(
+    db_path: Path, lines: list[str], limit: int
+) -> list[dict]:
+    """Резолв строк чарта в Deezer: один `/search` на строку, concurrency 6.
+
+    Матчинг — тот же `importer._score`, что у импорта: не нашли уверенного
+    совпадения — пропускаем трек, порядок чарта сохраняем.
+    """
+    parsed = importer.parse_text("\n".join(lines))
+    if not parsed:
+        return []
+    semaphore = asyncio.Semaphore(6)
+
+    async def one(line) -> dict | None:
+        query = f"{line.artist} {line.title}"
+        async with semaphore:
+            try:
+                payload = await catalog.deezer(
+                    "/search",
+                    {"q": query, "limit": 5},
+                    db_path,
+                    ttl=DEEZER_SEARCH_TTL,
+                )
+            except catalog.CatalogError:
+                return None
+        candidates = [
+            catalog.track_item(raw)
+            for raw in payload.get("data") or []
+            if isinstance(raw, dict)
+        ]
+        best: dict | None = None
+        best_score = -1
+        for candidate in candidates:
+            score = importer._score(candidate, line)
+            if score > best_score:
+                best, best_score = candidate, score
+        return best
+
+    results = await asyncio.gather(*(one(line) for line in parsed))
+    cards: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_keys: set = set()
+    for item in results:
+        if not item:
+            continue
+        track_id = str(item.get("id") or "")
+        if not track_id or track_id in seen_ids:
+            continue
+        key = (str(item.get("artist") or "").casefold(), str(item.get("title") or "").casefold())
+        if key in seen_keys:
+            continue
+        seen_ids.add(track_id)
+        seen_keys.add(key)
+        cards.append(dict(item))
+        if len(cards) >= limit:
+            break
+    return cards
+
+
 async def fetch_russia(
     db_path: Path,
     limit: int = CHART_LIMIT,
     resolve_limit: int = RUSSIA_RESOLVE_LIMIT,
 ) -> list[dict]:
-    """Чарт России: Яндекс даёт строки, ищем их в Deezer и берём уверенные.
-
-    Матчинг — тот же, что у импорта (`importer.resolve`/`_score`): не нашли
-    или нашли только «похожее» — пропускаем трек, порядок Яндекса сохраняем.
-    """
-    lines = await yandex.chart_tracks(limit=resolve_limit)
+    """Чарт России: Apple RSS даёт строки, ищем их в Deezer и берём уверенные."""
+    lines = await apple_russia_lines(limit=resolve_limit)
     if not lines:
         return []
-    parsed = importer.parse_text("\n".join(lines))
-    if not parsed:
-        return []
-    resolved = await importer.resolve(db_path, parsed)
-    cards: list[dict] = []
-    seen: set[str] = set()
-    for entry in resolved:
-        if not entry.get("matched"):
-            continue
-        track = entry.get("track") or {}
-        track_id = str(track.get("id") or "")
-        if not track_id or track_id in seen:
-            continue
-        # `catalog.search` уже отдаёт карточки в форме `track_item` (artist — строка).
-        item = dict(track)
-        if not item.get("id") or not item.get("title"):
-            continue
-        seen.add(track_id)
-        cards.append(item)
-        if len(cards) >= limit:
-            break
-    return cards
+    return await _resolve_chart_lines(db_path, lines, limit)
 
 
 async def _refresh_one(db_path: Path, which: str, moment: datetime) -> bool:

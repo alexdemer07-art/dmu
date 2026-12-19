@@ -61,16 +61,16 @@
 
 ### T4 — Дневные снимки чартов мира и РФ (`charts.py`)
 
-**Goal:** `meta` хранит дневные снимки `chart_world` и `chart_russia`; РФ-чарт резолвится из публичного Яндекс-чарта в Deezer; планировщик обновляет снимки в 00:00 МСК, при старте догоняет пропущенный день; `/api/home` сможет читать их без сети.
+**Goal:** `meta` хранит дневные снимки `chart_world` и `chart_russia`; РФ-чарт резолвится из публичного Apple Music RSS (чарт России; Яндекс-API с VPS отдаёт 451) в Deezer; планировщик обновляет снимки в 00:00 МСК, при старте догоняет пропущенный день; `/api/home` сможет читать их без сети.
 **Touch:**
 - create: `core/app/charts.py`
-- modify: `core/app/yandex.py` (публичный `chart_tracks()` без токена), `core/app/main.py` (запуск фонового цикла в lifespan + отмена)
+- modify: `core/app/main.py` (запуск фонового цикла в lifespan + отмена)
 - test: `core/tests/test_charts.py` (новый)
 
 **Done when:**
 - [x] `charts.read_chart(db, "world"|"russia") -> list[dict]` читает `meta` (`chart_world`/`chart_russia`), битый/отсутствующий JSON → `[]`.
 - [x] `fetch_world` берёт `/chart/0/tracks` Deezer (кэш через `catalog.deezer`) → до 30 карточек `catalog.track_item`.
-- [x] `fetch_russia`: `GET https://api.music.yandex.net/landing3/chart` → uid/kind → `/users/{uid}/playlists/{kind}` → строки `артист - название` → резолв через `importer._score`/`catalog.search` (concurrency 6), только уверенные совпадения (как импорт), несовпавшие пропускаются, порядок сохраняется, первые 30; функция парсинга/резолва чистая и тестируется с подменённым HTTP/поиском.
+- [x] `fetch_russia`: `apple_russia_lines` парсит Apple Music RSS чарта России (`rss.applemarketingtools.com/api/v2/ru/music/most-played/100/songs.json`) → строки `артист - название` → по одному `/search` Deezer на строку (concurrency 6, кэш 6 ч) + `importer._score`, только уверенные совпадения, несовпавшие пропускаются, порядок сохраняется, первые 30; парсинг/резолв тестируются с подменёнными HTTP/поиском.
 - [x] `refresh_charts(db)`: ошибка одного источника не затирает прошлый снимок другого/свой прошлый; успешный пишет `{date_msk, built_at, tracks}`.
 - [x] `msk_now`/`msk_date`/`next_midnight_msk` — чистые (UTC+3, без DST), тесты на границе 23:59:59/00:00:00 МСК; `ensure_charts_fresh(db, now)`: нет снимка за сегодняшнюю МСК-дату → обновляет, есть → нет.
 - [x] Фоновый цикл запускается в lifespan и отменяется на shutdown (тест на чистую логику, без `sleep`).
