@@ -55,6 +55,11 @@ MIN_INTERVAL = 1.0
 
 # Метки жанров: до десяти на артиста, дальше идут совсем редкие.
 MAX_TAGS = 10
+# Жанры из отдельного списка MusicBrainz (`inc=genres`): это уже не свободные
+# теги, а курируемые жанры. Берём чуть больше, чем меток: они чище.
+MAX_GENRES = 15
+# Жанры артиста меняются крайне медленно: кэш живёт три месяца.
+GENRE_CACHE_TTL = 90 * 24 * 3600
 # Фоновый добор: пачка артистов за прогон и пауза между прогонами. Первый запуск
 # отложен, чтобы старт сервиса не воевал с первым запросом человека.
 TAGS_BATCH = 10
@@ -283,6 +288,76 @@ async def artist_tags(db_path: Path, artist_id: str, name: str) -> list[str]:
     return tags
 
 
+def _genre_items(cached: dict | None) -> list[str] | None:
+    if cached is None:
+        return None
+    items = cached.get("items") or []
+    return [str(item) for item in items if isinstance(item, str)]
+
+
+def cached_artist_genres(db_path: Path, name: str) -> list[str] | None:
+    """Жанры MusicBrainz, если они уже в кэше. Без сети и без ожидания.
+
+    Нужны волне: она не должна ждать медленный MusicBrainz. `None` — в кэше
+    ещё нет ответа (или неизвестен MBID), `[]` — честный «жанров нет».
+    """
+    name = (name or "").strip()
+    if not name:
+        return None
+
+    mbid_cached = catalog.cache_get(
+        db_path, _cache_key("mbid", _norm(name)), ttl=MBID_TTL
+    )
+    if mbid_cached is None:
+        return None
+    mbid = mbid_cached.get("mbid")
+    if not mbid:
+        return []
+
+    cached = catalog.cache_get(
+        db_path, _cache_key("genres", str(mbid)), ttl=GENRE_CACHE_TTL
+    )
+    return _genre_items(cached)
+
+
+async def artist_genres(db_path: Path, name: str) -> list[str] | None:
+    """Жанры артиста из курируемого списка MusicBrainz (`inc=genres`).
+
+    Возвращает `None` при сбое сети/ответа — сбой не кэшируется, чтобы
+    попробовать снова. Пустой список — валидный ответ («жанров нет») и тоже
+    запоминается: у нишевого артиста второго запроса не будет.
+    """
+    name = (name or "").strip()
+    if not name:
+        return None
+
+    mbid = await artist_mbid(db_path, name)
+    if not mbid:
+        return []
+
+    key = _cache_key("genres", mbid)
+    cached = catalog.cache_get(db_path, key, ttl=GENRE_CACHE_TTL)
+    if cached is not None:
+        return _genre_items(cached) or []
+
+    await _throttle()
+    payload = await _get_json(
+        f"{MUSICBRAINZ}/artist/{mbid}", {"inc": "genres", "fmt": "json"}
+    )
+    if not isinstance(payload, dict):
+        return None
+
+    raw = [entry for entry in (payload.get("genres") or []) if isinstance(entry, dict)]
+    raw.sort(key=lambda entry: -int(entry.get("count") or 0))
+    items = [
+        str(entry["name"])
+        for entry in raw[:MAX_GENRES]
+        if entry.get("name")
+    ]
+    catalog.cache_put(db_path, key, {"items": items})
+    return items
+
+
 async def resolve_missing(db_path: Path, limit: int = TAGS_BATCH) -> int:
     """Добирает метки артистам, у которых их ещё нет. Возвращает, скольким успели.
 
@@ -340,6 +415,8 @@ async def tags_loop(
 
 __all__ = [
     "ALGORITHM",
+    "GENRE_CACHE_TTL",
+    "MAX_GENRES",
     "MAX_TAGS",
     "MIN_INTERVAL",
     "MUSICBRAINZ",
@@ -347,8 +424,10 @@ __all__ = [
     "TAGS_BATCH",
     "TAGS_FIRST_DELAY",
     "TAGS_INTERVAL",
+    "artist_genres",
     "artist_mbid",
     "artist_tags",
+    "cached_artist_genres",
     "read_tags",
     "resolve_missing",
     "similar_artists",

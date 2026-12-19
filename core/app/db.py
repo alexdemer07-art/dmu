@@ -358,7 +358,28 @@ SCHEMA = (
     + _ARTIST_PREF_TABLES
 )
 
-SCHEMA_VERSION = 10
+# Жанры артиста для волны: листья и зонтики справочника Demer. Это кэш, а не
+# данные пользователя, поэтому без внешнего ключа на `artists`: жанры нужны и
+# для кандидатов, которых в каталоге ещё нет. `source` — откуда пришли жанры
+# (deezer | musicbrainz | tags | pending | none), по нему же выбирается TTL.
+_GENRE_TABLE_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS artist_genres (
+        artist_id  TEXT PRIMARY KEY,
+        genres     TEXT NOT NULL,
+        source     TEXT,
+        fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+    """,
+)
+
+_GENRE_TABLES = "".join(
+    statement.strip() + ";\n" for statement in _GENRE_TABLE_STATEMENTS
+)
+
+SCHEMA = SCHEMA + "\n" + _GENRE_TABLES
+
+SCHEMA_VERSION = 11
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -803,6 +824,9 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     # v9 → v10: предпочтения по артисту («чаще» / «не играть») из меню трека.
     # Новая таблица, данные не трогаем.
     10: list(_ARTIST_PREF_STATEMENTS),
+    # v10 → v11: кэш жанров артистов для жанровой волны. Только новая таблица,
+    # идемпотентно, старые данные не трогаем.
+    11: list(_GENRE_TABLE_STATEMENTS),
 }
 
 
