@@ -166,6 +166,7 @@ async def my_wave(
     request: Request,
     limit: int = 20,
     exclude: str = "",
+    seed_track: str = "",
     user: Principal = Depends(current_user),
 ) -> object:
     """«Моя волна»: треки из каталога по истории пользователя.
@@ -173,7 +174,8 @@ async def my_wave(
     Формат трека — тот же, что у `/api/search`: клиент разбирает каталог одним
     кодом. `seed` говорит, от чего волна оттолкнулась — это единственное, что
     пользователь может проверить глазами. `exclude` — id треков, которые уже
-    стоят в очереди и не должны повториться в следующем куске.
+    стоят в очереди и не должны повториться в следующем куске; `seed_track`
+    включает явный режим «Волна по треку».
     """
     limiter = getattr(request.app.state, "wave_limiter", None)
     if limiter is not None and not limiter.allow(user.user_id):
@@ -184,8 +186,11 @@ async def my_wave(
             request.app.state.settings.db_path,
             user.user_id,
             max(1, min(limit, wave.MAX_LIMIT)),
+            seed_track=seed_track or None,
             exclude_ids=wave.parse_exclude(exclude),
         )
+    except wave.WaveTrackNotFound as exc:
+        raise SubsonicError(70, str(exc)) from None
     except catalog.CatalogError as exc:
         return _error(str(exc))
 

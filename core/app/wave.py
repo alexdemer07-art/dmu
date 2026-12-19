@@ -1574,12 +1574,77 @@ async def _personal_wave(
     }
 
 
+class WaveTrackNotFound(Exception):
+    """Сид «Волны по треку» не найден ни в базе, ни в Deezer."""
+
+    def __init__(self, track_id: str) -> None:
+        self.track_id = str(track_id)
+        super().__init__(f"Song not found: {track_id}")
+
+
+async def _resolve_seed_track(db_path, raw_id: str) -> dict | None:
+    """`tr_123` / `123` → карточка-сид трека (id, title, artist, artist_id).
+
+    Сначала смотрим каталог: трек из библиотеки уже с нашим id и именем
+    артиста. Если его там нет — спрашиваем Deezer `/track/<id>`; и в базе, и
+    в Deezer должен быть артист, иначе радио не из чего строить.
+    """
+    value = str(raw_id or "").strip()
+    if value.startswith("tr_"):
+        value = value[3:]
+    if not value.isdigit():
+        return None
+
+    with connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT t.id AS id, t.title AS title, t.artist_id AS artist_id,
+                   ar.name AS artist
+              FROM tracks t
+              LEFT JOIN artists ar ON ar.id = t.artist_id
+             WHERE t.id = ?
+            """,
+            (f"tr_{value}",),
+        ).fetchone()
+    if row is not None and row["artist_id"]:
+        artist_id = bare_artist(row["artist_id"])
+        if artist_id:
+            return {
+                "id": value,
+                "title": row["title"] or "",
+                "artist": row["artist"] or "",
+                "artist_id": artist_id,
+            }
+
+    try:
+        payload = await catalog.deezer(
+            f"/track/{value}", {}, db_path, ttl=WAVE_CACHE_TTL
+        )
+    except catalog.CatalogError:
+        return None
+    if not isinstance(payload, dict) or not payload.get("id"):
+        return None
+    item = catalog.track_item(payload)
+    artist_id = deezer_artist_id(item.get("artist_id")) or str(
+        item.get("artist_id") or ""
+    )
+    if not artist_id:
+        return None
+    return {
+        "id": str(item.get("id") or value),
+        "title": item.get("title") or "",
+        "artist": item.get("artist") or "",
+        "artist_id": artist_id,
+    }
+
+
 async def wave_for_user(
     db_path,
     user_id: str,
     limit: int = DEFAULT_LIMIT,
     *,
     seed_artist: str | None = None,
+    seed_track: str | None = None,
     exclude_ids: Iterable[str] = (),
     now=None,
 ) -> dict:
@@ -1598,7 +1663,13 @@ async def wave_for_user(
     session = _session_state(db_path, user_id, moment)
     muted, more = artist_prefs.read_prefs(db_path, user_id)
     disliked = _disliked_tracks(db_path, user_id)
-    explicit = deezer_artist_id(seed_artist)
+    track_seed = None
+    if seed_track:
+        track_seed = await _resolve_seed_track(db_path, seed_track)
+        if track_seed is None:
+            raise WaveTrackNotFound(seed_track)
+    requested_artist = deezer_artist_id(seed_artist)
+    explicit = bool(requested_artist or track_seed)
     errors: list[Exception] = []
 
     if not explicit:
@@ -1620,13 +1691,23 @@ async def wave_for_user(
                 raise catalog.CatalogError(str(errors[0]))
             return personal
 
-    seeds = _seed_rows(db_path, seed_artist, taste, session, history_data)
+    if track_seed:
+        seeds = [
+            {
+                "id": track_seed["artist_id"],
+                "name": track_seed["artist"],
+                "from": "track",
+            }
+        ]
+        mode = "track"
+    else:
+        seeds = _seed_rows(db_path, seed_artist, taste, session, history_data)
+        mode = "artist" if explicit else "chart"
     if muted:
         seeds = [seed for seed in seeds if seed["id"] not in muted]
-    if explicit:
+    if requested_artist and not track_seed:
         seeds = [seed for seed in seeds if seed["from"] == "request"] or seeds[:1]
 
-    mode = "artist" if explicit else "chart"
     liked_ids: list[str] = []
     if explicit:
         seeds_for_candidates = seeds
@@ -1635,6 +1716,8 @@ async def wave_for_user(
     candidates = await _candidates(db_path, seeds_for_candidates, errors, liked_ids)
     familiar = {bare_artist(artist) for artist in history_data["familiar_artists"]}
     exclude = parse_exclude(exclude_ids)
+    if track_seed:
+        exclude.add(str(track_seed["id"]))
 
     def rank(pool: list[dict]) -> list[dict]:
         kept = _keep(pool, history_data, disliked, muted)
@@ -1680,7 +1763,16 @@ async def wave_for_user(
         raise catalog.CatalogError(str(errors[0]))
 
     explanation = []
-    if explicit:
+    if track_seed:
+        try:
+            seed_genres = await genres.artist_genres(
+                db_path, track_seed["artist_id"], track_seed["artist"]
+            )
+            explanation = list(seed_genres.get("umbrellas") or [])
+        except Exception as exc:  # noqa: BLE001 — жанры только для объяснения
+            log.warning("жанры сид-трека: %s", type(exc).__name__)
+            explanation = []
+    elif explicit:
         explanation = [
             name
             for name, weight in sorted(

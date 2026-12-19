@@ -289,6 +289,7 @@ async def my_wave(
     request: Request,
     count: int = wave.DEFAULT_LIMIT,
     seed: str = "",
+    seed_track: str = "",
     id: str = "",
     exclude: str = "",
     user: Principal = Depends(current_user),
@@ -296,16 +297,17 @@ async def my_wave(
     """«Волна» для бесконечного радио: список песен в Subsonic-форме.
 
     Отдельный метод, а не `getSimilarSongs2`, потому что у волны свой смысл:
-    клиент просит её без артиста (по истории) и с `seed` — когда нужен
-    явный «радио артист». `exclude` — id треков, которые нельзя повторять в
-    следующем куске. `id` принимаем как синоним `seed`: так клиенту не надо
-    помнить два имени одного поля.
+    клиент просит её без артиста (по истории), с `seed` — явный «радио
+    артист», или с `seed_track` — «Волна по треку». `exclude` — id треков,
+    которые нельзя повторять в следующем куске. `id` принимаем как синоним
+    `seed`: так клиенту не надо помнить два имени одного поля.
     """
     result = await _wave_result(
         request,
         user,
         max(1, min(count, wave.MAX_LIMIT)),
         seed_artist=seed or id,
+        seed_track=seed_track,
         exclude_ids=wave.parse_exclude(exclude),
     )
     # `seed` — это объяснение волны: режим, артисты и жанровые метки. Без него
@@ -346,6 +348,7 @@ async def _wave_result(
     limit: int,
     *,
     seed_artist: str = "",
+    seed_track: str = "",
     exclude_ids: Iterable[str] = (),
 ) -> dict:
     """Волна → карточки `Child` и объяснение (`seed`).
@@ -365,8 +368,11 @@ async def _wave_result(
             user.user_id,
             limit,
             seed_artist=seed_artist or None,
+            seed_track=seed_track or None,
             exclude_ids=exclude_ids,
         )
+    except wave.WaveTrackNotFound as exc:
+        raise SubsonicError(70, str(exc)) from None
     except catalog.CatalogError as exc:
         raise SubsonicError(0, str(exc)) from None
 
