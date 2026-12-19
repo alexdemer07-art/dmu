@@ -129,7 +129,6 @@ fun MiniPlayerWindow(
                 npVm.onSongChanged(track?.song?.id, track?.song?.starred ?: false)
             }
             var vol by remember { mutableFloatStateOf(volume.volume.coerceIn(0f, 1f)) }
-            var lastAudible by remember { mutableFloatStateOf(if (vol > 0.01f) vol else 0.7f) }
             var showVolume by remember { mutableStateOf(false) }
             var posMs by remember { mutableLongStateOf(0L) }
             var durMs by remember { mutableLongStateOf(0L) }
@@ -252,109 +251,108 @@ fun MiniPlayerWindow(
                     }
 
                     Spacer(Modifier.height(2.dp))
-                    Box(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = { player.toggleShuffle() }, modifier = Modifier.size(30.dp)) {
-                                Icon(
-                                    Icons.Rounded.Shuffle, I18n.strings.commonShuffle,
-                                    tint = if (ps.shuffle) accent else Color(0xB3FFFFFF),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(onClick = { player.skipPrevious() }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Rounded.SkipPrevious, I18n.strings.commonPrevious, tint = Color.White, modifier = Modifier.size(25.dp))
-                            }
-                            FilledIconButton(
-                                onClick = { player.togglePlayPause() },
-                                modifier = Modifier.size(46.dp),
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = Color.White,
-                                    contentColor = Color(0xFF0F0F14),
-                                ),
-                            ) {
-                                Icon(
-                                    if (ps.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    if (ps.isPlaying) I18n.strings.commonPause else I18n.strings.commonPlay,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
-                            IconButton(onClick = { player.skipNext() }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Rounded.SkipNext, I18n.strings.commonNext, tint = Color.White, modifier = Modifier.size(25.dp))
-                            }
-                            IconButton(onClick = { player.cycleRepeat() }, modifier = Modifier.size(30.dp)) {
-                                Icon(
-                                    if (ps.repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                    I18n.strings.commonRepeat,
-                                    tint = if (ps.repeat != RepeatMode.OFF) accent else Color(0xB3FFFFFF),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { track?.song?.let { npVm.toggleStar(it) } },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    if (npState.starred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    I18n.strings.commonFavorite,
-                                    tint = if (npState.starred) accent else Color(0xB3FFFFFF),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { track?.song?.let { npVm.toggleDislike(it) } },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    Icons.Rounded.ThumbDown,
-                                    I18n.strings.playerDislike,
-                                    tint = if (npState.disliked) accent else Color(0xB3FFFFFF),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { showVolume = !showVolume },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    when {
-                                        vol <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeOff
-                                        vol < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
-                                        else -> Icons.AutoMirrored.Rounded.VolumeUp
-                                    },
-                                    if (vol <= 0.01f) I18n.strings.playerUnmute else I18n.strings.playerMute,
-                                    tint = if (showVolume) accent else Color(0xB3FFFFFF),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = { player.toggleShuffle() }, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Rounded.Shuffle, I18n.strings.commonShuffle,
+                                tint = if (ps.shuffle) accent else Color(0xB3FFFFFF),
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        // Вертикальный ползунок громкости над иконкой динамика (правый нижний угол).
-                        if (showVolume) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 1.dp, bottom = 45.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xE624252C))
-                                    .padding(horizontal = 7.dp, vertical = 9.dp),
-                            ) {
-                                VerticalVolumeSlider(
-                                    value = vol,
-                                    onValueChange = { next ->
-                                        vol = next.coerceIn(0f, 1f)
-                                        if (vol > 0.01f) lastAudible = vol
-                                        volume.volume = vol
-                                    },
-                                    accent = accent,
-                                    modifier = Modifier.width(22.dp).height(92.dp),
-                                )
-                            }
+                        IconButton(onClick = { player.skipPrevious() }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.SkipPrevious, I18n.strings.commonPrevious, tint = Color.White, modifier = Modifier.size(25.dp))
+                        }
+                        FilledIconButton(
+                            onClick = { player.togglePlayPause() },
+                            modifier = Modifier.size(46.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = Color.White,
+                                contentColor = Color(0xFF0F0F14),
+                            ),
+                        ) {
+                            Icon(
+                                if (ps.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                if (ps.isPlaying) I18n.strings.commonPause else I18n.strings.commonPlay,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        IconButton(onClick = { player.skipNext() }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.SkipNext, I18n.strings.commonNext, tint = Color.White, modifier = Modifier.size(25.dp))
+                        }
+                        IconButton(onClick = { player.cycleRepeat() }, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                if (ps.repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                I18n.strings.commonRepeat,
+                                tint = if (ps.repeat != RepeatMode.OFF) accent else Color(0xB3FFFFFF),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { track?.song?.let { npVm.toggleStar(it) } },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                if (npState.starred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                I18n.strings.commonFavorite,
+                                tint = if (npState.starred) accent else Color(0xB3FFFFFF),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { track?.song?.let { npVm.toggleDislike(it) } },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.ThumbDown,
+                                I18n.strings.playerDislike,
+                                tint = if (npState.disliked) accent else Color(0xB3FFFFFF),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showVolume = !showVolume },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                when {
+                                    vol <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeOff
+                                    vol < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
+                                    else -> Icons.AutoMirrored.Rounded.VolumeUp
+                                },
+                                if (vol <= 0.01f) I18n.strings.playerUnmute else I18n.strings.playerMute,
+                                tint = if (showVolume) accent else Color(0xB3FFFFFF),
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }
+                    // Вертикальный ползунок громкости — поверх окна, над иконкой
+                    // динамика в правом нижнем углу; не участвует в раскладке
+                    // колонки, поэтому ничего не сдвигает и не обрезается.
+                    if (showVolume) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 14.dp, bottom = 64.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xF024252C))
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                        ) {
+                            VerticalVolumeSlider(
+                                value = vol,
+                                onValueChange = { next ->
+                                    vol = next.coerceIn(0f, 1f)
+                                    volume.volume = vol
+                                },
+                                accent = accent,
+                                modifier = Modifier.width(24.dp).height(96.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -419,8 +417,8 @@ private fun VerticalVolumeSlider(
                 cornerRadius = CornerRadius(trackWidth / 2f, trackWidth / 2f),
             )
         }
-        drawCircle(Color.White, radius = 5.5.dp.toPx() * thumbScale, center = Offset(cx, thumbY))
-        drawCircle(accent.copy(alpha = 0.35f), radius = 8.5.dp.toPx() * thumbScale, center = Offset(cx, thumbY))
+        drawCircle(accent, radius = 7.5.dp.toPx() * thumbScale, center = Offset(cx, thumbY))
+        drawCircle(Color.White, radius = 5.dp.toPx() * thumbScale, center = Offset(cx, thumbY))
     }
 }
 

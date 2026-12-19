@@ -117,9 +117,7 @@
       "count:Int"
     ]
   },
-  "searchAll": {},
   "searchSongs": {},
-  "searchAlbums": {},
   "searchArtists": {},
   "searchHint": {},
   "searchRecent": {},

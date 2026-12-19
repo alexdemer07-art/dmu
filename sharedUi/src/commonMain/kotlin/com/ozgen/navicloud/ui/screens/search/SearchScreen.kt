@@ -1,7 +1,6 @@
 package com.ozgen.navicloud.ui.screens.search
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,76 +8,58 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.ozgen.navicloud.ui.containerViewModel
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
 import com.ozgen.navicloud.core.model.SearchResult
 import com.ozgen.navicloud.data.MusicRepository
 import com.ozgen.navicloud.data.RecentSearchesStore
 import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlayerController
-import com.ozgen.navicloud.ui.components.AlbumCard
 import com.ozgen.navicloud.ui.components.ArtistCard
-import com.ozgen.navicloud.ui.components.Artwork
-import com.ozgen.navicloud.ui.components.NaviChip
 import com.ozgen.navicloud.ui.components.PillSearchField
 import com.ozgen.navicloud.ui.components.SongItem
+import com.ozgen.navicloud.ui.containerViewModel
 import com.ozgen.navicloud.ui.i18n.LocalStrings
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-enum class SearchFilter { ALL, SONGS, ALBUMS, ARTISTS }
-
-@Composable
-private fun SearchFilter.label(): String {
-    val s = LocalStrings.current
-    return when (this) {
-        SearchFilter.ALL -> s.searchAll
-        SearchFilter.SONGS -> s.searchSongs
-        SearchFilter.ALBUMS -> s.searchAlbums
-        SearchFilter.ARTISTS -> s.searchArtists
-    }
-}
-
 data class SearchUiState(
     val query: String = "",
-    val filter: SearchFilter = SearchFilter.ALL,
     val searching: Boolean = false,
     val result: SearchResult? = null,
 )
 
-@OptIn(FlowPreview::class)
+private data class SearchUpdate(
+    val searching: Boolean,
+    val result: SearchResult?,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class SearchViewModel(
     private val repo: MusicRepository,
     private val recents: RecentSearchesStore,
@@ -93,16 +74,24 @@ class SearchViewModel(
 
     init {
         viewModelScope.launch {
-            queryFlow.debounce(350).distinctUntilChanged().collect { q ->
-                if (q.length < 2) {
-                    _state.value = _state.value.copy(searching = false, result = null)
-                    return@collect
+            queryFlow
+                .flatMapLatest { raw ->
+                    val q = raw.trim()
+                    if (q.length < 2) {
+                        flowOf(SearchUpdate(searching = false, result = null))
+                    } else {
+                        flow {
+                            // Призрак виден сразу: ввод и пауза debounce — тоже поиск.
+                            emit(SearchUpdate(searching = true, result = null))
+                            delay(350)
+                            val found = runCatching { repo.search(q) }.getOrNull()
+                            emit(SearchUpdate(searching = false, result = found))
+                        }
+                    }
                 }
-                _state.value = _state.value.copy(searching = true)
-                runCatching { repo.search(q) }
-                    .onSuccess { _state.value = _state.value.copy(searching = false, result = it) }
-                    .onFailure { _state.value = _state.value.copy(searching = false) }
-            }
+                .collect { update ->
+                    _state.value = _state.value.copy(searching = update.searching, result = update.result)
+                }
         }
     }
 
@@ -123,10 +112,6 @@ class SearchViewModel(
     fun onQueryChange(q: String) {
         _state.value = _state.value.copy(query = q)
         queryFlow.value = q
-    }
-
-    fun onFilterChange(f: SearchFilter) {
-        _state.value = _state.value.copy(filter = f)
     }
 }
 
@@ -157,20 +142,10 @@ fun SearchScreen(navController: NavController, vm: SearchViewModel = containerVi
                 modifier = Modifier.weight(1f).padding(end = 16.dp, top = 8.dp, bottom = 8.dp),
             )
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SearchFilter.entries.forEach { f ->
-                NaviChip(
-                    selected = state.filter == f,
-                    label = f.label(),
-                    onClick = { vm.onFilterChange(f) },
-                )
-            }
+
+        if (state.searching) {
+            SearchGhost(Modifier.fillMaxSize())
+            return@Column
         }
 
         if (result == null) {
@@ -234,89 +209,26 @@ fun SearchScreen(navController: NavController, vm: SearchViewModel = containerVi
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
         ) {
-            when (state.filter) {
-                SearchFilter.ALL -> {
-                    val topSongs = result.songs.take(6)
-                    if (topSongs.isNotEmpty()) {
-                        item(key = "h-songs") { SectionTitle(strings.searchSongs) }
-                        items(topSongs.size, key = { "s-" + topSongs[it].id }, contentType = { "song" }) { i ->
-                            SongItem(topSongs[i], onClick = { vm.recordSearch(); vm.player.play(topSongs, i, context = PlaybackContext.AllSongs) })
-                        }
-                    }
-                    if (result.albums.isNotEmpty()) {
-                        item(key = "h-albums") { SectionTitle(strings.searchAlbums) }
-                        item(key = "row-albums") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(result.albums.size, key = { result.albums[it].id }) { i ->
-                                    val album = result.albums[i]
-                                    AlbumCard(album, onClick = { vm.recordSearch(); navController.navigate("album/${album.id}") })
-                                }
-                            }
-                        }
-                    }
-                    if (result.artists.isNotEmpty()) {
-                        item(key = "h-artists") { SectionTitle(strings.searchArtists) }
-                        item(key = "row-artists") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(result.artists.size, key = { result.artists[it].id }) { i ->
-                                    val artist = result.artists[i]
-                                    ArtistCard(artist, onClick = { vm.recordSearch(); navController.navigate("artist/${artist.id}") })
-                                }
-                            }
+            val artists = result.artists
+            val songs = result.songs
+            if (artists.isNotEmpty()) {
+                item(key = "h-artists") { SectionTitle(strings.searchArtists) }
+                item(key = "row-artists") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(artists.size, key = { artists[it].id }) { i ->
+                            val artist = artists[i]
+                            ArtistCard(artist, onClick = { vm.recordSearch(); navController.navigate("artist/${artist.id}") })
                         }
                     }
                 }
-                SearchFilter.SONGS -> {
-                    items(result.songs.size, key = { result.songs[it].id }, contentType = { "song" }) { i ->
-                        SongItem(result.songs[i], onClick = { vm.recordSearch(); vm.player.play(result.songs, i, context = PlaybackContext.AllSongs) })
-                    }
-                }
-                SearchFilter.ALBUMS -> {
-                    items(result.albums.size, key = { result.albums[it].id }, contentType = { "album-row" }) { i ->
-                        val album = result.albums[i]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { vm.recordSearch(); navController.navigate("album/${album.id}") }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Artwork(album.coverArt, sizePx = 150, cornerRadius = 6.dp, modifier = Modifier.size(56.dp))
-                            Column {
-                                Text(album.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    album.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-                SearchFilter.ARTISTS -> {
-                    items(result.artists.size, key = { result.artists[it].id }, contentType = { "artist-row" }) { i ->
-                        val artist = result.artists[i]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { vm.recordSearch(); navController.navigate("artist/${artist.id}") }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Artwork(artist.coverArt, sizePx = 150, cornerRadius = 28.dp, modifier = Modifier.size(56.dp))
-                            Text(artist.name, style = MaterialTheme.typography.titleSmall)
-                        }
-                    }
+            }
+            if (songs.isNotEmpty()) {
+                item(key = "h-songs") { SectionTitle(strings.searchSongs) }
+                items(songs.size, key = { songs[it].id }, contentType = { "song" }) { i ->
+                    SongItem(songs[i], onClick = { vm.recordSearch(); vm.player.play(songs, i, context = PlaybackContext.AllSongs) })
                 }
             }
         }

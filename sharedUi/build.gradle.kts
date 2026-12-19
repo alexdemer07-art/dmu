@@ -45,6 +45,10 @@ kotlin {
     }
 }
 
+compose.resources {
+    packageOfResClass = "com.ozgen.navicloud.ui.res"
+}
+
 android {
     namespace = "com.ozgen.navicloud.sharedui"
     compileSdk = 35
