@@ -107,6 +107,20 @@ LEAF_TO_UMBRELLA: dict[str, str] = {
     "Blues": "Blues",
 }
 
+# Deezer-жанры (id из `/genre`) для сборки пула по зонтикам. Афро-бит и
+# шансона в списке Deezer нет — для них пул добирается артистами и похожими.
+UMBRELLA_DEEZER_GENRES: dict[str, tuple[int, ...]] = {
+    "Pop": (132,),
+    "Electronic": (106, 113),
+    "Hip-Hop & R&B": (116, 165, 169),
+    "Rock & Alternative": (152, 85, 464),
+    "Afro & Latin": (197, 144),
+    "Jazz & Classical": (129, 98),
+    "Chanson": (),
+    "Folk & Acoustic": (466,),
+    "Blues": (153,),
+}
+
 Spec = tuple[tuple[str, ...], tuple[str, ...]]
 
 
@@ -660,6 +674,7 @@ __all__ = [
     "LEAF_TO_UMBRELLA",
     "TAGS_TTL",
     "UMBRELLAS",
+    "UMBRELLA_DEEZER_GENRES",
     "artist_genres",
     "normalize",
 ]

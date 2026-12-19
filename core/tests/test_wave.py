@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
-from app import catalog, wave
+from app import catalog, genres, wave
 from app.config import Settings
 from app.db import connect
 from app.main import create_app
@@ -193,6 +195,15 @@ def no_listenbrainz(monkeypatch):
     monkeypatch.setattr(wave, "_similar_artists", empty)
 
 
+@pytest.fixture(autouse=True)
+def no_genre_background(monkeypatch):
+    def fake_schedule(coro):
+        coro.close()
+        return None
+
+    monkeypatch.setattr(genres, "_schedule", fake_schedule)
+
+
 def fake_deezer(routes: dict, calls: list | None = None):
     """Подмена `catalog.deezer`: только объявленные пути, остальное — ошибка."""
 
@@ -268,23 +279,35 @@ def seed_library(db_path, *, liked=(), played=()) -> None:
 
 
 @pytest.mark.anyio
-async def test_wave_uses_own_likes_as_seed(settings, monkeypatch):
+async def test_wave_uses_own_likes_as_genre_profile(settings, monkeypatch):
     TestClient(create_app(settings))
     seed_library(settings.db_path, liked=[("One More Time", True)])
+    with connect(settings.db_path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO artist_genres(artist_id, genres, source, fetched_at) "
+            "VALUES('27', ?, 'deezer', datetime('now'))",
+            (
+                json.dumps(
+                    {"leaves": ["Rock"], "umbrellas": ["Rock & Alternative"]}
+                ),
+            ),
+        )
 
     routes = {
-        "/artist/27/related": {"data": [{"id": 88, "name": "Kavinsky"}]},
-        "/artist/27/top": {"data": [raw_track(2, 27, "Daft Punk", "Aerodynamic")]},
-        "/artist/88/top": {"data": [raw_track(3, 88, "Kavinsky", "Nightcall")]},
+        "/chart/152/tracks": {"data": [raw_track(2, 27, "Daft Punk", "Aerodynamic")]},
+        "/artist/27/top": {"data": []},
+        "/artist/27/related": {"data": []},
+        "/artist/27/albums": {"data": []},
+        "/chart/0/tracks": {"data": []},
     }
     monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
 
     result = await wave.wave_for_user(settings.db_path, owner_id(settings), 10)
 
     assert result["seed"]["mode"] == "history"
-    assert result["seed"]["artists"][0] == {"id": "27", "name": "Daft Punk", "from": "like"}
-    assert [item["artist"] for item in result["tracks"]] == ["Daft Punk", "Kavinsky"]
-    assert result["seed"]["chart_used"] is False
+    assert result["seed"]["artists"] == []
+    assert result["seed"]["tags"] == ["Rock & Alternative"]
+    assert [item["artist"] for item in result["tracks"]] == ["Daft Punk"]
 
 
 def owner_id(settings) -> str:
@@ -337,7 +360,9 @@ async def test_wave_excludes_liked_and_recently_played(settings, monkeypatch):
     }
     monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
 
-    result = await wave.wave_for_user(settings.db_path, owner_id(settings), 5)
+    result = await wave.wave_for_user(
+        settings.db_path, owner_id(settings), 5, seed_artist="ar_27"
+    )
 
     assert [item["title"] for item in result["tracks"]] == ["Digital Love"]
 
@@ -353,7 +378,9 @@ async def test_wave_survives_partial_catalog_failure(settings, monkeypatch):
     }
     monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
 
-    result = await wave.wave_for_user(settings.db_path, owner_id(settings), 5)
+    result = await wave.wave_for_user(
+        settings.db_path, owner_id(settings), 5, seed_artist="ar_27"
+    )
 
     assert [item["title"] for item in result["tracks"]] == ["Digital Love"]
 
@@ -372,7 +399,9 @@ async def test_wave_labels_origins_when_one_artist_fails(settings, monkeypatch):
     }
     monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
 
-    result = await wave.wave_for_user(settings.db_path, owner_id(settings), 5)
+    result = await wave.wave_for_user(
+        settings.db_path, owner_id(settings), 5, seed_artist="ar_27"
+    )
 
     assert [(item["artist"], item["origin"]) for item in result["tracks"]] == [
         ("Kavinsky", "similar")

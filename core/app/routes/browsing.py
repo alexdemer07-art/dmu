@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from typing import Iterable
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
@@ -289,17 +290,23 @@ async def my_wave(
     count: int = wave.DEFAULT_LIMIT,
     seed: str = "",
     id: str = "",
+    exclude: str = "",
     user: Principal = Depends(current_user),
 ) -> object:
     """«Волна» для бесконечного радио: список песен в Subsonic-форме.
 
     Отдельный метод, а не `getSimilarSongs2`, потому что у волны свой смысл:
-    клиент просит её без артиста (по истории) и с `seed` — когда очередь
-    кончилась и нужен следующий кусок от конкретного артиста. `id` принимаем
-    как синоним `seed`: так клиенту не надо помнить два имени одного поля.
+    клиент просит её без артиста (по истории) и с `seed` — когда нужен
+    явный «радио артист». `exclude` — id треков, которые нельзя повторять в
+    следующем куске. `id` принимаем как синоним `seed`: так клиенту не надо
+    помнить два имени одного поля.
     """
     result = await _wave_result(
-        request, user, max(1, min(count, wave.MAX_LIMIT)), seed_artist=seed or id
+        request,
+        user,
+        max(1, min(count, wave.MAX_LIMIT)),
+        seed_artist=seed or id,
+        exclude_ids=wave.parse_exclude(exclude),
     )
     # `seed` — это объяснение волны: режим, артисты и жанровые метки. Без него
     # клиент показывает «волну» без причины, а человек не понимает, почему ему
@@ -334,7 +341,12 @@ def warm(
 
 
 async def _wave_result(
-    request: Request, user: Principal, limit: int, *, seed_artist: str = ""
+    request: Request,
+    user: Principal,
+    limit: int,
+    *,
+    seed_artist: str = "",
+    exclude_ids: Iterable[str] = (),
 ) -> dict:
     """Волна → карточки `Child` и объяснение (`seed`).
 
@@ -349,7 +361,11 @@ async def _wave_result(
     db_path = request.app.state.settings.db_path
     try:
         result = await wave.wave_for_user(
-            db_path, user.user_id, limit, seed_artist=seed_artist or None
+            db_path,
+            user.user_id,
+            limit,
+            seed_artist=seed_artist or None,
+            exclude_ids=exclude_ids,
         )
     except catalog.CatalogError as exc:
         raise SubsonicError(0, str(exc)) from None

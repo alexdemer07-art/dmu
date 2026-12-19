@@ -163,13 +163,17 @@ async def search(request: Request, q: str = "", limit: int = 25) -> object:
 
 @router.get("/wave")
 async def my_wave(
-    request: Request, limit: int = 20, user: Principal = Depends(current_user)
+    request: Request,
+    limit: int = 20,
+    exclude: str = "",
+    user: Principal = Depends(current_user),
 ) -> object:
     """«Моя волна»: треки из каталога по истории пользователя.
 
     Формат трека — тот же, что у `/api/search`: клиент разбирает каталог одним
     кодом. `seed` говорит, от чего волна оттолкнулась — это единственное, что
-    пользователь может проверить глазами.
+    пользователь может проверить глазами. `exclude` — id треков, которые уже
+    стоят в очереди и не должны повториться в следующем куске.
     """
     limiter = getattr(request.app.state, "wave_limiter", None)
     if limiter is not None and not limiter.allow(user.user_id):
@@ -177,7 +181,10 @@ async def my_wave(
 
     try:
         return await wave.wave_for_user(
-            request.app.state.settings.db_path, user.user_id, max(1, min(limit, wave.MAX_LIMIT))
+            request.app.state.settings.db_path,
+            user.user_id,
+            max(1, min(limit, wave.MAX_LIMIT)),
+            exclude_ids=wave.parse_exclude(exclude),
         )
     except catalog.CatalogError as exc:
         return _error(str(exc))

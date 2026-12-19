@@ -27,7 +27,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
-from . import artist_prefs, catalog, history, listenbrainz, recommend
+from . import artist_prefs, catalog, genres, history, listenbrainz, mix, recommend
 from .db import connect
 from .history import bare_artist
 from .tracks import TrackCard, ensure_track
@@ -68,6 +68,26 @@ SEED_PLAY_DAYS = 30
 RECENT_PLAY_DAYS = 14
 # Дольше волне не нужно ничего: чистка идёт на старте сервиса, а не в запросе.
 PLAYS_KEEP_DAYS = 180
+
+# Жанровая волна: сколько любимых артистов смотрим для профиля, сколько
+# представителей жанра тянем за топами и сколько «похожих» берём за раз.
+MAX_TASTE_ARTISTS = 12
+REPRESENTATIVES_PER_UMBRELLA = 2
+MAX_REPRESENTATIVE_ARTISTS = 6
+SIMILAR_REPRESENTATIVES = 3
+# Сколько страниц/раундов расширяем пул, если не хватило «новых» или ядра.
+MAX_EXPANSION_ROUNDS = 3
+CORE_CHART_LIMITS = (50, 100, 200)
+EXPLORE_CHART_LIMITS = (50, 100, 200)
+# «Старые хиты» — популярные треки с альбомом старше трёх лет.
+OLD_HIT_YEARS = 3
+OLD_HIT_LOOKUPS = 12
+# Избранное возвращается, если его не играли хотя бы столько дней.
+FAVORITE_AGE_DAYS = 30
+# «Знакомый артист» — лайк или дослушивание за последние семь дней.
+FAMILIAR_DAYS = 7
+# `exclude` из запроса: больше двух сотен id в GET всё равно не влезет.
+EXCLUDE_LIMIT = 200
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50
@@ -391,6 +411,121 @@ def to_song(track: dict) -> dict:
     }
 
 
+def parse_exclude(raw: Any, limit: int = EXCLUDE_LIMIT) -> set[str]:
+    """`exclude` из запроса → множество голых Deezer id треков.
+
+    Принимает строку через запятую или готовый список/множество, снимает
+    префикс `tr_`, выбрасывает пустые значения и оставляет последние
+    `limit` id — чтобы длинный GET не разросся.
+    """
+    if raw is None:
+        return set()
+    parts: list[str] = []
+    if isinstance(raw, str):
+        parts = raw.split(",")
+    else:
+        for value in raw:
+            if isinstance(value, str):
+                parts.extend(value.split(","))
+    ids: list[str] = []
+    for part in parts:
+        value = str(part or "").strip()
+        if not value:
+            continue
+        if value.startswith("tr_"):
+            value = value[3:]
+        if value:
+            ids.append(value)
+    if limit > 0:
+        ids = ids[-limit:]
+    return set(ids)
+
+
+def _annotate(
+    items: Sequence[dict],
+    *,
+    umbrellas: Sequence[str] = (),
+    familiar: bool = False,
+    favorite: bool = False,
+    explore: bool = False,
+    origin: str | None = None,
+) -> list[dict]:
+    """Проставляет кандидатам поля, на которые смотрит `mix.compose`."""
+    out: list[dict] = []
+    for item in items:
+        copy = dict(item)
+        if origin:
+            copy["origin"] = origin
+        copy["umbrellas"] = list(dict.fromkeys(umbrellas))
+        copy["_fam"] = bool(familiar)
+        copy["favorite"] = bool(favorite)
+        copy["_explore"] = bool(explore)
+        out.append(copy)
+    return out
+
+
+def _merge_candidates(candidates: Iterable[dict]) -> list[dict]:
+    """Склеивает дубли из разных источников, сохраняя сильные признаки.
+
+    Один и тот же трек может прийти из жанрового чарта (ядро), из чарта
+    исследования и из похожих. Если он хотя бы раз оказался «своим»,
+    фамильярным или избранным — это сильнее, чем «исследование».
+    """
+    by_id: dict[str, dict] = {}
+    key_to_id: dict[TrackKey, str] = {}
+    ordered: list[dict] = []
+    for raw in candidates:
+        if not isinstance(raw, dict):
+            continue
+        track_id = str(raw.get("id") or "")
+        key = track_key(raw)
+        if not track_id or not key[1]:
+            continue
+        target_id = track_id if track_id in by_id else key_to_id.get(key)
+        if target_id is None:
+            copy = dict(raw)
+            copy["umbrellas"] = list(dict.fromkeys(raw.get("umbrellas") or ()))
+            copy["_fam"] = bool(raw.get("_fam"))
+            copy["favorite"] = bool(raw.get("favorite"))
+            copy["_explore"] = bool(raw.get("_explore"))
+            by_id[track_id] = copy
+            key_to_id[key] = track_id
+            ordered.append(copy)
+            continue
+
+        existing = by_id[target_id]
+        existing["_fam"] = existing["_fam"] or bool(raw.get("_fam"))
+        existing["favorite"] = existing["favorite"] or bool(raw.get("favorite"))
+        existing["_explore"] = existing["_explore"] and bool(raw.get("_explore"))
+        merged_umbrellas = list(existing["umbrellas"])
+        for name in raw.get("umbrellas") or ():
+            if name not in merged_umbrellas:
+                merged_umbrellas.append(name)
+        existing["umbrellas"] = merged_umbrellas
+        if existing.get("origin") in ("chart", "old_hit", "adjacent") and raw.get("origin") not in (
+            "chart",
+            "old_hit",
+            "adjacent",
+        ):
+            existing["origin"] = raw.get("origin")
+    return ordered
+
+
+def _round_robin(sources: Sequence[Sequence[dict]]) -> list[dict]:
+    """Чередует источники исследования: соседи, чарт, старые хиты."""
+    queues = [list(source) for source in sources if source]
+    out: list[dict] = []
+    while queues:
+        alive: list[list[dict]] = []
+        for queue in queues:
+            if queue:
+                out.append(queue.pop(0))
+                if queue:
+                    alive.append(queue)
+        queues = alive
+    return out
+
+
 # --- каталог и история ----------------------------------------------------
 
 
@@ -541,8 +676,7 @@ def read_history(db_path, user_id: str) -> dict:
             ),
         ).fetchall()
 
-        # «Знакомое» — не «нравится», а «уже встречался»: лайки и артисты,
-        # которых слушали за три месяца. По этому признаку волна держит 40/60.
+        # «Знакомое» — лайк когда-либо или дослушивание за последние семь дней.
         familiar = conn.execute(
             """
             SELECT t.artist_id AS artist_id FROM likes l
@@ -550,14 +684,79 @@ def read_history(db_path, user_id: str) -> dict:
             UNION
             SELECT t.artist_id AS artist_id FROM listens l
               JOIN tracks t ON t.id = l.track_id
-             WHERE l.user_id = ? AND l.played_at > datetime('now', '-90 days')
+             WHERE l.user_id = ?
+               AND l.played_at > datetime('now', ?)
+               AND (
+                   l.completed = 1
+                   OR (t.duration > 0 AND l.seconds >= t.duration * 0.9)
+               )
             UNION
             SELECT t.artist_id AS artist_id FROM plays p
               JOIN tracks t ON t.id = p.track_id
-             WHERE p.user_id = ? AND p.played_at > datetime('now', '-90 days')
+             WHERE p.user_id = ?
+               AND p.played_at > datetime('now', ?)
+               AND p.completed = 1
             """,
-            (user_id, user_id, user_id),
+            (
+                user_id,
+                user_id,
+                f"-{FAMILIAR_DAYS} days",
+                user_id,
+                f"-{FAMILIAR_DAYS} days",
+            ),
         ).fetchall()
+
+        # Избранное, которое давно не звучало: именно оно возвращается в
+        # волну маленькой долей (~5%), а не исключается целиком.
+        favorite_rows = conn.execute(
+            """
+            SELECT t.id AS track_id, t.title AS title, t.duration AS duration,
+                   ar.name AS artist, ar.id AS artist_id,
+                   al.name AS album, al.id AS album_id, al.cover_art AS cover
+              FROM likes l
+              JOIN tracks t ON t.id = l.track_id
+              LEFT JOIN artists ar ON ar.id = t.artist_id
+              LEFT JOIN albums al ON al.id = t.album_id
+             WHERE l.user_id = ?
+               AND t.artist_id IS NOT NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM listens li
+                    WHERE li.user_id = l.user_id AND li.track_id = t.id
+                      AND li.played_at > datetime('now', ?)
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM plays p
+                    WHERE p.user_id = l.user_id AND p.track_id = t.id
+                      AND p.played_at > datetime('now', ?)
+               )
+             ORDER BY l.created_at DESC, t.id
+            """,
+            (user_id, f"-{FAVORITE_AGE_DAYS} days", f"-{FAVORITE_AGE_DAYS} days"),
+        ).fetchall()
+
+    favorites: list[dict] = []
+    for row in favorite_rows:
+        raw_id = str(row["track_id"] or "")
+        if raw_id.startswith("tr_"):
+            raw_id = raw_id[3:]
+        if not raw_id.isdigit():
+            continue
+        favorites.append(
+            {
+                "id": raw_id,
+                "title": row["title"],
+                "artist": row["artist"],
+                "artist_id": bare_artist(row["artist_id"]),
+                "album": row["album"],
+                "album_id": str(row["album_id"] or "").removeprefix("al_"),
+                "duration": row["duration"],
+                "explicit": False,
+                "preview": None,
+                "cover": row["cover"],
+                "source": "deezer",
+                "origin": "favorite",
+            }
+        )
 
     return {
         "liked_seeds": liked_seeds,
@@ -567,6 +766,7 @@ def read_history(db_path, user_id: str) -> dict:
         "familiar_artists": {
             row["artist_id"] for row in familiar if row["artist_id"]
         },
+        "favorites": favorites,
     }
 
 
@@ -906,12 +1106,481 @@ async def _candidates(
     return candidates
 
 
+async def _resolve_genres(
+    db_path, artists: Iterable[tuple[str, str]]
+) -> dict[str, dict]:
+    """Пакетно резолвит жанры артистов (листья и зонтики) через кэш."""
+    pairs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for artist_id, name in artists:
+        bare = bare_artist(artist_id)
+        if not bare or bare in seen:
+            continue
+        seen.add(bare)
+        pairs.append((bare, str(name or "")))
+    if not pairs:
+        return {}
+    results = await asyncio.gather(
+        *(genres.artist_genres(db_path, bare, name) for bare, name in pairs),
+        return_exceptions=True,
+    )
+    out: dict[str, dict] = {}
+    for (bare, _), result in zip(pairs, results):
+        if isinstance(result, Exception):
+            log.warning("жанры: %s не получены: %s", bare, type(result).__name__)
+            out[bare] = {"leaves": [], "umbrellas": []}
+        elif isinstance(result, dict):
+            out[bare] = result
+        else:
+            out[bare] = {"leaves": [], "umbrellas": []}
+    return out
+
+
+def _representatives(
+    taste_artists: Sequence[dict],
+    resolved: dict[str, dict],
+    core_families: Sequence[str],
+) -> list[dict]:
+    core_set = set(core_families)
+    selected: list[dict] = []
+    for entry in taste_artists:
+        umbrellas = resolved.get(entry["id"], {}).get("umbrellas") or []
+        if core_set & set(umbrellas):
+            selected.append({**entry, "umbrellas": list(umbrellas)})
+    return selected
+
+
+def _filter_personal(
+    candidates: Iterable[dict],
+    history_data: dict,
+    disliked: set[str],
+    muted: set[str],
+    exclude: set[str],
+) -> list[dict]:
+    played = set(history_data.get("played_keys") or ())
+    liked = set(history_data.get("liked_keys") or ())
+    out: list[dict] = []
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        track_id = str(item.get("id") or "")
+        if not track_id or track_id in exclude:
+            continue
+        if f"tr_{track_id}" in disliked:
+            continue
+        if deezer_artist_id(item.get("artist_id")) in muted:
+            continue
+        key = track_key(item)
+        if key in played:
+            continue
+        if key in liked and not item.get("favorite"):
+            continue
+        out.append(item)
+    return out
+
+
+def _score_genre_pool(
+    candidates: Sequence[dict],
+    taste: dict,
+    familiar: set[str],
+    session: dict,
+    more: set[str],
+    moment,
+) -> list[dict]:
+    tags_map: dict[str, list[str]] = {}
+    for item in candidates:
+        if item.get("umbrellas"):
+            tags_map[str(item.get("artist_id") or item.get("artist") or "")] = list(
+                item["umbrellas"]
+            )
+    annotations = {
+        str(item.get("id")): (
+            bool(item.get("_fam")),
+            bool(item.get("_explore")),
+            bool(item.get("favorite")),
+        )
+        for item in candidates
+    }
+    scored = recommend.score_candidates(
+        candidates,
+        taste,
+        tags_map,
+        familiar_artists=familiar,
+    )
+    out: list[dict] = []
+    for item in scored:
+        fam, explore, favorite = annotations.get(
+            str(item.get("id")), (False, False, False)
+        )
+        item["familiar"] = bool(fam)
+        item["favorite"] = bool(favorite)
+        item.pop("_fam", None)
+        item.pop("_explore", None)
+        if explore:
+            item["umbrellas"] = []
+            item["familiar"] = False
+            item["favorite"] = False
+            item["score"] = 0.0
+        else:
+            bonus = NEW_BONUS if item.get("origin") == "new" else 0.0
+            if more and deezer_artist_id(item.get("artist_id")) in more:
+                bonus += MORE_ARTIST_BONUS
+            item["score"] = round(
+                float(item.get("score") or 0.0)
+                + bonus
+                + recommend.adjustment(
+                    session,
+                    item.get("artist_key") or "",
+                    item.get("tags") or [],
+                    moment,
+                ),
+                6,
+            )
+        out.append(item)
+    return out
+
+
+async def _old_hit_candidates(db_path, raw_chart: Sequence[dict]) -> list[dict]:
+    """Старые хиты: популярные треки чарта с альбомом старше `OLD_HIT_YEARS`."""
+    current_year = datetime.now(timezone.utc).year
+    picks: list[tuple[dict, str]] = []
+    seen_albums: set[str] = set()
+    for raw in raw_chart:
+        album = raw.get("album") or {}
+        album_id = str(album.get("id") or "")
+        if not album_id or album_id in seen_albums:
+            continue
+        seen_albums.add(album_id)
+        picks.append((raw, album_id))
+        if len(picks) >= OLD_HIT_LOOKUPS:
+            break
+    if not picks:
+        return []
+    results = await asyncio.gather(
+        *(
+            catalog.deezer(f"/album/{album_id}", {}, db_path, ttl=WAVE_CACHE_TTL)
+            for _, album_id in picks
+        ),
+        return_exceptions=True,
+    )
+    found: list[tuple[int, dict]] = []
+    for (raw, _), result in zip(picks, results):
+        if isinstance(result, Exception) or not isinstance(result, dict):
+            continue
+        release = str(result.get("release_date") or "")
+        try:
+            year = int(release[:4])
+        except ValueError:
+            continue
+        if current_year - year < OLD_HIT_YEARS:
+            continue
+        item = catalog.track_item(raw)
+        item["origin"] = "old_hit"
+        item["_popularity"] = int(raw.get("rank") or 0)
+        found.append((int(raw.get("rank") or 0), item))
+    found.sort(key=lambda pair: (-pair[0], str(pair[1].get("id") or "")))
+    return [item for _, item in found]
+
+
+async def _genre_candidates_round(
+    db_path,
+    history_data: dict,
+    taste_artists: Sequence[dict],
+    resolved: dict[str, dict],
+    core_families: Sequence[str],
+    round_index: int,
+    errors: list[Exception],
+) -> list[dict]:
+    core_set = set(core_families)
+    core_items: list[dict] = []
+    favorites_items: list[dict] = []
+    adjacent: list[dict] = []
+
+    # 1. Жанровые чарты Deezer по зонтикам ядра.
+    chart_calls: list[Any] = []
+    chart_meta: list[str] = []
+    chart_limit = CORE_CHART_LIMITS[min(round_index, len(CORE_CHART_LIMITS) - 1)]
+    for umbrella in core_families:
+        for genre_id in genres.UMBRELLA_DEEZER_GENRES.get(umbrella, ()):
+            chart_meta.append(umbrella)
+            chart_calls.append(
+                catalog.deezer(
+                    f"/chart/{genre_id}/tracks",
+                    {"limit": chart_limit},
+                    db_path,
+                    ttl=WAVE_CACHE_TTL,
+                )
+            )
+    chart_values, chart_errors = await _gather(chart_calls)
+    errors += chart_errors
+    for umbrella, raw in zip(chart_meta, chart_values):
+        if not isinstance(raw, dict):
+            continue
+        data = [item for item in (raw.get("data") or []) if isinstance(item, dict)]
+        core_items += _annotate(
+            _tracks(data, "genre"), umbrellas=[umbrella], origin="genre"
+        )
+
+    # 2. Топы представителей жанров из истории.
+    core_reps = _representatives(taste_artists, resolved, core_families)
+    rep_limit = min(len(core_reps), MAX_REPRESENTATIVE_ARTISTS * (round_index + 1))
+    reps = core_reps[:rep_limit]
+    if reps:
+        values, rep_errors = await _gather([_top(db_path, rep["id"]) for rep in reps])
+        errors += rep_errors
+        for rep, raw in zip(reps, values):
+            if not raw:
+                continue
+            umbrellas = resolved.get(rep["id"], {}).get("umbrellas") or []
+            core_items += _annotate(
+                _tracks(raw, "artist"), umbrellas=umbrellas, origin="artist"
+            )
+
+    # 3. Похожие на моих артистов: свои зонтики — в ядро, чужие — в соседние.
+    if core_reps:
+        sim_count = SIMILAR_REPRESENTATIVES + round_index
+        names = [rep["name"] for rep in core_reps[:sim_count] if rep.get("name")]
+        similar_lists, similar_errors = await _gather(
+            [_similar_artists(db_path, name) for name in names]
+        )
+        errors += similar_errors
+        neighbor_names: list[str] = []
+        for items in similar_lists:
+            for item in items or []:
+                name = str(item.get("name") or "")
+                if name and name not in neighbor_names:
+                    neighbor_names.append(name)
+
+        related_pool = min(MAX_RELATED + 5 * round_index, 15)
+        mapped_names = neighbor_names[:related_pool]
+        mapped, mapped_errors = await _gather(
+            [_deezer_artist(db_path, name) for name in mapped_names]
+        )
+        errors += mapped_errors
+        related_ids: list[str] = []
+        related_names: dict[str, str] = {}
+        rep_ids = {rep["id"] for rep in core_reps}
+        for name, artist_id in zip(mapped_names, mapped):
+            if artist_id and artist_id not in related_ids and artist_id not in rep_ids:
+                related_ids.append(artist_id)
+                related_names[artist_id] = name
+        if len(related_ids) < MAX_RELATED:
+            rep_ids_for_related = [rep["id"] for rep in core_reps[:SIMILAR_REPRESENTATIVES]]
+            related_lists, related_errors = await _gather(
+                [_related(db_path, artist_id) for artist_id in rep_ids_for_related]
+            )
+            errors += related_errors
+            for found in related_lists:
+                for artist_id in found or ():
+                    if artist_id not in related_ids and artist_id not in rep_ids:
+                        related_ids.append(artist_id)
+                        related_names.setdefault(artist_id, "")
+        related_ids = related_ids[:related_pool]
+        if related_ids:
+            resolved_related = await _resolve_genres(
+                db_path,
+                [(artist_id, related_names.get(artist_id, "")) for artist_id in related_ids],
+            )
+            values, top_errors = await _gather(
+                [_top(db_path, artist_id) for artist_id in related_ids]
+            )
+            errors += top_errors
+            for artist_id, raw in zip(related_ids, values):
+                if not raw:
+                    continue
+                umbrellas = resolved_related.get(artist_id, {}).get("umbrellas") or []
+                if umbrellas and (set(umbrellas) & core_set):
+                    core_items += _annotate(
+                        _tracks(raw, "similar"),
+                        umbrellas=umbrellas,
+                        origin="similar",
+                    )
+                else:
+                    adjacent += _annotate(
+                        _tracks(raw, "adjacent"),
+                        umbrellas=(),
+                        familiar=False,
+                        favorite=False,
+                        explore=True,
+                        origin="adjacent",
+                    )
+
+    # 4. Свежие релизы любимых артистов и 5. давно не игранное избранное.
+    if round_index == 0:
+        liked_ids: list[str] = []
+        for row in history_data.get("liked_seeds") or []:
+            artist_id = deezer_artist_id(_field(row, "artist_id"))
+            if artist_id and artist_id not in liked_ids:
+                liked_ids.append(artist_id)
+        fresh_ids = liked_ids[:MAX_FRESH_ARTISTS]
+        if fresh_ids:
+            albums_by_artist, album_errors = await _gather(
+                [_fresh_albums(db_path, artist_id) for artist_id in fresh_ids]
+            )
+            errors += album_errors
+            pairs = [
+                album
+                for albums in albums_by_artist
+                for album in (albums or [])
+                if isinstance(album, dict)
+            ]
+            if pairs:
+                tracks_by_album, track_errors = await _gather(
+                    [_album_tracks(db_path, album) for album in pairs]
+                )
+                errors += track_errors
+                for raw in tracks_by_album:
+                    core_items += _annotate(
+                        _tracks(raw or [], "new"),
+                        umbrellas=(),
+                        familiar=True,
+                        origin="new",
+                    )
+        favorites_items = _annotate(
+            [dict(item) for item in history_data.get("favorites") or []],
+            umbrellas=(),
+            familiar=True,
+            favorite=True,
+            origin="favorite",
+        )
+
+    # 6. Исследование: соседние жанры, глобальный чарт, старые хиты.
+    chart_raw: list[dict] = []
+    try:
+        chart_limit = EXPLORE_CHART_LIMITS[
+            min(round_index, len(EXPLORE_CHART_LIMITS) - 1)
+        ]
+        chart_raw = await _chart(db_path, limit=chart_limit)
+    except catalog.CatalogError as exc:
+        errors.append(exc)
+    old_items = await _old_hit_candidates(db_path, chart_raw)
+    old_items = _annotate(
+        old_items,
+        umbrellas=(),
+        familiar=False,
+        favorite=False,
+        explore=True,
+        origin="old_hit",
+    )
+    chart_items = _annotate(
+        _tracks(chart_raw, "chart"),
+        umbrellas=(),
+        familiar=False,
+        favorite=False,
+        explore=True,
+        origin="chart",
+    )
+    explore = _round_robin([adjacent, chart_items, old_items])
+    return favorites_items + core_items + explore
+
+
+def _clean_tracks(tracks: Iterable[dict]) -> list[dict]:
+    return [
+        {key: value for key, value in item.items() if not str(key).startswith("_")}
+        for item in tracks
+    ]
+
+
+async def _personal_wave(
+    db_path,
+    user_id: str,
+    limit: int,
+    actions: list[dict],
+    history_data: dict,
+    errors: list[Exception],
+    exclude_ids: Iterable[str],
+    disliked: set[str],
+    muted: set[str],
+    more: set[str],
+    moment,
+) -> dict | None:
+    """Персональная волна по жанровому ядру. `None` — профиль пуст, нужен чарт."""
+    base_taste = recommend.profile(actions, {})
+    artist_weights = base_taste.get("artists") or {}
+    top_ids = sorted(
+        (
+            aid
+            for aid, weight in artist_weights.items()
+            if float(weight or 0.0) > 0.0
+        ),
+        key=lambda aid: (-float(artist_weights[aid]), aid),
+    )[:MAX_TASTE_ARTISTS]
+    if not top_ids:
+        return None
+
+    names = {aid: _artist_name(db_path, aid) for aid in top_ids}
+    resolved = await _resolve_genres(
+        db_path, [(aid, names.get(aid, "")) for aid in top_ids]
+    )
+    umbrella_map = {
+        aid: list(resolved.get(aid, {}).get("umbrellas") or ())
+        for aid in top_ids
+        if resolved.get(aid, {}).get("umbrellas")
+    }
+    taste = recommend.profile(actions, umbrella_map)
+    core_families = mix.core_umbrellas(taste.get("tags") or {})
+    if not core_families:
+        return None
+
+    taste_artists = [
+        {"id": aid, "name": names.get(aid, ""), "weight": float(artist_weights[aid])}
+        for aid in top_ids
+    ]
+    familiar = {bare_artist(artist) for artist in history_data.get("familiar_artists") or ()}
+    session = _session_state(db_path, user_id, moment)
+    exclude = parse_exclude(exclude_ids)
+    pool: list[dict] = []
+    result = {
+        "tracks": [],
+        "deficits": {"core": 0, "new": 0, "explore": 0},
+        "onboarding": False,
+    }
+    for round_index in range(MAX_EXPANSION_ROUNDS):
+        fresh = await _genre_candidates_round(
+            db_path,
+            history_data,
+            taste_artists,
+            resolved,
+            core_families,
+            round_index,
+            errors,
+        )
+        pool = _merge_candidates(pool + fresh)
+        filtered = _filter_personal(pool, history_data, disliked, muted, exclude)
+        for item in filtered:
+            if item.get("_explore"):
+                continue
+            artist_id = bare_artist(item.get("artist_id")) if item.get("artist_id") else ""
+            if artist_id and artist_id in familiar:
+                item["_fam"] = True
+        scored = _score_genre_pool(
+            filtered, taste, familiar, session, more, moment
+        )
+        result = mix.compose(scored, limit, core_families=core_families)
+        deficits = result.get("deficits") or {}
+        if not any(int(value or 0) > 0 for value in deficits.values()):
+            break
+
+    tracks = _clean_tracks(result.get("tracks") or [])
+    return {
+        "tracks": tracks,
+        "limit": limit,
+        "seed": {
+            "mode": "history",
+            "artists": [],
+            "chart_used": any(track.get("origin") == "chart" for track in tracks),
+            "tags": list(core_families),
+        },
+    }
+
+
 async def wave_for_user(
     db_path,
     user_id: str,
     limit: int = DEFAULT_LIMIT,
     *,
     seed_artist: str | None = None,
+    exclude_ids: Iterable[str] = (),
     now=None,
 ) -> dict:
     """Собирает волну для пользователя. Ошибка каталога — исключение, не пустота.
@@ -923,53 +1592,62 @@ async def wave_for_user(
     moment = now or datetime.now(timezone.utc)
 
     history_data = read_history(db_path, user_id)
+    actions = _actions(db_path, user_id, moment)
     tags_by_artist = _tags_by_artist(db_path)
-    taste = recommend.profile(_actions(db_path, user_id, moment), tags_by_artist)
+    taste = recommend.profile(actions, tags_by_artist)
     session = _session_state(db_path, user_id, moment)
-    seeds = _seed_rows(db_path, seed_artist, taste, session, history_data)
-
-    # «Радио в стиле артиста» — это только этот артист и его соседи. История
-    # пользователя и его лайки сюда не подмешиваются: иначе от «Сектора Газа»
-    # остаются два трека, а остальное — то, что человек слушал вчера.
-    explicit = deezer_artist_id(seed_artist)
     muted, more = artist_prefs.read_prefs(db_path, user_id)
+    disliked = _disliked_tracks(db_path, user_id)
+    explicit = deezer_artist_id(seed_artist)
+    errors: list[Exception] = []
+
+    if not explicit:
+        personal = await _personal_wave(
+            db_path,
+            user_id,
+            limit,
+            actions,
+            history_data,
+            errors,
+            exclude_ids,
+            disliked,
+            muted,
+            more,
+            moment,
+        )
+        if personal is not None:
+            if not personal["tracks"] and errors:
+                raise catalog.CatalogError(str(errors[0]))
+            return personal
+
+    seeds = _seed_rows(db_path, seed_artist, taste, session, history_data)
     if muted:
-        # Заглушённый артист не может быть семенем: иначе вся волна пойдёт от
-        # него и тут же отфильтруется в пустоту.
         seeds = [seed for seed in seeds if seed["id"] not in muted]
     if explicit:
         seeds = [seed for seed in seeds if seed["from"] == "request"] or seeds[:1]
 
-    # Режим отвечает на вопрос «откуда волна»: от конкретного артиста, от истории
-    # или от чарта. Клиент показывает это человеку одной строкой.
-    mode = "artist" if deezer_artist_id(seed_artist) else ("history" if seeds else "chart")
-
-    errors: list[Exception] = []
+    mode = "artist" if explicit else "chart"
     liked_ids: list[str] = []
-    if not explicit:
-        # Новинки любимых артистов — только для волны «по истории». В радио
-        # конкретного артиста чужие новинки — тот самый мусор.
-        for row in history_data.get("liked_seeds") or []:
-            artist_id = deezer_artist_id(_field(row, "artist_id"))
-            if artist_id and artist_id not in liked_ids:
-                liked_ids.append(artist_id)
-    candidates = await _candidates(db_path, seeds, errors, liked_ids)
-    disliked = _disliked_tracks(db_path, user_id)
+    if explicit:
+        seeds_for_candidates = seeds
+    else:
+        seeds_for_candidates = []
+    candidates = await _candidates(db_path, seeds_for_candidates, errors, liked_ids)
     familiar = {bare_artist(artist) for artist in history_data["familiar_artists"]}
+    exclude = parse_exclude(exclude_ids)
 
     def rank(pool: list[dict]) -> list[dict]:
+        kept = _keep(pool, history_data, disliked, muted)
+        if exclude:
+            kept = [item for item in kept if str(item.get("id") or "") not in exclude]
         scored = recommend.score_candidates(
-            _keep(pool, history_data, disliked, muted),
+            kept,
             taste,
             tags_by_artist,
             familiar_artists=familiar,
         )
         for item in scored:
-            # Треки самого семени идут первыми: человек либо явно попросил
-            # артиста, либо это якорь вечера. Соседи — уже после.
             bonus = SEED_BONUS if item.get("origin") == "seed" else (NEW_BONUS if item.get("origin") == "new" else 0.0)
-            # «Чаще этого артиста» из меню трека: поднимаем его выше соседей,
-            # но не выше явного запроса.
             if more and deezer_artist_id(item.get("artist_id")) in more:
                 bonus += MORE_ARTIST_BONUS
             item["score"] = round(
@@ -978,59 +1656,38 @@ async def wave_for_user(
                 + recommend.adjustment(session, item["artist_key"], item["tags"], moment),
                 6,
             )
-        # В радио артиста его собственных треков должно быть больше двух: за это
-        # человек и нажал «Радио <артист>», а не чтобы услышать два знакомых и
-        # пятнадцать чужих.
         return recommend.order_wave(
             scored,
             limit,
             max_per_artist=ARTIST_RADIO_PER_ARTIST if explicit else recommend.DEFAULT_PER_ARTIST,
         )
 
-    tracks = rank(candidates)
-
-    # Жанровый баланс: один жанр не больше половины волны (в радио артиста не
-    # нужно — там как раз один стиль и просили).
-    if not explicit:
-        tracks = cap_by_tag(tracks, tags_by_artist, limit)
-
-    if len(tracks) < limit and not explicit:
+    tracks: list[dict] = []
+    if explicit:
+        tracks = rank(candidates)
+    else:
+        # Онбординг: жанрового профиля нет — только глобальный чарт.
         try:
             chart_tracks = _tracks(await _chart(db_path), "chart")
         except catalog.CatalogError as exc:
             errors.append(exc)
             chart_tracks = []
         if chart_tracks:
-            # Чарт — добор в конец, а не участник баланса 40/60. Иначе при пустом
-            # пуле похожих он занимает все «новые» слоты, и волна превращается в
-            # глобальный топ, никак не связанный со вкусом. В радио артиста чарта
-            # нет вовсе: там он гарантированно мимо.
-            tracks += rank(chart_tracks)[: limit - len(tracks)]
-
-    # «Забытое любимое»: 15% волны — то, что человек дослушивал, но не слушал
-    # месяц. Вставляем равномерно, а не блоком в конце.
-    if not explicit and tracks:
-        want = max(2, round(limit * REDISCOVER_SHARE))
-        taken = {track_key(track) for track in tracks}
-        extra = [
-            item
-            for item in rediscover_tracks(db_path, user_id, want * 3)
-            if track_key(item) not in taken
-        ][:want]
-        if extra:
-            tracks = spread(tracks, extra, limit)
+            tracks = rank(chart_tracks)
 
     if not tracks and errors:
         # Честная ошибка вместо пустого ответа: «Deezer недоступен» — это не «музыки нет».
         raise catalog.CatalogError(str(errors[0]))
 
-    explanation = [
-        name
-        for name, weight in sorted(
-            (taste.get("tags") or {}).items(), key=lambda pair: -float(pair[1])
-        )
-        if float(weight) > 0
-    ][:3]
+    explanation = []
+    if explicit:
+        explanation = [
+            name
+            for name, weight in sorted(
+                (taste.get("tags") or {}).items(), key=lambda pair: -float(pair[1])
+            )
+            if float(weight) > 0
+        ][:3]
 
     return {
         "tracks": tracks,
