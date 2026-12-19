@@ -37,6 +37,7 @@ import com.ozgen.navicloud.i18n.Strings
 import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.playback.shouldAutoStartWave
+import com.ozgen.navicloud.playback.shouldRetryWaveFetch
 import com.ozgen.navicloud.ui.components.GhostCard
 import com.ozgen.navicloud.ui.components.NaviRefreshBox
 import com.ozgen.navicloud.ui.components.WaveHeroCard
@@ -79,9 +80,19 @@ class WaveViewModel(
     private fun load(force: Boolean) {
         viewModelScope.launch {
             _state.update { it.copy(loading = it.wave.isEmpty() && !force, refreshing = force) }
-            val fetched = runCatching { repo.wave(force = force) }
+            // Холодная серверная сборка иногда не успевает/обрывается на первом
+            // запросе; один автоматический повтор с force почти всегда играет сразу.
+            var fetched = runCatching { repo.wave(force = force) }
                 .onFailure { println("DMU wave: load failed: $it") }
                 .getOrElse { Wave() }
+            var attempt = 0
+            while (shouldRetryWaveFetch(fetched.songs.isEmpty(), attempt)) {
+                attempt++
+                kotlinx.coroutines.delay(600)
+                fetched = runCatching { repo.wave(force = true) }
+                    .onFailure { println("DMU wave: retry failed: $it") }
+                    .getOrElse { fetched }
+            }
             _state.update {
                 it.copy(
                     wave = fetched.songs.ifEmpty { it.wave },

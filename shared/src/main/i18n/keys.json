@@ -95,11 +95,6 @@
       "artist:String"
     ]
   },
-  "libraryArtistSubtitle": {
-    "params": [
-      "count:Int"
-    ]
-  },
   "libraryDownloadsGrouped": {},
   "libraryDownloadsFlat": {},
   "libraryToggleGrouping": {},
@@ -227,6 +222,14 @@
       "title:String"
     ]
   },
+  "songMenuWaveByArtist": {},
+  "songMenuWaveByArtistLoading": {},
+  "songMenuWaveByArtistLabel": {
+    "params": [
+      "name:String"
+    ]
+  },
+  "artistWaveStart": {},
   "songMenuToastPlayNext": {},
   "songMenuToastAddedToQueue": {},
   "songMenuPlaylistsLoading": {},

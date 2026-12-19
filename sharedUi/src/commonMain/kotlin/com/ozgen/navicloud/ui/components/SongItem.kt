@@ -64,6 +64,8 @@ data class SongMenuActions(
     val showInfo: (Song) -> Unit,
     /** «Волна по треку» — отдельный явный режим вокруг выбранного трека. */
     val waveByTrack: (Song) -> Unit = {},
+    /** «Волна по артисту» — радио артиста выбранного трека. */
+    val waveByArtist: (Song) -> Unit = {},
     /** «Скачивать лайкнутые треки»: выкл → на устройство ничего не качается, пункта «Скачать» нет. */
     val downloadsEnabled: Boolean = true,
 )
@@ -241,6 +243,13 @@ fun SongContextMenuItems(
             leadingIcon = { Icon(Icons.Rounded.Waves, null) },
             onClick = { onDismiss(); actions.waveByTrack(song) },
         )
+        song.artistId?.let { _ ->
+            DropdownMenuItem(
+                text = { Text(strings.songMenuWaveByArtist) },
+                leadingIcon = { Icon(Icons.Rounded.Waves, null) },
+                onClick = { onDismiss(); actions.waveByArtist(song) },
+            )
+        }
         song.albumId?.let { albumId ->
             DropdownMenuItem(
                 text = { Text(strings.commonGoToAlbum) },

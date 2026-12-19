@@ -50,6 +50,13 @@ class PlaybackRulesTest {
     }
 
     @Test
+    fun `empty first wave fetch is retried exactly once`() {
+        assertTrue(shouldRetryWaveFetch(songsEmpty = true, attempt = 0))
+        assertFalse(shouldRetryWaveFetch(songsEmpty = false, attempt = 0))
+        assertFalse(shouldRetryWaveFetch(songsEmpty = true, attempt = 1))
+    }
+
+    @Test
     fun `wave tab autostarts only after load, once, and never over a paused or playing wave`() {
         // Loaded, non-empty, untouched player -> start.
         assertTrue(

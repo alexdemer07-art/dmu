@@ -98,7 +98,14 @@ fun main() {
 private fun runApp() = application {
     val deps = remember {
         val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
-        val okHttp = OkHttpClient()
+        // Холодная сборка волны/главной может занять десятки секунд: дефолтный
+        // readTimeout 10 с обрывал первый запрос («Волна не собралась»), а повтор
+        // после прогрева сервера играл мгновенно.
+        val okHttp = OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
         val servers = DesktopServerSource(okHttp, json)
         val offline = DesktopOfflineSource()
         val downloads = DesktopDownloads(servers, okHttp)

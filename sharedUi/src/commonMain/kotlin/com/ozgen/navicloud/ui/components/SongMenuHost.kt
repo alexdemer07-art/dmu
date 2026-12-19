@@ -115,6 +115,32 @@ class SongMenuViewModel(
             onResult(true)
         }
     }
+
+    /** «Волна по артисту»: радио артиста выбранного трека (тот же seed=ar_…). */
+    fun startWaveByArtist(song: Song, label: String, onResult: (Boolean) -> Unit) {
+        val artistId = song.artistId
+        if (artistId.isNullOrBlank()) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            val wave = runCatching {
+                repo.waveChunk(seedArtistId = artistId)
+            }.getOrNull()
+            val songs = wave?.songs.orEmpty()
+            if (songs.isEmpty()) {
+                onResult(false)
+                return@launch
+            }
+            player.play(
+                songs = songs,
+                startIndex = 0,
+                context = com.ozgen.navicloud.playback.artistRadioContext(artistId),
+                contextLabel = label,
+            )
+            onResult(true)
+        }
+    }
 }
 
 /**
@@ -174,6 +200,15 @@ fun SongMenuHost(
             waveByTrack = { song ->
                 toast(strings.songMenuWaveByTrackLoading)
                 vm.startWaveByTrack(song, strings.songMenuWaveByTrackLabel(song.title)) { ok ->
+                    if (!ok) toast(strings.songMenuWaveByTrackFailed)
+                }
+            },
+            waveByArtist = { song ->
+                toast(strings.songMenuWaveByArtistLoading)
+                vm.startWaveByArtist(
+                    song,
+                    strings.songMenuWaveByArtistLabel(song.artist ?: ""),
+                ) { ok ->
                     if (!ok) toast(strings.songMenuWaveByTrackFailed)
                 }
             },

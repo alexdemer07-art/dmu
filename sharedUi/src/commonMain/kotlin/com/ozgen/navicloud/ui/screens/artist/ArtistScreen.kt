@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -253,9 +254,9 @@ fun ArtistScreen(navController: NavController, artistId: String, vm: ArtistViewM
                                 },
                                 enabled = !state.startingRadio,
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                Icon(Icons.Rounded.Waves, contentDescription = null)
                                 Spacer(Modifier.size(4.dp))
-                                Text(strings.commonPlay)
+                                Text(strings.artistWaveStart)
                             }
                             OutlinedButton(
                                 onClick = {

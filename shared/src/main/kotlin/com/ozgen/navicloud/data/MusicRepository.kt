@@ -220,9 +220,9 @@ class MusicRepository @Inject constructor(
      * изменениях — старые ключи просто перестают читаться.
      */
     private suspend fun serverPrefix(): String =
-        // c3 (2026-12-08): серверный фикс поиска альбомов и полного треклиста.
-        // Без бампа старые ответы `album:*` жили бы в Room до 24 часов.
-        "${servers.activeServer.first()?.id ?: 0}:c3:"
+        // c4 (2026-12-19): личная библиотека и новые полки — старые кэши `albums:*`,
+        // `artists`, `artist:*` и `foryou:wave` могли хранить прежний общий каталог.
+        "${servers.activeServer.first()?.id ?: 0}:c4:"
 
     /**
      * Offline-first okuma: TTL içinde cache'ten (ağa hiç çıkmadan), bayatsa

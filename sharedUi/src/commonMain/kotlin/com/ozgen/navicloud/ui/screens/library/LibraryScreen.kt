@@ -546,12 +546,9 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                             ) {
                                 Artwork(artist.coverArt, sizePx = 150, cornerRadius = 28.dp, modifier = Modifier.size(56.dp))
                                 Column {
+                                    // Количество альбомов не показываем: список знает только
+                                    // лайкнутые альбомы, а экран артиста — всю дискографию Deezer.
                                     Text(artist.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        strings.libraryArtistSubtitle(artist.albumCount),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
                                 }
                             }
                         }

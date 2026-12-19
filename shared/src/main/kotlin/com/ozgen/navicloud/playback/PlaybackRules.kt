@@ -18,6 +18,13 @@ fun endlessAfterPlay(previous: Boolean, context: PlaybackContext?): Boolean =
 @Suppress("UNUSED_PARAMETER")
 fun PlaybackContext?.continuationFor(currentArtistId: String?): PlaybackContext? = this
 
+/**
+ * Один автоматический повтор сборки волны, если первый запрос вернул пустоту
+ * (холодный сервер/таймаут/VPS не успел): ручной «Обновить» обычно сразу играет.
+ */
+fun shouldRetryWaveFetch(songsEmpty: Boolean, attempt: Int): Boolean =
+    songsEmpty && attempt == 0
+
 /** Контекст «радио артиста»: волна с сидом артиста, дозаправка держит тот же сид. */
 fun artistRadioContext(artistId: String): PlaybackContext.Wave =
     PlaybackContext.Wave(seedArtistId = artistId)

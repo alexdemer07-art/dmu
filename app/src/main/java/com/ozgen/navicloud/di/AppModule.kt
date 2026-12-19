@@ -43,7 +43,8 @@ object AppModule {
     @Singleton
     fun provideOkHttp(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        // Холодная сборка волны/главной может занять десятки секунд — не рвём на 30-й.
+        .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
     @Provides
