@@ -25,6 +25,8 @@ object UpdateNotifier {
 
     private const val CHANNEL_ID = "updates"
     private const val NOTIFICATION_ID = 4101
+    private const val PREFS = "dmu_update"
+    private const val PREF_LAST_NOTIFIED_CODE = "last_notified_code"
 
     private val _available = MutableStateFlow<AppUpdater.Remote?>(null)
 
@@ -43,17 +45,24 @@ object UpdateNotifier {
             return
         }
         _available.value = result.remote
-        notify(context, result.remote)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val lastNotified = prefs.getInt(PREF_LAST_NOTIFIED_CODE, 0)
+        // Один пуш на версию: периодическая проверка и запуск приложения не
+        // должны напоминать об одном и том же обновлении каждый раз.
+        if (result.remote.versionCode <= lastNotified) return
+        if (notify(context, result.remote)) {
+            prefs.edit().putInt(PREF_LAST_NOTIFIED_CODE, result.remote.versionCode).apply()
+        }
     }
 
-    private fun notify(context: Context, remote: AppUpdater.Remote) {
+    private fun notify(context: Context, remote: AppUpdater.Remote): Boolean {
         // Android 13+: без разрешения уведомление просто не показываем — баннер
         // в приложении остаётся, так что человек всё равно узнает.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            return
+            return false
         }
         ensureChannel(context)
         val open = PendingIntent.getActivity(
@@ -70,6 +79,7 @@ object UpdateNotifier {
             .setContentIntent(open)
             .build()
         context.getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
+        return true
     }
 
     private fun ensureChannel(context: Context) {

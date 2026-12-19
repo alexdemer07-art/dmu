@@ -15,7 +15,7 @@ android {
         applicationId = "com.ozgen.navicloud"
         minSdk = 30
         targetSdk = 35
-        versionCode = 51
+        versionCode = 52
         versionName = project.version.toString()
     }
 
@@ -81,6 +81,8 @@ dependencies {
 
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.palette)
+    // Фоновая проверка новой версии (уведомление даже когда приложение закрыто).
+    implementation(libs.androidx.work.runtime.ktx)
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

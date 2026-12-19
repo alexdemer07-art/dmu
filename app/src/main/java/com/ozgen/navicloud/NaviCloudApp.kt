@@ -17,6 +17,8 @@ class NaviCloudApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         initArtColorExtractor(this)
+        // Фоновый пуш о новой версии: проверка version.json раз в ~3 часа.
+        com.ozgen.navicloud.update.UpdateCheckWorker.schedule(this)
     }
 
     // Tek Coil instance: memory + disk cache. Anahtarlar isteklerde coverArt
