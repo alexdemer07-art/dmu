@@ -43,6 +43,11 @@ def client(tmp_path, secret_key) -> TestClient:
             (ALBUM_ID,),
         )
         conn.execute("INSERT INTO albums(id, artist_id, name) VALUES('al_empty', 'ar_1', 'Без обложки')")
+        # «Артисты» теперь личные — артист виден, если у пользователя есть его лайк.
+        user_id = conn.execute("SELECT id FROM users LIMIT 1").fetchone()["id"]
+        conn.execute(
+            "INSERT INTO likes(user_id, track_id) VALUES(?, 'tr_1')", (user_id,)
+        )
     return TestClient(app, base_url="https://testserver")
 
 

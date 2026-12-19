@@ -830,6 +830,20 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
 }
 
 
+# Имя старого «Микса дня», который клиент умел материализовать в плейлист.
+# Больше не используется: строки с этим точным именем подчищаются на старте.
+LEGACY_MIX_PLAYLIST_NAME = "NaviCloud Mix"
+
+
+def prune_legacy_mix_playlists(path: Path) -> int:
+    """Удаляет материализованные когда-то «Миксы дня»; чужие плейлисты не трогает."""
+    with connect(path) as conn:
+        cursor = conn.execute(
+            "DELETE FROM playlists WHERE name = ?", (LEGACY_MIX_PLAYLIST_NAME,)
+        )
+        return cursor.rowcount
+
+
 @contextmanager
 def connect(path: Path) -> Iterator[sqlite3.Connection]:
     path.parent.mkdir(parents=True, exist_ok=True)

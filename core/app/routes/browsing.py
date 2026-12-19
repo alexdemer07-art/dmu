@@ -7,10 +7,10 @@ from typing import Iterable
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
-from .. import catalog, models, wave
+from .. import catalog, library, models, wave
 from ..db import connect
 from ..subsonic import SubsonicError, current_user, ok
-from ..tracks import TrackCard, ensure_track
+from ..tracks import TrackCard, ensure_album, ensure_artist, ensure_track
 from ..users import Principal
 
 router = APIRouter()
@@ -82,24 +82,11 @@ def get_music_folders() -> object:
 
 @router.get("/getArtists.view")
 @router.get("/getArtists")
-def get_artists(request: Request) -> object:
-    with _db(request) as conn:
-        rows = conn.execute(
-            """
-            SELECT a.id, a.name,
-                   COALESCE(
-                       a.cover_art,
-                       (SELECT al2.cover_art FROM albums al2
-                         WHERE al2.artist_id = a.id AND al2.cover_art IS NOT NULL
-                         ORDER BY al2.created_at DESC LIMIT 1)
-                   ) AS cover_art,
-                   COUNT(al.id) AS album_count
-            FROM artists a
-            LEFT JOIN albums al ON al.artist_id = a.id
-            GROUP BY a.id
-            ORDER BY a.name COLLATE NOCASE
-            """
-        ).fetchall()
+def get_artists(
+    request: Request, user: Principal = Depends(current_user)
+) -> object:
+    """Личные артисты: только у кого есть лайкнутый трек пользователя."""
+    rows = library.personal_artists(request.app.state.settings.db_path, user.user_id)
 
     groups: dict[str, list[dict]] = {}
     for row in rows:
@@ -198,21 +185,49 @@ async def get_album(
     """
     with _db(request) as conn:
         album_row = conn.execute(album_sql, (id,)).fetchone()
-    if album_row is None:
-        raise SubsonicError(70, f"Album not found: {id}")
 
-    # Карточка из поиска заводит в базу только те треки, что попали в выдачу.
-    # Поэтому экран альбома показывал один-два трека вместо всего треклиста.
-    # Тянем детали альбома из Deezer (кэш 10 мин) и досоздаём треки; настоящую
-    # библиотеку это не ломает: `ensure_track` только дополняет строки.
+    # Карточка из поиска заводит в базу только те треки, что попали в выдачу, а
+    # альбом из дискографии Deezer может ещё не иметь строки локально. Тянем
+    # детали альбома из Deezer (кэш 10 мин) и досоздаём строки/треки; настоящую
+    # библиотеку это не ломает: `ensure_track` только дополняет.
     raw_id = id[3:] if id.startswith("al_") and id[3:].isdigit() else ""
     if raw_id:
-        try:
-            detail = await catalog.deezer(f"/album/{raw_id}", {}, settings.db_path)
-        except catalog.CatalogError:
-            detail = None
+        detail = None
+        if album_row is None:
+            try:
+                detail = await catalog.deezer(f"/album/{raw_id}", {}, settings.db_path)
+            except catalog.CatalogError:
+                detail = None
+            if detail is not None:
+                raw_artist = detail.get("artist") or {}
+                title = detail.get("title") or "Unknown album"
+                cover = detail.get("cover_medium") or detail.get("cover")
+                raw_date = str(detail.get("release_date") or "")
+                year = int(raw_date[:4]) if raw_date[:4].isdigit() else None
+                with _db(request) as conn:
+                    artist_local = ensure_artist(
+                        conn,
+                        str(raw_artist.get("id") or ""),
+                        str(raw_artist.get("name") or "Unknown artist"),
+                    )
+                    ensure_album(conn, raw_id, artist_local, title, cover)
+                    if year:
+                        conn.execute(
+                            "UPDATE albums SET year = COALESCE(year, ?) WHERE id = ?",
+                            (year, id),
+                        )
+                with _db(request) as conn:
+                    album_row = conn.execute(album_sql, (id,)).fetchone()
+        else:
+            try:
+                detail = await catalog.deezer(f"/album/{raw_id}", {}, settings.db_path)
+            except catalog.CatalogError:
+                detail = None
         if detail is not None:
             _persist_album_detail(settings.db_path, id, detail)
+
+    if album_row is None:
+        raise SubsonicError(70, f"Album not found: {id}")
 
     with _db(request) as conn:
         album_row = conn.execute(album_sql, (id,)).fetchone()

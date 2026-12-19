@@ -14,7 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .. import artist_prefs, catalog, importer, wave, yandex
+from .. import artist_prefs, catalog, home, importer, wave, yandex
 from ..db import connect
 from ..sharing import visible_peer_condition
 from ..subsonic import SubsonicError, current_user
@@ -195,6 +195,25 @@ async def my_wave(
         return _error(str(exc))
 
 
+@router.get("/home")
+async def home_feed(
+    request: Request,
+    force: bool = False,
+    user: Principal = Depends(current_user),
+) -> object:
+    """«Главная»: серверные полки (новинки, жанры, чарты).
+
+    Кэш ответа — 6 часов в `catalog_cache`, `force=1` пересобирает. Ошибка
+    каталога при пустом результате — честный `failed`, а не пустой экран.
+    """
+    try:
+        return await home.home_shelves(
+            request.app.state.settings.db_path, user.user_id, force=force
+        )
+    except catalog.CatalogError as exc:
+        return _error(str(exc))
+
+
 @router.post("/warm")
 async def warm(
     request: Request,
@@ -216,8 +235,9 @@ async def warm(
 
 @router.get("/artist/{artist_id}")
 async def artist(request: Request, artist_id: str) -> object:
+    """Экран артиста: вся дискография Deezer, топ, похожие."""
     try:
-        return await catalog.artist_with_albums(
+        return await catalog.artist_page(
             request.app.state.settings.db_path, artist_id
         )
     except catalog.CatalogError as exc:

@@ -47,6 +47,54 @@ def _line_from_track(track: dict) -> str | None:
     return f"{artist} - {title}"
 
 
+async def _get_public(path: str) -> dict:
+    """Публичный запрос без токена: чарты Яндекса доступны анонимно."""
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+            response = await client.get(
+                f"{API}{path}", headers={"User-Agent": "dmu/1.0"}
+            )
+    except httpx.HTTPError as exc:
+        raise YandexError(f"Яндекс недоступен: {exc}") from exc
+
+    if response.status_code >= 400:
+        raise YandexError(f"Яндекс ответил {response.status_code}")
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise YandexError("Яндекс вернул не JSON") from exc
+    if not isinstance(payload, dict) or "result" not in payload:
+        raise YandexError("Неожиданный ответ Яндекса")
+    return payload["result"]
+
+
+async def chart_tracks(limit: int = 100) -> list[str]:
+    """Чарт России из публичного лендинга Яндекса: строки «Артист - Название».
+
+    Меню лендинга по умолчанию — «Россия»; мирового чарта у Яндекса без
+    параметра не отдаём (мир берётся из Deezer). Несовпавших в Deezer треков
+    здесь ещё нет — это работа `charts.fetch_russia`.
+    """
+    landing = await _get_public("/landing3/chart")
+    chart = landing.get("chart") or {}
+    uid = chart.get("uid")
+    kind = chart.get("kind")
+    if uid is None or kind is None:
+        raise YandexError("В чарте Яндекса нет uid/kind")
+    playlist = await _get_public(f"/users/{uid}/playlists/{kind}")
+    lines: list[str] = []
+    for item in playlist.get("tracks") or []:
+        track = item.get("track") or item
+        if not isinstance(track, dict):
+            continue
+        line = _line_from_track(track)
+        if line:
+            lines.append(line)
+        if len(lines) >= limit:
+            break
+    return lines[:limit]
+
+
 async def account_uid(token: str) -> str:
     result = await _get("/account/status", token)
     uid = (result.get("account") or {}).get("uid")

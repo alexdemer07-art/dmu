@@ -1,0 +1,568 @@
+"""«Главная»: серверные полки — новинки любимых, жанры, чарты.
+
+Клиент больше не собирает Главную сам из `getAlbumList2`: сервер знает
+жанровый профиль, лайки и Deezer-данные, поэтому полки одинаковы на всех
+устройствах одного пользователя (кэш ответа в `catalog_cache` — 6 часов).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from . import artist_prefs, catalog, mix, recommend, wave
+from .charts import msk_now, read_chart
+from .db import connect
+from .genres import UMBRELLA_DEEZER_GENRES
+
+log = logging.getLogger("dmu.home")
+
+HOME_CACHE_TTL = 6 * 3600
+# Списки альбомов артиста меняются медленно; 12 часов экономят запросы к Deezer.
+ARTIST_ALBUMS_TTL = 12 * 3600
+ALBUM_TRACKS_TTL = 12 * 3600
+RELEASE_WINDOW_DAYS = 7
+TRACKS_PER_RELEASE = 3
+NEW_RELEASES_MAX = 50
+GENRE_SHELF_MAX = 12
+CHART_MAX = 30
+DEFAULT_GENRES = ("Pop", "Hip-Hop & R&B", "Rock & Alternative", "Electronic")
+
+
+# --- чистые функции --------------------------------------------------------
+
+
+def release_age_days(release_date: str, today: date) -> int | None:
+    """Возраст релиза в днях; битая/пустая дата — None."""
+    try:
+        parsed = date.fromisoformat(str(release_date or "")[:10])
+    except ValueError:
+        return None
+    return (today - parsed).days
+
+
+def is_fresh_release(release_date: str, today: date) -> bool:
+    """Окно «новинок»: вышел 1-го — виден 1–7, 8-го (прошло 7 дней) уже нет."""
+    age = release_age_days(release_date, today)
+    return age is not None and 0 <= age < RELEASE_WINDOW_DAYS
+
+
+def rotate_release_tracks(
+    tracks: list[dict], days_since_release: int
+) -> list[dict]:
+    """3 трека релиза на сегодня с дневной ротацией по кругу.
+
+    День релиза (age=0) — треки 0–2, следующий день — 3–5 и т.д.; если треков
+    меньше трёх или они кончились — берём по кругу.
+    """
+    if not tracks:
+        return []
+    take = min(TRACKS_PER_RELEASE, len(tracks))
+    start = (max(0, days_since_release) * TRACKS_PER_RELEASE) % len(tracks)
+    return [tracks[(start + i) % len(tracks)] for i in range(take)]
+
+
+def filter_home_tracks(
+    tracks: list[dict],
+    *,
+    liked_keys: set,
+    disliked: set[str],
+    muted: set[str],
+) -> list[dict]:
+    """Убирает лайкнутое, дизлайки, заглушенных артистов и дубли по track_key."""
+    seen = set()
+    out: list[dict] = []
+    for item in tracks:
+        if not isinstance(item, dict):
+            continue
+        track_id = str(item.get("id") or "")
+        if not track_id:
+            continue
+        if f"tr_{track_id}" in disliked:
+            continue
+        artist_id = str(item.get("artist_id") or "")
+        if artist_id.startswith("ar_"):
+            artist_id = artist_id[3:]
+        if artist_id and artist_id in muted:
+            continue
+        key = wave.track_key(item)
+        if not key[1] or key in liked_keys or key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+# --- база ------------------------------------------------------------------
+
+
+def liked_artist_ids(db_path: Path, user_id: str) -> list[str]:
+    """Все артисты, у которых есть хотя бы один лайкнутый трек; новые лайки сверху."""
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT t.artist_id AS artist_id, MAX(l.created_at) AS last_like
+              FROM likes l
+              JOIN tracks t ON t.id = l.track_id
+             WHERE l.user_id = ? AND t.artist_id IS NOT NULL
+             GROUP BY t.artist_id
+             ORDER BY last_like DESC, t.artist_id
+            """,
+            (user_id,),
+        ).fetchall()
+    ids: list[str] = []
+    for row in rows:
+        raw = str(row["artist_id"] or "")
+        if raw.startswith("ar_"):
+            raw = raw[3:]
+        if raw.isdigit() and raw not in ids:
+            ids.append(raw)
+    return ids
+
+
+# --- сеть ------------------------------------------------------------------
+
+
+async def _artist_albums(db_path: Path, artist_id: str, limit: int = 10) -> list[dict]:
+    payload = await catalog.deezer(
+        f"/artist/{artist_id}/albums",
+        {"limit": limit},
+        db_path,
+        ttl=ARTIST_ALBUMS_TTL,
+    )
+    rows = [
+        item
+        for item in payload.get("data") or []
+        if isinstance(item, dict) and item.get("id") and item.get("release_date")
+    ]
+    rows.sort(key=lambda item: str(item.get("release_date")), reverse=True)
+    return rows
+
+
+async def _album_track_cards(db_path: Path, album: dict) -> list[dict]:
+    album_id = str(album.get("id"))
+    payload = await catalog.deezer(
+        f"/album/{album_id}/tracks", {"limit": 50}, db_path, ttl=ALBUM_TRACKS_TTL
+    )
+    album_ref = {
+        "id": album_id,
+        "title": album.get("title"),
+        "cover": album.get("cover"),
+        "cover_medium": album.get("cover_medium"),
+        "cover_big": album.get("cover_big"),
+        "cover_xl": album.get("cover_xl"),
+    }
+    raw: list[dict] = []
+    for item in payload.get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        track = dict(item)
+        track["album"] = album_ref
+        raw.append(track)
+    return wave._tracks(raw, "new")
+
+
+async def _gather(calls):
+    results = await asyncio.gather(*calls, return_exceptions=True)
+    values: list = []
+    errors: list[Exception] = []
+    for result in results:
+        if isinstance(result, Exception):
+            values.append(None)
+            errors.append(result)
+        else:
+            values.append(result)
+    return values, errors
+
+
+# --- полки -----------------------------------------------------------------
+
+
+async def _new_releases_shelf(
+    db_path: Path,
+    user_id: str,
+    now: datetime,
+    errors: list[Exception],
+    *,
+    liked_keys: set,
+    disliked: set[str],
+    muted: set[str],
+) -> dict | None:
+    artist_ids = liked_artist_ids(db_path, user_id)
+    if not artist_ids:
+        return None
+    today = msk_now(now).date()
+    albums_by_artist, album_errors = await _gather(
+        [_artist_albums(db_path, artist_id) for artist_id in artist_ids]
+    )
+    errors += album_errors
+
+    releases: list[tuple[str, str, dict]] = []
+    for artist_id, albums in zip(artist_ids, albums_by_artist):
+        for album in albums or []:
+            release_date = str(album.get("release_date") or "")
+            if not is_fresh_release(release_date, today):
+                continue
+            releases.append((release_date, artist_id, album))
+    if not releases:
+        return None
+    # Новое вперёд; порядок стабилен (artist_id уже отсортирован SQL).
+    releases.sort(key=lambda item: item[0], reverse=True)
+
+    tracks_by_release, track_errors = await _gather(
+        [_album_track_cards(db_path, album) for _, _, album in releases]
+    )
+    errors += track_errors
+
+    selected: list[dict] = []
+    seen_keys: set = set()
+    for (release_date, _artist_id, _album), cards in zip(releases, tracks_by_release):
+        if len(selected) >= NEW_RELEASES_MAX:
+            break
+        age = release_age_days(release_date, today) or 0
+        rotated = rotate_release_tracks(cards or [], age)
+        kept = filter_home_tracks(
+            rotated, liked_keys=liked_keys, disliked=disliked, muted=muted
+        )
+        for item in kept:
+            key = wave.track_key(item)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            selected.append(item)
+            if len(selected) >= NEW_RELEASES_MAX:
+                break
+    if not selected:
+        return None
+    return {
+        "key": "new_releases",
+        "kind": "new_releases",
+        "genre": None,
+        "title": "Новинки от любимых артистов",
+        "tracks": selected,
+    }
+
+
+async def _genre_profile(
+    db_path: Path, user_id: str, now: datetime
+) -> tuple[list[dict], list[str]]:
+    """Топ-4 зонтика вкуса + артисты профиля; профиль пуст → дефолтные жанры."""
+    actions = wave._actions(db_path, user_id, now)
+    base_taste = recommend.profile(actions, {})
+    artist_weights = base_taste.get("artists") or {}
+    top_ids = sorted(
+        (
+            aid
+            for aid, weight in artist_weights.items()
+            if float(weight or 0.0) > 0.0
+        ),
+        key=lambda aid: (-float(artist_weights[aid]), aid),
+    )[: wave.MAX_TASTE_ARTISTS]
+    if not top_ids:
+        return [], list(DEFAULT_GENRES)
+
+    names = {aid: wave._artist_name(db_path, aid) for aid in top_ids}
+    resolved = await wave._resolve_genres(
+        db_path, [(aid, names.get(aid, "")) for aid in top_ids]
+    )
+    umbrella_map = {
+        aid: list(resolved.get(aid, {}).get("umbrellas") or ())
+        for aid in top_ids
+        if resolved.get(aid, {}).get("umbrellas")
+    }
+    taste = recommend.profile(actions, umbrella_map)
+    # coverage=1.0 — все положительные зонтики по весу, берём топ-4 и добиваем дефолтами.
+    ordered = mix.core_umbrellas(taste.get("tags") or {}, coverage=1.0)
+    selected = ordered[:4]
+    for default in DEFAULT_GENRES:
+        if len(selected) >= 4:
+            break
+        if default not in selected:
+            selected.append(default)
+    taste_artists = [
+        {
+            "id": aid,
+            "name": names.get(aid, ""),
+            "weight": float(artist_weights[aid]),
+            "umbrellas": list(resolved.get(aid, {}).get("umbrellas") or ()),
+        }
+        for aid in top_ids
+    ]
+    return taste_artists, selected
+
+
+def _compose_shelf(
+    candidates: list[dict],
+    *,
+    liked_keys: set,
+    disliked: set[str],
+    muted: set[str],
+    max_tracks: int = GENRE_SHELF_MAX,
+    per_artist: int = 2,
+) -> list[dict]:
+    kept = filter_home_tracks(
+        candidates, liked_keys=liked_keys, disliked=disliked, muted=muted
+    )
+    selected: list[dict] = []
+    counts: dict[str, int] = {}
+    for item in kept:
+        artist = str(item.get("artist_id") or item.get("artist") or "")
+        if artist.startswith("ar_"):
+            artist = artist[3:]
+        if artist and counts.get(artist, 0) >= per_artist:
+            continue
+        if artist:
+            counts[artist] = counts.get(artist, 0) + 1
+        selected.append(item)
+        if len(selected) >= max_tracks:
+            break
+    return selected
+
+
+async def _genre_shelf(
+    db_path: Path,
+    umbrella: str,
+    errors: list[Exception],
+    *,
+    reps: list[dict],
+    liked_keys: set,
+    disliked: set[str],
+    muted: set[str],
+) -> dict | None:
+    candidates: list[dict] = []
+    rep_ids = [
+        str(rep["id"])
+        for rep in reps
+        if umbrella in (rep.get("umbrellas") or ())
+    ][:4]
+
+    # 1. Свежие релизы представителей зонтика.
+    if rep_ids:
+        albums_by_artist, album_errors = await _gather(
+            [wave._fresh_albums(db_path, artist_id, limit=3) for artist_id in rep_ids]
+        )
+        errors += album_errors
+        albums = [
+            album
+            for found in albums_by_artist
+            for album in (found or [])
+            if isinstance(album, dict)
+        ][:6]
+        if albums:
+            tracks_by_album, track_errors = await _gather(
+                [wave._album_tracks(db_path, album) for album in albums]
+            )
+            errors += track_errors
+            for raw in tracks_by_album:
+                candidates += wave._tracks(raw or [], "genre_fresh")
+
+    # 2. Жанровые чарты Deezer; для Chanson (нет id) — топы представителей/похожих.
+    chart_ids = UMBRELLA_DEEZER_GENRES.get(umbrella, ())
+    if chart_ids:
+        payloads, chart_errors = await _gather(
+            [
+                catalog.deezer(
+                    f"/chart/{genre_id}/tracks",
+                    {"limit": 25},
+                    db_path,
+                    ttl=wave.WAVE_CACHE_TTL,
+                )
+                for genre_id in chart_ids
+            ]
+        )
+        errors += chart_errors
+        for payload in payloads:
+            if not isinstance(payload, dict):
+                continue
+            data = [item for item in payload.get("data") or [] if isinstance(item, dict)]
+            candidates += wave._tracks(data, "genre_chart")
+    elif rep_ids:
+        tops, top_errors = await _gather(
+            [wave._top(db_path, artist_id, limit=10) for artist_id in rep_ids]
+        )
+        errors += top_errors
+        for raw in tops:
+            candidates += wave._tracks(raw or [], "genre_artist")
+        related_lists, related_errors = await _gather(
+            [wave._related(db_path, rep_ids[0])]
+        )
+        errors += related_errors
+        related_ids: list[str] = []
+        for found in related_lists:
+            for artist_id in found or ():
+                if artist_id not in related_ids:
+                    related_ids.append(artist_id)
+        if related_ids:
+            rtops, rerrors = await _gather(
+                [wave._top(db_path, artist_id, limit=10) for artist_id in related_ids[:2]]
+            )
+            errors += rerrors
+            for raw in rtops:
+                candidates += wave._tracks(raw or [], "genre_artist")
+
+    selected = _compose_shelf(
+        candidates,
+        liked_keys=liked_keys,
+        disliked=disliked,
+        muted=muted,
+    )
+    if not selected:
+        return None
+    return {
+        "key": f"genre:{umbrella}",
+        "kind": "genre",
+        "genre": umbrella,
+        "title": umbrella,
+        "tracks": selected,
+    }
+
+
+async def _genre_shelves(
+    db_path: Path,
+    user_id: str,
+    now: datetime,
+    errors: list[Exception],
+    *,
+    liked_keys: set,
+    disliked: set[str],
+    muted: set[str],
+) -> list[dict]:
+    reps, umbrellas = await _genre_profile(db_path, user_id, now)
+    shelves: list[dict] = []
+    for umbrella in umbrellas:
+        shelf = await _genre_shelf(
+            db_path,
+            umbrella,
+            errors,
+            reps=reps,
+            liked_keys=liked_keys,
+            disliked=disliked,
+            muted=muted,
+        )
+        if shelf:
+            shelves.append(shelf)
+    return shelves
+
+
+def _filter_chart_tracks(
+    cards: list[dict], *, disliked: set[str], muted: set[str]
+) -> list[dict]:
+    """Чарты общие для всех: убираем только дизлайки, заглушенных и дубли."""
+    seen = set()
+    out: list[dict] = []
+    for item in cards:
+        if not isinstance(item, dict):
+            continue
+        track_id = str(item.get("id") or "")
+        if not track_id or f"tr_{track_id}" in disliked:
+            continue
+        artist_id = str(item.get("artist_id") or "")
+        if artist_id.startswith("ar_"):
+            artist_id = artist_id[3:]
+        if artist_id and artist_id in muted:
+            continue
+        key = wave.track_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+        if len(out) >= CHART_MAX:
+            break
+    return out
+
+
+async def _chart_shelves(
+    db_path: Path,
+    *,
+    disliked: set[str],
+    muted: set[str],
+) -> list[dict]:
+    shelves: list[dict] = []
+    for which, title in (("world", "Топ мира"), ("russia", "Топ России")):
+        cards = read_chart(db_path, which)
+        if not cards:
+            continue
+        selected = _filter_chart_tracks(cards, disliked=disliked, muted=muted)
+        if not selected:
+            continue
+        shelves.append(
+            {
+                "key": f"chart:{which}",
+                "kind": "chart",
+                "genre": None,
+                "title": title,
+                "tracks": selected,
+            }
+        )
+    return shelves
+
+
+# --- оркестратор -----------------------------------------------------------
+
+
+async def _build_shelves(
+    db_path: Path, user_id: str, now: datetime
+) -> tuple[list[dict], list[Exception]]:
+    errors: list[Exception] = []
+    history_data = wave.read_history(db_path, user_id)
+    liked_keys = set(history_data.get("liked_keys") or ())
+    disliked = wave._disliked_tracks(db_path, user_id)
+    muted, _more = artist_prefs.read_prefs(db_path, user_id)
+
+    shelves: list[dict] = []
+    new_releases = await _new_releases_shelf(
+        db_path,
+        user_id,
+        now,
+        errors,
+        liked_keys=liked_keys,
+        disliked=disliked,
+        muted=muted,
+    )
+    if new_releases:
+        shelves.append(new_releases)
+    shelves += await _genre_shelves(
+        db_path,
+        user_id,
+        now,
+        errors,
+        liked_keys=liked_keys,
+        disliked=disliked,
+        muted=muted,
+    )
+    shelves += await _chart_shelves(db_path, disliked=disliked, muted=muted)
+    return shelves, errors
+
+
+async def home_shelves(
+    db_path: Path, user_id: str, *, force: bool = False, now: datetime | None = None
+) -> dict:
+    """Полки Главной для пользователя; кэш 6 часов, `force` пересобирает."""
+    cache_key = f"home:{user_id}"
+    if not force:
+        cached = catalog.cache_get(db_path, cache_key, ttl=HOME_CACHE_TTL)
+        if isinstance(cached, dict) and isinstance(cached.get("shelves"), list):
+            return {"status": "ok", "shelves": cached["shelves"]}
+
+    moment = now or datetime.now(timezone.utc)
+    shelves, errors = await _build_shelves(db_path, user_id, moment)
+    all_tracks = [track for shelf in shelves for track in shelf.get("tracks", [])]
+    if not all_tracks and errors:
+        # Честная ошибка вместо пустой Главной: «Deezer недоступен» — не «музыки нет».
+        raise catalog.CatalogError(str(errors[0]))
+
+    wave.persist_tracks(db_path, all_tracks)
+    payload_shelves = [
+        {
+            "key": shelf["key"],
+            "kind": shelf["kind"],
+            "genre": shelf.get("genre"),
+            "title": shelf.get("title") or "",
+            "songs": [wave.to_song(track) for track in shelf.get("tracks", [])],
+        }
+        for shelf in shelves
+    ]
+    catalog.cache_put(db_path, cache_key, {"shelves": payload_shelves})
+    return {"status": "ok", "shelves": payload_shelves}

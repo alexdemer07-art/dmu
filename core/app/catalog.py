@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 import httpx
 
 from .db import connect
+from .tracks import ensure_album, ensure_artist
 
 DEEZER_API = "https://api.deezer.com"
 CACHE_TTL_SECONDS = 600
@@ -406,6 +407,177 @@ async def artist_with_albums(db_path: Path, artist_id: str) -> dict:
     return {
         "artist": artist_item(artist),
         "albums": [album_item(item) for item in albums.get("data", [])],
+    }
+
+
+ARTIST_PAGE_TTL = 3600
+
+
+async def artist_page(db_path: Path, artist_id: str) -> dict:
+    """Экран артиста: вся дискография Deezer, топ, похожие + ensure в каталоге.
+
+    Каждый источник деградирует отдельно: упавший топ или похожие не должны
+    прятать дискографию. Если Deezer недоступен целиком, отдаём локальные
+    альбомы артиста (как старый `getArtist`), а без локального артиста — ошибка.
+    """
+    import asyncio
+
+    raw = str(artist_id or "").strip()
+    if raw.startswith("ar_"):
+        raw = raw[3:]
+    local_id = f"ar_{raw}" if raw else str(artist_id or "")
+    if not raw.isdigit():
+        raise CatalogError(f"Artist not found: {artist_id}")
+
+    results = await asyncio.gather(
+        deezer(f"/artist/{raw}", {}, db_path, ttl=ARTIST_PAGE_TTL),
+        deezer(f"/artist/{raw}/albums", {"limit": 100}, db_path, ttl=ARTIST_PAGE_TTL),
+        deezer(f"/artist/{raw}/top", {"limit": 20}, db_path, ttl=ARTIST_PAGE_TTL),
+        deezer(f"/artist/{raw}/related", {"limit": 8}, db_path, ttl=ARTIST_PAGE_TTL),
+        return_exceptions=True,
+    )
+    artist_raw, albums_raw, top_raw, related_raw = [
+        None if isinstance(result, Exception) else result for result in results
+    ]
+
+    artist_card: dict
+    artist_name = ""
+    if isinstance(artist_raw, dict):
+        item = artist_item(artist_raw)
+        artist_name = str(item.get("name") or "")
+        artist_card = {
+            "id": local_id,
+            "name": artist_name,
+            "coverArt": None,
+            "artistImageUrl": item.get("picture"),
+            "albumCount": 0,
+            "starred": None,
+        }
+    else:
+        with connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT id, name, cover_art FROM artists WHERE id = ?",
+                (local_id,),
+            ).fetchone()
+        if row is None:
+            first_error = next(
+                (r for r in results if isinstance(r, Exception)),
+                CatalogError(f"Artist not found: {artist_id}"),
+            )
+            raise CatalogError(str(first_error))
+        artist_name = str(row["name"] or "")
+        artist_card = {
+            "id": row["id"],
+            "name": artist_name,
+            "coverArt": row["cover_art"],
+            "artistImageUrl": None,
+            "albumCount": 0,
+            "starred": None,
+        }
+
+    albums: list[dict] = []
+    if isinstance(albums_raw, dict):
+        raw_items = [
+            entry
+            for entry in albums_raw.get("data") or []
+            if isinstance(entry, dict) and entry.get("id")
+        ]
+        raw_items.sort(key=lambda entry: str(entry.get("release_date") or ""), reverse=True)
+        with connect(db_path) as conn:
+            ensured_artist = ensure_artist(conn, raw, artist_name)
+            for entry in raw_items:
+                mapped = album_item(entry)
+                album_local_id = ensure_album(
+                    conn,
+                    mapped["id"],
+                    ensured_artist,
+                    mapped.get("title") or "",
+                    mapped.get("cover"),
+                )
+                conn.execute(
+                    "UPDATE albums SET year = COALESCE(year, ?), cover_art = COALESCE(cover_art, ?) "
+                    "WHERE id = ?",
+                    (mapped.get("year"), mapped.get("cover"), album_local_id),
+                )
+                albums.append(
+                    {
+                        "id": album_local_id,
+                        "name": mapped.get("title"),
+                        "artist": artist_name,
+                        "artistId": ensured_artist,
+                        "coverArt": album_local_id,
+                        "songCount": int(mapped.get("tracks") or 0),
+                        "duration": 0,
+                        "year": mapped.get("year"),
+                        "genre": None,
+                        "starred": None,
+                    }
+                )
+    else:
+        # Deezer лёг: локальные альбомы (прежний getArtist).
+        with connect(db_path) as conn:
+            rows = conn.execute(
+                """
+                SELECT al.id, al.name, al.year, al.artist_id,
+                       COUNT(t.id) AS song_count,
+                       COALESCE(SUM(t.duration), 0) AS total_duration
+                  FROM albums al
+                  LEFT JOIN tracks t ON t.album_id = al.id
+                 WHERE al.artist_id = ?
+                 GROUP BY al.id
+                 ORDER BY al.year, al.name COLLATE NOCASE
+                """,
+                (local_id,),
+            ).fetchall()
+        albums = [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "artist": artist_name,
+                "artistId": row["artist_id"],
+                "coverArt": row["id"],
+                "songCount": int(row["song_count"] or 0),
+                "duration": int(row["total_duration"] or 0),
+                "year": row["year"],
+                "genre": None,
+                "starred": None,
+            }
+            for row in rows
+        ]
+    artist_card["albumCount"] = len(albums)
+
+    top_cards: list[dict] = []
+    if isinstance(top_raw, dict):
+        from . import wave  # локальный импорт: wave уже зависит от catalog
+
+        raw_tracks = [
+            entry for entry in top_raw.get("data") or [] if isinstance(entry, dict)
+        ]
+        cards = wave._tracks(raw_tracks, "top")
+        wave.persist_tracks(db_path, cards)
+        top_cards = [wave.to_song(card) for card in cards]
+
+    similar: list[dict] = []
+    if isinstance(related_raw, dict):
+        for entry in related_raw.get("data") or []:
+            if not isinstance(entry, dict) or not entry.get("id"):
+                continue
+            similar.append(
+                {
+                    "id": f"ar_{entry.get('id')}",
+                    "name": entry.get("name") or "",
+                    "coverArt": None,
+                    "artistImageUrl": entry.get("picture_medium") or entry.get("picture"),
+                    "albumCount": 0,
+                    "starred": None,
+                }
+            )
+    return {
+        "status": "ok",
+        "artist": artist_card,
+        "albums": albums,
+        "top": top_cards,
+        "similar": similar,
     }
 
 

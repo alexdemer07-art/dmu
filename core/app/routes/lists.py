@@ -6,7 +6,7 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, Request
 
-from .. import catalog, models
+from .. import catalog, library, models
 from ..db import connect
 from ..subsonic import current_user, ok
 from ..tracks import TrackCard, ensure_album, ensure_artist, ensure_track
@@ -56,47 +56,20 @@ def get_album_list2(
     type: str = "newest",
     size: int = 50,
     offset: int = 0,
+    user: Principal = Depends(current_user),
 ) -> object:
-    order = {
-        "newest": "al.created_at DESC",
-        "alphabeticalByName": "al.name COLLATE NOCASE",
-        "alphabeticalByArtist": "ar.name COLLATE NOCASE",
-        "recent": "al.created_at DESC",
-        "random": "RANDOM()",
-    }.get(type, "al.created_at DESC")
+    """Личные альбомы: только те, где есть лайкнутый трек пользователя.
 
-    with connect(request.app.state.settings.db_path) as conn:
-        rows = conn.execute(
-            f"""
-            SELECT al.id, al.name, al.year, al.artist_id, al.cover_art, al.created_at,
-                   ar.name AS artist_name,
-                   COUNT(t.id) AS song_count,
-                   COALESCE(SUM(t.duration), 0) AS total_duration
-            FROM albums al
-            LEFT JOIN artists ar ON ar.id = al.artist_id
-            LEFT JOIN tracks t ON t.album_id = al.id
-            GROUP BY al.id
-            ORDER BY {order}
-            LIMIT ? OFFSET ?
-            """,
-            (max(1, min(size, 500)), max(0, offset)),
-        ).fetchall()
-
-    albums = [
-        {
-            "id": row["id"],
-            "name": row["name"],
-            "artist": row["artist_name"],
-            "artistId": row["artist_id"],
-            "coverArt": row["id"],
-            "songCount": row["song_count"],
-            "duration": row["total_duration"],
-            "created": row["created_at"],
-            "year": row["year"],
-        }
-        for row in rows
-    ]
-
+    Раньше отдавалась вся таблица `albums` (поиск, волны, чужие лайки) — для
+    «Библиотеки» это был мусор. Издания/ремастеры схлопываются в одну карточку.
+    """
+    albums = library.personal_albums(
+        request.app.state.settings.db_path,
+        user.user_id,
+        sort=type,
+        size=max(1, min(size, 500)),
+        offset=max(0, offset),
+    )
     return ok({"albumList2": {"album": albums}})
 
 
