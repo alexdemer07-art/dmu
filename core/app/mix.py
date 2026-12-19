@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable, Mapping, Sequence
 
 CORE_SHARE = 0.8
@@ -60,6 +61,79 @@ def core_umbrellas(
     return selected
 
 
+def soften_shares(
+    weights: Mapping[str, float],
+    *,
+    exponent: float = 0.5,
+    min_share: float = 0.05,
+    max_share: float = 0.5,
+) -> dict[str, float]:
+    """Веса жанров → смягчённые доли для ленты (сумма 1).
+
+    Доминирующий жанр опускаем (потолок 50%), маленькие поднимаем (пол 5%),
+    середину сжимаем корнем из веса: 70/19/7/4% → ~50/28/17/5%.
+    Только положительные веса; порядок — по убыванию доли.
+    """
+    positive = {
+        str(name): float(weight)
+        for name, weight in (weights or {}).items()
+        if float(weight or 0.0) > 0.0
+    }
+    if not positive:
+        return {}
+    if len(positive) == 1:
+        return {next(iter(positive)): 1.0}
+    total = sum(positive.values())
+    floor = min(min_share, 1.0 / len(positive))
+    raw_share = {name: value / total for name, value in positive.items()}
+    shares: dict[str, float] = {}
+    small = [name for name, share in raw_share.items() if share < floor]
+    for name in small:
+        shares[name] = floor
+    budget = 1.0 - floor * len(small)
+    remaining = [name for name in positive if name not in small]
+    # Потолок: если кто-то выше max_share — фиксируем и перераспределяем остаток.
+    while remaining and budget > 1e-9:
+        powered = {name: positive[name] ** exponent for name in remaining}
+        powered_total = sum(powered.values()) or 1.0
+        capped = []
+        for name in list(remaining):
+            value = budget * powered[name] / powered_total
+            if value > max_share:
+                shares[name] = max_share
+                budget = max(0.0, budget - max_share)
+                capped.append(name)
+                remaining.remove(name)
+        if not capped:
+            for name in remaining:
+                shares[name] = budget * powered[name] / powered_total
+            budget = 0.0
+            remaining = []
+    for name in remaining:
+        shares.setdefault(name, 0.0)
+    return dict(sorted(shares.items(), key=lambda pair: (-pair[1], pair[0])))
+
+
+def family_quotas(shares: Mapping[str, float], total: int) -> dict[str, int]:
+    """Целые квоты на `total` мест методом наибольших остатков."""
+    total = max(0, int(total))
+    clean = {str(name): max(0.0, float(value)) for name, value in (shares or {}).items()}
+    clean = {name: value for name, value in clean.items() if value > 0}
+    if total <= 0 or not clean:
+        return {}
+    share_sum = sum(clean.values()) or 1.0
+    exact = {name: clean[name] / share_sum * total for name in clean}
+    quotas_out = {name: int(math.floor(value)) for name, value in exact.items()}
+    remainder = total - sum(quotas_out.values())
+    order = sorted(
+        clean,
+        key=lambda name: (-(exact[name] - quotas_out[name]), -clean[name], name),
+    )
+    for name in order[:remainder]:
+        quotas_out[name] += 1
+    return quotas_out
+
+
 def quotas(limit: int) -> dict[str, int]:
     """Целевые размеры корзин для `limit` треков."""
     limit = max(0, int(limit))
@@ -92,14 +166,24 @@ def _artist_key(item: Mapping) -> str:
 
 
 def _sort_items(pool: Sequence[tuple[int, dict]]) -> list[dict]:
-    """Внутри корзины сильнее по оценке, при равенстве — исходный порядок."""
-    return [
-        item
-        for _, item in sorted(
-            pool,
-            key=lambda pair: (-float(pair[1].get("score") or 0.0), pair[0]),
+    """Внутри корзины сильнее по оценке; недавно игравшие артисты — в конец.
+
+    Избранное сортируется не по весу, а по честной очереди (`_favorite_rank`):
+    сначала артисты, которые ещё не играли/играли давнее, потом остальные.
+    """
+    def key(pair):
+        index, item = pair
+        recent = 1 if item.get("_recent_artist") else 0
+        if item.get("favorite"):
+            return (recent, 0, int(item.get("_favorite_rank", index)), index)
+        return (
+            recent,
+            1,
+            -float(item.get("score") or 0.0),
+            index,
         )
-    ]
+
+    return [item for _, item in sorted(pool, key=key)]
 
 
 def _dedupe(candidates: Iterable[Any]) -> list[dict]:
@@ -213,17 +297,87 @@ def _pop_eligible(
     return picked
 
 
+def _select_favorites(
+    pool: Sequence[dict],
+    want: int,
+    counts: dict[str, int],
+    used: set[str],
+    *,
+    max_per_artist: int,
+) -> list[dict]:
+    """Избранное: сначала по одному треку с разных артистов, потом добор."""
+    selected: list[dict] = []
+    if want <= 0:
+        return selected
+    for item in pool:
+        if len(selected) >= want:
+            break
+        track_id = str(item.get("id") or "")
+        if track_id in used:
+            continue
+        artist = _artist_key(item)
+        if counts.get(artist, 0) >= 1:
+            continue
+        counts[artist] = counts.get(artist, 0) + 1
+        used.add(track_id)
+        selected.append(item)
+    if len(selected) < want:
+        for item in pool:
+            if len(selected) >= want:
+                break
+            track_id = str(item.get("id") or "")
+            if track_id in used:
+                continue
+            artist = _artist_key(item)
+            if counts.get(artist, 0) >= max_per_artist:
+                continue
+            counts[artist] = counts.get(artist, 0) + 1
+            used.add(track_id)
+            selected.append(item)
+    return selected
+
+
+def _select_family(
+    familiar_pool: Sequence[dict],
+    new_pool: Sequence[dict],
+    quota: int,
+    familiar_target: int,
+    counts: dict[str, int],
+    used: set[str],
+    *,
+    max_per_artist: int,
+) -> tuple[list[dict], list[dict]]:
+    familiar = _select(
+        familiar_pool,
+        min(max(0, familiar_target), quota),
+        counts,
+        used,
+        max_per_artist=max_per_artist,
+    )
+    new = _select(
+        new_pool,
+        max(0, quota - len(familiar)),
+        counts,
+        used,
+        max_per_artist=max_per_artist,
+    )
+    return familiar, new
+
+
 def compose(
     candidates: Iterable[Any],
     limit: int,
     *,
     core_families: Iterable[str] = (),
+    family_shares: Mapping[str, float] | None = None,
 ) -> dict:
     """Кандидаты → `{"tracks": [...], "deficits": {...}, "onboarding": bool}`.
 
     Кандидат — словарь с `id`, `artist`/`artist_id`, `title`, `score`,
     `umbrellas` (список зонтиков), `familiar` (знакомый артист) и `favorite`
     (давно не игранное избранное). `core_families` — зонтики ядра.
+    `family_shares` (если задан) — смягчённые доли жанров внутри ядра:
+    каждая семья получает свою квоту, а не «кто громче, тот и прав».
     """
     limit = max(0, int(limit))
     families = {str(name) for name in core_families if str(name)}
@@ -241,6 +395,7 @@ def compose(
         "new": [],
         "explore": [],
     }
+    universal_familiar: list[tuple[int, dict]] = []
     for index, item in enumerate(_dedupe(candidates)):
         if item.get("favorite"):
             pools["favorite"].append((index, item))
@@ -249,6 +404,8 @@ def compose(
         is_familiar = bool(item.get("familiar"))
         if is_familiar or (umbrellas & families):
             pools["familiar" if is_familiar else "new"].append((index, item))
+            if is_familiar and not (umbrellas & families):
+                universal_familiar.append((index, item))
         else:
             pools["explore"].append((index, item))
 
@@ -256,7 +413,7 @@ def compose(
     counts: dict[str, int] = {}
     used: set[str] = set()
 
-    favorites = _select(
+    favorites = _select_favorites(
         ordered["favorite"],
         targets["favorite"],
         counts,
@@ -264,27 +421,80 @@ def compose(
         max_per_artist=MAX_PER_ARTIST,
     )
     regular_target = max(0, targets["core"] - len(favorites))
-    familiar_cap = int(regular_target * FAMILIAR_SHARE)
-    familiar = _select(
-        ordered["familiar"],
-        familiar_cap,
-        counts,
-        used,
-        max_per_artist=MAX_PER_ARTIST,
-    )
-    new_needed = max(0, regular_target - len(familiar))
-    new_core = _select(
-        ordered["new"],
-        new_needed,
-        counts,
-        used,
-        max_per_artist=MAX_PER_ARTIST,
-    )
-    core_deficit = max(
-        0,
-        targets["core"] - len(favorites) - len(familiar) - len(new_core),
-    )
-    new_deficit = max(0, new_needed - len(new_core))
+
+    shares: dict[str, float] = {}
+    if family_shares:
+        for name, value in family_shares.items():
+            if str(name) in families and float(value or 0.0) > 0:
+                shares[str(name)] = float(value)
+    if shares:
+        # Сначала маленькие жанры — чтобы крупный не разобрал их общих артистов.
+        quotas_by_family = family_quotas(shares, regular_target)
+        familiar_cap = int(regular_target * FAMILIAR_SHARE)
+        familiar_targets = family_quotas(
+            {name: shares.get(name, 0.0) for name in quotas_by_family},
+            familiar_cap,
+        )
+        familiar_selected: list[dict] = []
+        new_selected: list[dict] = []
+        family_order = sorted(
+            quotas_by_family, key=lambda name: (quotas_by_family[name], name)
+        )
+        universal_sorted = _sort_items(universal_familiar)
+        for family in family_order:
+            quota = quotas_by_family[family]
+            if quota <= 0:
+                continue
+            fam_familiar = [
+                item
+                for item in ordered["familiar"]
+                if family in (item.get("umbrellas") or ())
+            ] + universal_sorted
+            fam_new = [
+                item
+                for item in ordered["new"]
+                if family in (item.get("umbrellas") or ())
+            ]
+            fam_fam_picked, fam_new_picked = _select_family(
+                fam_familiar,
+                fam_new,
+                quota,
+                familiar_targets.get(family, 0),
+                counts,
+                used,
+                max_per_artist=MAX_PER_ARTIST,
+            )
+            familiar_selected.extend(fam_fam_picked)
+            new_selected.extend(fam_new_picked)
+        core_deficit = max(
+            0,
+            regular_target - len(familiar_selected) - len(new_selected),
+        )
+        new_deficit = core_deficit
+        familiar = familiar_selected
+        new_core = new_selected
+    else:
+        familiar_cap = int(regular_target * FAMILIAR_SHARE)
+        familiar = _select(
+            ordered["familiar"],
+            familiar_cap,
+            counts,
+            used,
+            max_per_artist=MAX_PER_ARTIST,
+        )
+        new_needed = max(0, regular_target - len(familiar))
+        new_core = _select(
+            ordered["new"],
+            new_needed,
+            counts,
+            used,
+            max_per_artist=MAX_PER_ARTIST,
+        )
+        core_deficit = max(
+            0,
+            targets["core"] - len(favorites) - len(familiar) - len(new_core),
+        )
+        new_deficit = max(0, new_needed - len(new_core))
 
     explore = _select(
         ordered["explore"],
@@ -367,5 +577,7 @@ __all__ = [
     "MAX_PER_ARTIST",
     "compose",
     "core_umbrellas",
+    "family_quotas",
     "quotas",
+    "soften_shares",
 ]

@@ -434,3 +434,125 @@ async def test_wave_without_history_stays_chart_onboarding(client, db, monkeypat
     assert result["seed"]["artists"] == []
     assert result["seed"]["tags"] == []
     assert [item["id"] for item in result["tracks"]] == ["10"]
+
+
+# --- смягчённые жанровые доли, честное избранное, демоция недавних ---------
+
+ROCK_IDS = range(10000, 10050)
+HIPHOP_IDS = range(11000, 11050)
+ELEC_IDS = range(12000, 12050)
+POP_IDS = range(13000, 13050)
+EXPLORE_IDS = range(14000, 14010)
+
+
+def _genre_chart(ids, artist_base):
+    return [
+        raw_track(track_id, artist_base + i, f"A{artist_base + i}")
+        for i, track_id in enumerate(ids)
+    ]
+
+
+async def test_personal_wave_gives_softened_shares_to_every_liked_genre(client, db, monkeypatch):
+    # 2 рок-артиста, по одному рэп/электро/поп — рок доминирует, но все слышны.
+    like(db, 1, 1, "Rock One", "R1")
+    like(db, 2, 2, "Rock Two", "R2")
+    like(db, 3, 3, "Rap One", "H1")
+    like(db, 4, 4, "Elec One", "E1")
+    like(db, 5, 5, "Pop One", "P1")
+    seed_genre(db, 1, [ROCK], ["Rock"])
+    seed_genre(db, 2, [ROCK], ["Rock"])
+    seed_genre(db, 3, [HIPHOP], ["Hip-Hop / Rap"])
+    seed_genre(db, 4, ["Electronic"], ["Electronic"])
+    seed_genre(db, 5, ["Pop"], ["Pop"])
+
+    routes = chart_routes(
+        {
+            152: _genre_chart(ROCK_IDS, 7000),
+            116: _genre_chart(HIPHOP_IDS, 8000),
+            106: _genre_chart(ELEC_IDS, 9000),
+            113: _genre_chart(ELEC_IDS, 9000),
+            132: _genre_chart(POP_IDS, 9500),
+        },
+        [raw_track(i, 6000 + i, f"Exp {i}") for i in EXPLORE_IDS],
+    )
+    routes.update(empty_artist_routes(range(1, 10)))
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    result = await wave.wave_for_user(db, OWNER, 50)
+    tags = set(result["seed"]["tags"])
+    assert {"Rock & Alternative", "Hip-Hop & R&B", "Electronic", "Pop"} <= tags
+
+    def family(track):
+        tid = int(track["id"])
+        if tid in ROCK_IDS:
+            return ROCK
+        if tid in HIPHOP_IDS:
+            return HIPHOP
+        if tid in ELEC_IDS:
+            return "Electronic"
+        if tid in POP_IDS:
+            return "Pop"
+        return "other"
+
+    counts = {}
+    for track in result["tracks"]:
+        name = family(track)
+        counts[name] = counts.get(name, 0) + 1
+    assert counts.get("Electronic", 0) >= 4, counts
+    assert counts.get("Pop", 0) >= 1, counts
+    assert counts.get(ROCK, 0) > counts.get("Electronic", 0)
+    assert len(result["tracks"]) == 50
+
+
+async def test_favorites_rotate_across_artists_and_chunks(client, db, monkeypatch):
+    for i in range(1, 7):
+        like(db, i, i, f"Fav Artist {i}", f"Fav {i}")
+        seed_genre(db, i, [ROCK], ["Rock"])
+    routes = chart_routes(
+        {152: _genre_chart(ROCK_IDS, 7000)},
+        [raw_track(i, 6000 + i, f"Exp {i}") for i in EXPLORE_IDS],
+    )
+    routes.update(empty_artist_routes(range(1, 10)))
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    first = await wave.wave_for_user(db, OWNER, 50)
+    fav_first = [t for t in first["tracks"] if t.get("origin") == "favorite"]
+    assert len(fav_first) == 3
+    first_artists = {t["artist"] for t in fav_first}
+    assert len(first_artists) == 3, "по одному треку с разных артистов"
+
+    exclude = ",".join("tr_" + str(t["id"]) for t in fav_first)
+    second = await wave.wave_for_user(db, OWNER, 50, exclude_ids=wave.parse_exclude(exclude))
+    fav_second = [t for t in second["tracks"] if t.get("origin") == "favorite"]
+    assert len(fav_second) == 3
+    second_artists = {t["artist"] for t in fav_second}
+    assert second_artists.isdisjoint(first_artists), "следующий кусок — другие артисты"
+
+
+async def test_recent_artist_is_demoted_not_banned(client, db, monkeypatch):
+    like(db, 1, 1, "Fav", "Fav Song")
+    seed_genre(db, 1, [ROCK], ["Rock"])
+    chart = [
+        raw_track(9101, 500, "Recent Artist", "Recent 1"),
+        raw_track(9102, 500, "Recent Artist", "Recent 2"),
+    ] + [
+        raw_track(9200 + i, 600 + i, f"Other {i}", f"Other Song {i}")
+        for i in range(45)
+    ]
+    routes = chart_routes(
+        {152: chart},
+        [raw_track(i, 6000 + i, f"Exp {i}") for i in EXPLORE_IDS],
+    )
+    routes.update(empty_artist_routes(range(1, 5)))
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+    # В очереди клиента трек уже заведён в каталог (persist_tracks), поэтому
+    # сервер по exclude находит его артиста.
+    add_track(db, 9101, 500, "Recent Artist", "Recent 1")
+
+    result = await wave.wave_for_user(db, OWNER, 50, exclude_ids={"9101"})
+    ids = {str(t["id"]) for t in result["tracks"]}
+    # 9101 исключён по id, а 9102 того же недавнего артиста уходит в конец
+    # приоритета и не попадает, пока хватает других артистов.
+    assert "9101" not in ids
+    assert "9102" not in ids
+    assert any(t_id.startswith("92") for t_id in ids)

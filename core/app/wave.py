@@ -1156,6 +1156,7 @@ def _filter_personal(
     disliked: set[str],
     muted: set[str],
     exclude: set[str],
+    recent_artists: set[str] = frozenset(),
 ) -> list[dict]:
     played = set(history_data.get("played_keys") or ())
     liked = set(history_data.get("liked_keys") or ())
@@ -1175,8 +1176,106 @@ def _filter_personal(
             continue
         if key in liked and not item.get("favorite"):
             continue
-        out.append(item)
+        copy = dict(item)
+        artist = bare_artist(item.get("artist_id")) if item.get("artist_id") else ""
+        copy["_recent_artist"] = bool(artist and artist in recent_artists)
+        out.append(copy)
     return out
+
+
+def _artists_of_tracks(db_path, track_ids: Iterable[str]) -> set[str]:
+    """Bare Deezer-id артистов треков из `exclude` (то, что уже в очереди)."""
+    ids = [f"tr_{str(value).strip()}" for value in track_ids if str(value).strip()]
+    if not ids:
+        return set()
+    result: set[str] = set()
+    with connect(db_path) as conn:
+        for start in range(0, len(ids), 400):
+            chunk = ids[start : start + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT DISTINCT artist_id FROM tracks WHERE id IN ({marks})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                if row["artist_id"]:
+                    result.add(bare_artist(row["artist_id"]))
+    return result
+
+
+def _artist_names(db_path, artist_ids: Iterable[str]) -> dict[str, str]:
+    """Имена артистов одним заходом в базу (bare id → name)."""
+    cleaned = [str(a) for a in artist_ids if str(a or "").strip()]
+    names: dict[str, str] = {}
+    if not cleaned:
+        return names
+    with connect(db_path) as conn:
+        for start in range(0, len(cleaned), 400):
+            chunk = cleaned[start : start + 400]
+            ids = [f"ar_{a}" if not str(a).startswith("ar_") else str(a) for a in chunk]
+            marks = ",".join("?" for _ in ids)
+            rows = conn.execute(
+                f"SELECT id, name FROM artists WHERE id IN ({marks})", ids
+            ).fetchall()
+            by_full = {row["id"]: row["name"] for row in rows}
+            for bare in chunk:
+                full = bare if bare.startswith("ar_") else f"ar_{bare}"
+                names[bare] = str(by_full.get(full) or "")
+    return names
+
+
+def _artist_last_played(db_path, user_id: str) -> dict[str, str]:
+    """Последнее прослушивание каждого артиста (bare id → iso-строка)."""
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT artist_id, MAX(played_at) AS last_play FROM (
+                SELECT t.artist_id AS artist_id, l.played_at AS played_at
+                  FROM listens l JOIN tracks t ON t.id = l.track_id
+                 WHERE l.user_id = ?
+                UNION ALL
+                SELECT t.artist_id AS artist_id, p.played_at AS played_at
+                  FROM plays p JOIN tracks t ON t.id = p.track_id
+                 WHERE p.user_id = ?
+            )
+            WHERE artist_id IS NOT NULL
+            GROUP BY artist_id
+            """,
+            (user_id, user_id),
+        ).fetchall()
+    return {
+        bare_artist(row["artist_id"]): str(row["last_play"] or "")
+        for row in rows
+        if row["artist_id"]
+    }
+
+
+def _ordered_favorites(
+    favorites: Iterable[dict], last_played: dict[str, str]
+) -> list[dict]:
+    """Честная очередь избранного: кто не играл / играл давнее — первым.
+
+    Ранжирование не зависит от веса вкуса: внутри куска возьмётся по одному
+    треку с разных артистов, а `exclude` очереди и недавние прослушивания
+    сдвинут следующих.
+    """
+    def rank(item: dict) -> tuple:
+        artist = bare_artist(item.get("artist_id")) if item.get("artist_id") else ""
+        last = last_played.get(artist, "")
+        return (
+            0 if not last else 1,
+            last,
+            artist,
+            str(item.get("title") or "").casefold(),
+            str(item.get("id") or ""),
+        )
+
+    ordered: list[dict] = []
+    for index, item in enumerate(sorted(favorites, key=rank)):
+        copy = dict(item)
+        copy["_favorite_rank"] = index
+        ordered.append(copy)
+    return ordered
 
 
 def _score_genre_pool(
@@ -1497,38 +1596,59 @@ async def _personal_wave(
     """Персональная волна по жанровому ядру. `None` — профиль пуст, нужен чарт."""
     base_taste = recommend.profile(actions, {})
     artist_weights = base_taste.get("artists") or {}
-    top_ids = sorted(
+    positive_ids = sorted(
         (
             aid
             for aid, weight in artist_weights.items()
             if float(weight or 0.0) > 0.0
         ),
         key=lambda aid: (-float(artist_weights[aid]), aid),
-    )[:MAX_TASTE_ARTISTS]
-    if not top_ids:
+    )
+    if not positive_ids:
         return None
 
-    names = {aid: _artist_name(db_path, aid) for aid in top_ids}
+    top_ids = positive_ids[:MAX_TASTE_ARTISTS]
+    names = _artist_names(db_path, positive_ids)
     resolved = await _resolve_genres(
         db_path, [(aid, names.get(aid, "")) for aid in top_ids]
     )
+    # Остальные лайкнутые/слушанные артисты — только из свежего кэша жанров
+    # (его наполняет фоновый `genres.liked_genres_loop`), без сети в запросе.
+    for aid in positive_ids[len(top_ids):]:
+        if aid in resolved:
+            continue
+        cached = genres.cached_genres(db_path, aid)
+        if cached and cached.get("umbrellas"):
+            resolved[aid] = cached
     umbrella_map = {
         aid: list(resolved.get(aid, {}).get("umbrellas") or ())
-        for aid in top_ids
+        for aid in positive_ids
         if resolved.get(aid, {}).get("umbrellas")
     }
     taste = recommend.profile(actions, umbrella_map)
-    core_families = mix.core_umbrellas(taste.get("tags") or {})
-    if not core_families:
+    genre_shares = mix.soften_shares(taste.get("tags") or {})
+    if not genre_shares:
         return None
+    core_families = list(genre_shares)
+    # Семена/объяснение: все смягчённые жанры; порядок — от большего веса.
 
     taste_artists = [
-        {"id": aid, "name": names.get(aid, ""), "weight": float(artist_weights[aid])}
-        for aid in top_ids
+        {
+            "id": aid,
+            "name": names.get(aid, ""),
+            "weight": float(artist_weights[aid]),
+        }
+        for aid in positive_ids
+        if resolved.get(aid, {}).get("umbrellas")
     ]
     familiar = {bare_artist(artist) for artist in history_data.get("familiar_artists") or ()}
     session = _session_state(db_path, user_id, moment)
     exclude = parse_exclude(exclude_ids)
+    recent_artists = _artists_of_tracks(db_path, exclude)
+    history_data["favorites"] = _ordered_favorites(
+        history_data.get("favorites") or [],
+        _artist_last_played(db_path, user_id),
+    )
     pool: list[dict] = []
     result = {
         "tracks": [],
@@ -1546,7 +1666,9 @@ async def _personal_wave(
             errors,
         )
         pool = _merge_candidates(pool + fresh)
-        filtered = _filter_personal(pool, history_data, disliked, muted, exclude)
+        filtered = _filter_personal(
+            pool, history_data, disliked, muted, exclude, recent_artists
+        )
         for item in filtered:
             if item.get("_explore"):
                 continue
@@ -1556,7 +1678,12 @@ async def _personal_wave(
         scored = _score_genre_pool(
             filtered, taste, familiar, session, more, moment
         )
-        result = mix.compose(scored, limit, core_families=core_families)
+        result = mix.compose(
+            scored,
+            limit,
+            core_families=core_families,
+            family_shares=genre_shares,
+        )
         deficits = result.get("deficits") or {}
         if not any(int(value or 0) > 0 for value in deficits.values()):
             break

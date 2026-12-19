@@ -664,6 +664,104 @@ async def artist_genres(db_path: Path, artist_id: str, name: str = "") -> dict[s
     return _empty()
 
 
+def cached_genres(db_path: Path, artist_id: str) -> dict[str, list[str]] | None:
+    """Свежие жанры из кэша без сети; нет/протухло → None."""
+    bare = _bare(artist_id)
+    if not bare:
+        return None
+    row = _read_row(db_path, bare)
+    if row is None:
+        return None
+    data = _decode(row["genres"])
+    if not _is_fresh(db_path, row["fetched_at"], _ttl_for(row["source"], data)):
+        return None
+    return data
+
+
+# Фоновый добор жанров для ВСЕХ лайкнутых артистов (всех пользователей):
+# волне нужны жанры не только топ-12 вкуса, иначе сотни лайкнутых артистов
+# не попадают в жанровые пулы. Идём медленно, чтобы не жечь квоту Deezer.
+LIKED_GENRES_FIRST_DELAY = 15.0
+LIKED_GENRES_INTERVAL = 6.0
+LIKED_GENRES_IDLE = 300.0
+LIKED_GENRES_BATCH = 4
+
+
+def unresolved_liked_artists(
+    db_path: Path, limit: int | None = None
+) -> list[tuple[str, str]]:
+    """Лайкнутые артисты всех пользователей без свежего кэша жанров."""
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT t.artist_id AS artist_id,
+                   COALESCE(ar.name, '') AS name,
+                   MAX(l.created_at) AS last_like
+              FROM likes l
+              JOIN tracks t ON t.id = l.track_id
+              LEFT JOIN artists ar ON ar.id = t.artist_id
+             WHERE t.artist_id IS NOT NULL
+             GROUP BY t.artist_id
+             ORDER BY last_like DESC, t.artist_id
+            """
+        ).fetchall()
+    out: list[tuple[str, str]] = []
+    for row in rows:
+        bare = _bare(row["artist_id"])
+        if not bare:
+            continue
+        cached = _read_row(db_path, bare)
+        if cached is not None:
+            data = _decode(cached["genres"])
+            if _is_fresh(db_path, cached["fetched_at"], _ttl_for(cached["source"], data)):
+                continue
+        out.append((bare, str(row["name"] or "")))
+        if limit is not None and len(out) >= max(0, int(limit)):
+            break
+    return out
+
+
+async def resolve_liked_artists(db_path: Path, limit: int = LIKED_GENRES_BATCH) -> int:
+    """Резолвит очередную пачку жанров лайкнутых артистов; возвращает число."""
+    batch = unresolved_liked_artists(db_path, limit=limit)
+    if not batch:
+        return 0
+    resolved = 0
+    for bare, name in batch:
+        try:
+            await artist_genres(db_path, bare, name)
+            resolved += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — фон не должен падать
+            log.warning("жанры: %s не получены в фоне: %s", bare, type(exc).__name__)
+    return resolved
+
+
+async def liked_genres_loop(
+    db_path: Path,
+    *,
+    first_delay: float = LIKED_GENRES_FIRST_DELAY,
+    interval: float = LIKED_GENRES_INTERVAL,
+    idle: float = LIKED_GENRES_IDLE,
+    batch: int = LIKED_GENRES_BATCH,
+) -> None:
+    """Фоновый добор жанров всех лайкнутых артистов; штатно отменяется."""
+    await asyncio.sleep(first_delay)
+    while True:
+        try:
+            done = await resolve_liked_artists(db_path, limit=batch)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("жанры: фоновый прогон не удался: %s", type(exc).__name__)
+            done = 0
+        try:
+            await asyncio.sleep(interval if done else idle)
+        except asyncio.CancelledError:
+            raise
+
+
 __all__ = [
     "ALBUM_GENRE_TTL",
     "ALBUM_LIMIT",
@@ -672,9 +770,17 @@ __all__ = [
     "GENRE_TTL",
     "LEAVES",
     "LEAF_TO_UMBRELLA",
+    "LIKED_GENRES_BATCH",
+    "LIKED_GENRES_FIRST_DELAY",
+    "LIKED_GENRES_IDLE",
+    "LIKED_GENRES_INTERVAL",
     "TAGS_TTL",
     "UMBRELLAS",
     "UMBRELLA_DEEZER_GENRES",
     "artist_genres",
+    "cached_genres",
+    "liked_genres_loop",
     "normalize",
+    "resolve_liked_artists",
+    "unresolved_liked_artists",
 ]

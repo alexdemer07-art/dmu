@@ -237,3 +237,97 @@ def test_empty_candidates_are_not_onboarding():
     assert result["deficits"]["core"] == 40
     assert result["deficits"]["new"] == 40
     assert result["deficits"]["explore"] == 10
+
+
+def test_soften_shares_compresses_dominant_genre_and_lifts_small_ones():
+    shares = mix.soften_shares(
+        {
+            "Rock & Alternative": 70.4,
+            "Hip-Hop & R&B": 18.8,
+            "Electronic": 7.0,
+            "Pop": 3.9,
+        }
+    )
+    assert abs(sum(shares.values()) - 1.0) < 1e-6
+    assert shares["Rock & Alternative"] <= 0.501
+    assert shares["Hip-Hop & R&B"] >= 0.22
+    assert shares["Electronic"] >= 0.14
+    assert shares["Pop"] == pytest.approx(0.05)
+    assert list(shares) == sorted(shares, key=lambda name: -shares[name])
+
+
+def test_family_quotas_use_largest_remainders_and_sum_to_total():
+    quotas = mix.family_quotas({"A": 0.5, "B": 0.28, "C": 0.17, "D": 0.05}, 37)
+    assert sum(quotas.values()) == 37
+    assert quotas == {"A": 19, "B": 10, "C": 6, "D": 2} or quotas == {
+        "A": 19, "B": 10, "C": 7, "D": 1
+    }
+    assert set(mix.family_quotas({"A": 0.6, "B": 0.4}, 10)) == {"A", "B"}
+    assert sum(mix.family_quotas({"A": 0.6, "B": 0.4}, 10).values()) == 10
+
+
+def test_family_shares_give_each_genre_its_quota():
+    fams = [
+        ("Rock & Alternative", 40),
+        ("Hip-Hop & R&B", 40),
+        ("Electronic", 40),
+        ("Pop", 40),
+    ]
+    candidates = []
+    for name, size in fams:
+        candidates += [cand(f"{name}-{i}", umbrellas=(name,)) for i in range(size)]
+    candidates += [cand(f"exp-{i}", umbrellas=("Jazz & Classical",)) for i in range(20)]
+    result = mix.compose(
+        candidates,
+        50,
+        core_families=[name for name, _ in fams],
+        family_shares={
+            "Rock & Alternative": 0.5,
+            "Hip-Hop & R&B": 0.28,
+            "Electronic": 0.17,
+            "Pop": 0.05,
+        },
+    )
+    assert len(result["tracks"]) == 50
+    core_counts = {name: 0 for name, _ in fams}
+    for item in result["tracks"]:
+        for name in item["umbrellas"]:
+            if name in core_counts:
+                core_counts[name] += 1
+    # Избранных кандидатов нет → все 40 мест ядра: 20/11/7/2 (наибольшие остатки).
+    assert core_counts == {
+        "Rock & Alternative": 20,
+        "Hip-Hop & R&B": 11,
+        "Electronic": 7,
+        "Pop": 2,
+    }
+    assert sum(1 for item in result["tracks"] if "Jazz & Classical" in item["umbrellas"]) == 10
+
+
+def test_recent_artist_is_demoted_behind_fresh_artists():
+    candidates = [
+        cand(f"recent-{i}", artist="Recent", umbrellas=(ROCK,), score=100.0)
+        for i in range(2)
+    ] + [
+        cand(f"fresh-{i}", artist=f"Fresh {i}", umbrellas=(ROCK,), score=0.0)
+        for i in range(20)
+    ]
+    for item in candidates[:2]:
+        item["_recent_artist"] = True
+    result = mix.compose(candidates, 10, core_families={ROCK})
+    ids = [item["id"] for item in result["tracks"]]
+    assert all(not track_id.startswith("recent-") for track_id in ids)
+
+
+def test_favorites_take_one_track_per_artist_first():
+    candidates = [
+        cand("a1", artist="A", favorite=True, umbrellas=(ROCK,)),
+        cand("a2", artist="A", favorite=True, umbrellas=(ROCK,)),
+        cand("b1", artist="B", favorite=True, umbrellas=(ROCK,)),
+        cand("c1", artist="C", favorite=True, umbrellas=(ROCK,)),
+        cand("d1", artist="D", favorite=True, umbrellas=(ROCK,)),
+    ] + [cand(f"new-{i}", umbrellas=(ROCK,)) for i in range(20)]
+    result = mix.compose(candidates, 50, core_families={ROCK})
+    favorite_artists = [item["artist"] for item in result["tracks"] if item["favorite"]]
+    assert len(favorite_artists) == 3
+    assert len(set(favorite_artists)) == 3, "избранное — по одному треку с артиста"
