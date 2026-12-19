@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app import catalog, charts, yandex
+from app import catalog, charts
 from app.config import Settings
 from app.db import connect
 from app.main import create_app
@@ -94,15 +94,17 @@ async def test_fetch_russia_resolves_only_confident_matches_in_order(
     async def fake_chart(limit=100):
         return ["MACAN - Без названия 2", "Кто-то - Не найден", "Сплин - Романс"]
 
-    async def fake_search(db_path, query, limit=25):
+    async def fake_search(path, params, db_path, *, ttl=catalog.CACHE_TTL_SECONDS):
+        assert path == "/search"
+        query = params["q"]
         if "MACAN" in query:
-            return {"tracks": [{"id": "10", "title": "Без названия 2", "artist": "MACAN", "artist_id": "1", "album_id": "100"}]}
+            return {"data": [raw_track(10, "Без названия 2", "MACAN")]}
         if "Сплин" in query:
-            return {"tracks": [{"id": "20", "title": "Романс", "artist": "Сплин", "artist_id": "2", "album_id": "200"}]}
-        return {"tracks": [{"id": "99", "title": "Совсем другое", "artist": "Другой", "artist_id": "3", "album_id": "300"}]}
+            return {"data": [raw_track(20, "Романс", "Сплин")]}
+        return {"data": [raw_track(99, "Совсем другое", "Другой")]}
 
-    monkeypatch.setattr(yandex, "chart_tracks", fake_chart)
-    monkeypatch.setattr(catalog, "search", fake_search)
+    monkeypatch.setattr(charts, "apple_russia_lines", fake_chart)
+    monkeypatch.setattr(catalog, "deezer", fake_search)
 
     cards = await charts.fetch_russia(settings.db_path, limit=30)
     assert [c["id"] for c in cards] == ["10", "20"]
