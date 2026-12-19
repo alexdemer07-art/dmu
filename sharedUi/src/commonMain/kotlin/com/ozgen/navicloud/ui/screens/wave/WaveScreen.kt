@@ -37,6 +37,8 @@ import com.ozgen.navicloud.i18n.Strings
 import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.playback.shouldAutoStartWave
+import com.ozgen.navicloud.playback.shouldExpandPlayerOnWaveEntry
+import com.ozgen.navicloud.playback.shouldResumePausedWaveOnEntry
 import com.ozgen.navicloud.playback.shouldRetryWaveFetch
 import com.ozgen.navicloud.ui.components.GhostCard
 import com.ozgen.navicloud.ui.components.NaviRefreshBox
@@ -66,7 +68,7 @@ class WaveViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(WaveUiState())
     val state: StateFlow<WaveUiState> = _state
-    // Автозапуск — один раз на экран: пересборка/возврат с паузы не должны перебивать плеер.
+    // Вход на вкладку — один раз на экран: старт/продолжение волны и полноэкранный плеер.
     private var autoStartDone = false
 
     init {
@@ -110,24 +112,42 @@ class WaveViewModel(
     }
 
     /**
-     * Автозапуск при входе на вкладку «Волна»: играет, если сейчас не играет/
-     * не стоит на паузе волна. Успешная загрузка непустого потока — единственный
-     * триггер; повторные заходы при уже выбранном контексте волны — no-op.
+     * Вход на вкладку «Волна»: сразу включаем волну и открываем плеер на весь экран.
+     * - другой контекст/тишина → стартуем личную волну с первого трека;
+     * - волна уже в плеере играет → не перезапускаем, только раскрываем плеер;
+     * - волна на паузе → продолжаем с того же места и раскрываем плеер.
+     * Пустая/не загруженная волна ничего не трогает (ошибка показывается экраном).
      */
-    fun autoStartIfNeeded(label: String) {
+    fun onWaveScreenOpened(label: String) {
         val s = _state.value
-        val playingContext = player.currentContext.value
-        val hasTrack = player.state.value.currentTrack != null
-        val should = shouldAutoStartWave(
-            loaded = !s.loading,
-            hasSongs = s.wave.isNotEmpty(),
-            autoStarted = autoStartDone,
-            currentContext = playingContext,
-            hasCurrentTrack = hasTrack,
-        )
-        if (!should) return
+        if (s.loading || s.wave.isEmpty() || autoStartDone) return
         autoStartDone = true
-        play(0, label)
+        val playingContext = player.currentContext.value
+        val playerState = player.state.value
+        val hasTrack = playerState.currentTrack != null
+        if (shouldAutoStartWave(
+                loaded = true,
+                hasSongs = true,
+                autoStarted = false,
+                currentContext = playingContext,
+                hasCurrentTrack = hasTrack,
+            )
+        ) {
+            play(0, label)
+        } else if (shouldResumePausedWaveOnEntry(
+                currentContext = playingContext,
+                hasCurrentTrack = hasTrack,
+                isPlaying = playerState.isPlaying,
+                isBuffering = playerState.isBuffering,
+            )
+        ) {
+            player.togglePlayPause()
+        }
+        if (shouldExpandPlayerOnWaveEntry(playingContext, hasTrack) || playingContext !is PlaybackContext.Wave) {
+            // После play(0) контекст станет Wave (или уже им), плеер раскроется,
+            // когда появится текущий трек.
+            player.requestExpand()
+        }
     }
 
     fun play(index: Int, label: String) {
@@ -159,11 +179,10 @@ fun WaveScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val strings = LocalStrings.current
 
-    // Вкладка «Волна» = «включить волну»: после загрузки стартует сама, если
-    // не играет/не стоит на паузе волна (решение принимает VM через shouldAutoStartWave).
+    // Вкладка «Волна» = «включить волну и открыть плеер на весь экран».
     LaunchedEffect(state.loading, state.wave.size, state.empty) {
         if (!state.loading && state.wave.isNotEmpty()) {
-            vm.autoStartIfNeeded(strings.homeWaveSection)
+            vm.onWaveScreenOpened(strings.homeWaveSection)
         }
     }
 

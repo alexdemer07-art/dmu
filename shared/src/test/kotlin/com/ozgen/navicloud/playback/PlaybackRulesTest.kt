@@ -50,6 +50,34 @@ class PlaybackRulesTest {
     }
 
     @Test
+    fun `wave tab opens full player and resumes paused wave`() {
+        assertTrue(
+            shouldExpandPlayerOnWaveEntry(PlaybackContext.Wave(), hasCurrentTrack = true),
+        )
+        assertFalse(
+            shouldExpandPlayerOnWaveEntry(PlaybackContext.Album("a1", "ar1"), hasCurrentTrack = true),
+        )
+        assertFalse(
+            shouldExpandPlayerOnWaveEntry(PlaybackContext.Wave(), hasCurrentTrack = false),
+        )
+        assertTrue(
+            shouldResumePausedWaveOnEntry(
+                PlaybackContext.Wave(), hasCurrentTrack = true, isPlaying = false, isBuffering = false,
+            ),
+        )
+        assertFalse(
+            shouldResumePausedWaveOnEntry(
+                PlaybackContext.Wave(), hasCurrentTrack = true, isPlaying = true, isBuffering = false,
+            ),
+        )
+        assertFalse(
+            shouldResumePausedWaveOnEntry(
+                PlaybackContext.Album("a1", "ar1"), hasCurrentTrack = true, isPlaying = false, isBuffering = false,
+            ),
+        )
+    }
+
+    @Test
     fun `empty first wave fetch is retried exactly once`() {
         assertTrue(shouldRetryWaveFetch(songsEmpty = true, attempt = 0))
         assertFalse(shouldRetryWaveFetch(songsEmpty = false, attempt = 0))

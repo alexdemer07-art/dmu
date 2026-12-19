@@ -25,6 +25,21 @@ fun PlaybackContext?.continuationFor(currentArtistId: String?): PlaybackContext?
 fun shouldRetryWaveFetch(songsEmpty: Boolean, attempt: Int): Boolean =
     songsEmpty && attempt == 0
 
+/** Вход во вкладку «Волна» с уже выбранной волной: открыть полноэкранный плеер. */
+fun shouldExpandPlayerOnWaveEntry(
+    currentContext: PlaybackContext?,
+    hasCurrentTrack: Boolean,
+): Boolean = hasCurrentTrack && currentContext is PlaybackContext.Wave
+
+/** Волна уже в плеере, но поставлена на паузу — вход на вкладку продолжает её. */
+fun shouldResumePausedWaveOnEntry(
+    currentContext: PlaybackContext?,
+    hasCurrentTrack: Boolean,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+): Boolean = currentContext is PlaybackContext.Wave &&
+    hasCurrentTrack && !isPlaying && !isBuffering
+
 /** Контекст «радио артиста»: волна с сидом артиста, дозаправка держит тот же сид. */
 fun artistRadioContext(artistId: String): PlaybackContext.Wave =
     PlaybackContext.Wave(seedArtistId = artistId)
