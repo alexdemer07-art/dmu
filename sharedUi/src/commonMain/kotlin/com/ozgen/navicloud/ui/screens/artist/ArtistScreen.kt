@@ -68,6 +68,7 @@ data class ArtistUiState(
     val refreshing: Boolean = false,
     val detail: ArtistDetail? = null,
     val topSongs: List<Song> = emptyList(),
+    val startingRadio: Boolean = false,
     val error: String? = null,
 )
 
@@ -88,39 +89,56 @@ class ArtistViewModel(
 
     private fun load(force: Boolean) {
         viewModelScope.launch {
-            runCatching { repo.artist(artistId, force) }
-                .onSuccess { detail ->
-                    _state.value = _state.value.copy(loading = false, refreshing = false, detail = detail, error = null)
-                    // getTopSongs needs a Last.fm agent on the server; fall back to album tracks
-                    val top = repo.topSongs(detail.artist.name, force).ifEmpty {
-                        detail.albums.take(3).flatMap { album ->
-                            runCatching { repo.album(album.id).songs }.getOrDefault(emptyList())
-                        }.take(10)
-                    }
-                    _state.value = _state.value.copy(topSongs = top)
+            runCatching { repo.artistPage(artistId) }
+                .onSuccess { page ->
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        refreshing = false,
+                        detail = page.detail,
+                        topSongs = page.top,
+                        error = null,
+                    )
                 }
                 .onFailure {
-                    _state.value = _state.value.copy(loading = false, refreshing = false, error = it.message)
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        refreshing = false,
+                        error = it.message,
+                    )
                 }
         }
     }
 
     fun playbackContext(): PlaybackContext = PlaybackContext.Artist(artistId)
 
-    /** Plays the artist's ENTIRE catalog (all albums' tracks), not just the visible top songs. */
-    fun playArtist(shuffle: Boolean) {
+    /**
+     * «Играть»/«Перемешать» = радио артиста: сервер собирает волну вокруг его
+     * артиста (`seed=ar_…`), дальше очередь дозаправляется тем же сидом.
+     * Лайк/дискография на устройство не качается: это просто поток.
+     */
+    fun playArtist(shuffle: Boolean, onEmpty: () -> Unit = {}) {
+        if (_state.value.startingRadio) return
         val detail = _state.value.detail ?: return
         viewModelScope.launch {
-            val all = detail.albums.take(30).flatMap { album ->
-                runCatching { repo.album(album.id).songs }.getOrDefault(emptyList())
-            }.distinctBy { it.id }
-            val songs = all.ifEmpty { _state.value.topSongs }
-            if (songs.isNotEmpty()) {
+            _state.value = _state.value.copy(startingRadio = true)
+            try {
+                val wave = runCatching {
+                    repo.waveChunk(count = 50, seedArtistId = detail.artist.id)
+                }.getOrNull()
+                val songs = wave?.songs.orEmpty()
+                if (songs.isEmpty()) {
+                    onEmpty()
+                    return@launch
+                }
+                if (shuffle) player.setShuffle(true)
                 player.play(
-                    if (shuffle) songs.shuffled() else songs,
-                    context = playbackContext(),
+                    songs = songs,
+                    startIndex = 0,
+                    context = com.ozgen.navicloud.playback.artistRadioContext(detail.artist.id),
                     contextLabel = detail.artist.name,
                 )
+            } finally {
+                _state.value = _state.value.copy(startingRadio = false)
             }
         }
     }
@@ -131,6 +149,7 @@ class ArtistViewModel(
 fun ArtistScreen(navController: NavController, artistId: String, vm: ArtistViewModel = containerViewModel(key = "artist-$artistId") { ArtistViewModel(it.music, it.player, artistId) }) {
     val strings = LocalStrings.current
     val state by vm.state.collectAsStateWithLifecycle()
+    val toast = com.ozgen.navicloud.ui.rememberToaster()
 
     when {
         state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -227,16 +246,24 @@ fun ArtistScreen(navController: NavController, artistId: String, vm: ArtistViewM
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Button(
-                                onClick = { vm.playArtist(shuffle = false) },
-                                enabled = state.topSongs.isNotEmpty(),
+                                onClick = {
+                                    vm.playArtist(shuffle = false) {
+                                        toast(strings.playlistToastEditFailed)
+                                    }
+                                },
+                                enabled = !state.startingRadio,
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                                 Spacer(Modifier.size(4.dp))
                                 Text(strings.commonPlay)
                             }
                             OutlinedButton(
-                                onClick = { vm.playArtist(shuffle = true) },
-                                enabled = state.topSongs.isNotEmpty(),
+                                onClick = {
+                                    vm.playArtist(shuffle = true) {
+                                        toast(strings.playlistToastEditFailed)
+                                    }
+                                },
+                                enabled = !state.startingRadio,
                             ) {
                                 Icon(Icons.Rounded.Shuffle, contentDescription = null)
                                 Spacer(Modifier.size(4.dp))

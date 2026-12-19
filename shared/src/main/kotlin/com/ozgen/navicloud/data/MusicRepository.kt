@@ -2,7 +2,7 @@ package com.ozgen.navicloud.data
 
 import com.ozgen.navicloud.core.model.Album
 import com.ozgen.navicloud.core.model.Artist
-import com.ozgen.navicloud.core.model.HomeSection
+import com.ozgen.navicloud.core.model.HomeShelf
 import com.ozgen.navicloud.core.model.HomeSectionType
 import com.ozgen.navicloud.core.model.Lyrics
 import com.ozgen.navicloud.core.model.LyricsLine
@@ -114,11 +114,11 @@ data class ArtistDetail(
     val imageUrl: String? = null,
 )
 
+/** Полный экран артиста: дискография + топ одним ответом `/api/artist`. */
+data class ArtistPageData(val detail: ArtistDetail, val top: List<Song>)
+
 // Last.fm's well-known star placeholder — Navidrome serves it when no agent is configured
 private const val LASTFM_PLACEHOLDER_HASH = "2a96cbd8b46e442fc41c2b86b821562f"
-
-/** Materyalize günlük mix'in playlist adı — MARKA SABİTİ, i18n DEĞİL (dil değişince ikinci liste doğmasın). */
-const val NAVICLOUD_MIX_NAME = "NaviCloud Mix"
 
 private fun String?.realImageUrlOrNull(): String? =
     this?.takeIf { it.isNotBlank() && !it.contains(LASTFM_PLACEHOLDER_HASH) }
@@ -139,6 +139,28 @@ data class RemotePlayQueue(
     val changed: String?,
     val changedBy: String?,
 )
+
+/** Размер одного куска волны на сервере/клиенте (серверный максимум — 50). */
+const val WAVE_CHUNK_SIZE = 50
+/** Сервер режет `exclude` по последним 200 id; клиент делает то же до отправки. */
+const val WAVE_EXCLUDE_LIMIT = 200
+
+/**
+ * Собирает query-параметр `exclude`: чистит пустые, убирает дубли, оставляет
+ * хвост (последние добавленные в очередь важнее старых сыгранных).
+ */
+internal fun formatWaveExclude(
+    ids: Collection<String>,
+    limit: Int = WAVE_EXCLUDE_LIMIT,
+): String? {
+    val cleaned = ids.asSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .toList()
+    if (cleaned.isEmpty()) return null
+    return cleaned.takeLast(limit.coerceAtLeast(1)).joinToString(",")
+}
 
 // TTL'ler: entity ne kadar oynaksa o kadar kısa
 private const val TTL_HOME = 30L * 60 * 1000
@@ -170,7 +192,7 @@ class MusicRepository @Inject constructor(
     private val offline: OfflineModeSource,
     okHttp: okhttp3.OkHttpClient,
     private val lyricsSettings: LyricsSettings,
-) {
+) : com.ozgen.navicloud.playback.PlaybackMedia {
     private val lrcLib = com.ozgen.navicloud.core.network.LrcLibClient(okHttp, json)
 
     private suspend fun api() = servers.activeClient().api
@@ -186,9 +208,8 @@ class MusicRepository @Inject constructor(
     private val _starredVersion = MutableStateFlow(0)
     val starredVersion: StateFlow<Int> = _starredVersion
 
-    // Первый запрос микса/волны после запуска приложения всегда идёт в сеть:
+    // Первый запрос волны после запуска приложения всегда идёт в сеть:
     // «обновлять при каждом заходе» — требование, а не эффект смены даты.
-    private var mixBuiltThisRun = false
     private var waveBuiltThisRun = false
 
     /**
@@ -239,20 +260,24 @@ class MusicRepository @Inject constructor(
         keyPrefixes.forEach { cache.deleteByPrefix(prefix + it) }
     }
 
-    suspend fun homeSections(force: Boolean = false): List<HomeSection> =
-        cached("home", TTL_HOME, force) {
-            coroutineScope {
-                HomeSectionType.entries.map { type ->
-                    async {
-                        runCatching {
-                            val albums = api().getAlbumList2(type.subsonicType, size = 20)
-                                .unwrap().albumList2?.album.orEmpty().map { it.toModel() }
-                            HomeSection(type, albums)
-                        }.getOrElse { HomeSection(type, emptyList()) }
-                    }
-                }.map { it.await() }.filter { it.albums.isNotEmpty() }
-            }
+    /**
+     * Главная: серверные полки (`/api/home`) — новинки, жанры, чарты. Локального
+     * кэша нет: сервер держит общий для всех устройств снимок 6 часов, а `force`
+     * пересобирает его (pull-to-refresh).
+     */
+    suspend fun home(force: Boolean = false): List<HomeShelf> {
+        val response = servers.activeClient().dmu.home(force)
+        if (response.failed) throw IllegalStateException(response.error ?: "Не удалось загрузить главную")
+        return response.shelves.map { shelf ->
+            HomeShelf(
+                key = shelf.key,
+                kind = shelf.kind,
+                genre = shelf.genre,
+                title = shelf.title,
+                songs = shelf.songs.map { it.toModel() },
+            )
         }
+    }
 
     suspend fun albumList(type: HomeSectionType, size: Int = 50, offset: Int = 0, force: Boolean = false): List<Album> =
         cached("albums:${type.name}:$size:$offset", TTL_LISTS, force) {
@@ -299,12 +324,26 @@ class MusicRepository @Inject constructor(
             }
         }
 
-    suspend fun topSongs(artistName: String, force: Boolean = false): List<Song> =
-        runCatching {
-            cached("topsongs:$artistName", TTL_STABLE, force) {
-                api().getTopSongs(artistName).unwrap().topSongs?.song.orEmpty().map { it.toModel() }
-            }
-        }.getOrElse { emptyList() }
+    /**
+     * Экран артиста: `/api/artist/{id}` — вся дискография Deezer, топ и похожие.
+     * Сервер кэширует ответ час; локальный кэш не нужен (pull-to-refresh честно
+     * перезапрашивает экран).
+     */
+    suspend fun artistPage(id: String): ArtistPageData {
+        val response = servers.activeClient().dmu.artistPage(id)
+        if (response.failed) throw IllegalStateException(response.error ?: "Sanatçı bulunamadı")
+        val artistDto = response.artist ?: throw IllegalStateException("Sanatçı bulunamadı")
+        val artist = artistDto.toModel()
+        val albums = response.albums.map { it.toModel() }
+        val detail = ArtistDetail(
+            artist = artist.copy(albumCount = albums.size),
+            albums = albums,
+            biography = null,
+            similar = response.similar.map { it.toModel() },
+            imageUrl = artist.artistImageUrl.realImageUrlOrNull(),
+        )
+        return ArtistPageData(detail = detail, top = response.top.map { it.toModel() })
+    }
 
     private suspend fun currentUser(): String? = servers.activeServer.first()?.username
 
@@ -348,13 +387,6 @@ class MusicRepository @Inject constructor(
             )
         }
 
-    /** Full library song list, paged. Navidrome returns everything for an empty query. */
-    suspend fun allSongs(offset: Int, size: Int = 200, force: Boolean = false): List<Song> =
-        cached("allsongs:$offset:$size", TTL_LIBRARY, force) {
-            api().search3("", artistCount = 0, albumCount = 0, songCount = size, songOffset = offset)
-                .unwrap().searchResult3?.song.orEmpty().map { it.toModel() }
-        }
-
     suspend fun randomSongs(size: Int = 50): List<Song> =
         api().getRandomSongs(size).unwrap().randomSongs?.song.orEmpty().map { it.toModel() }
 
@@ -368,7 +400,7 @@ class MusicRepository @Inject constructor(
         _starredVersion.update { it + 1 }
     }
 
-    suspend fun scrobble(songId: String, submission: Boolean) {
+    override suspend fun scrobble(songId: String, submission: Boolean) {
         runCatching { api().scrobble(songId, submission).unwrap() }
     }
 
@@ -545,178 +577,30 @@ class MusicRepository @Inject constructor(
         return candidates.values.shuffled().take(limit)
     }
 
-    // --- For You ana sayfa rafları (docs/home/PLAN.md) ---
-    // Kompozisyon burada, saf harman ForYouMixer'da. Hepsi sessiz fail → boş raf gizlenir.
-
-    /** Seed sanatçılar: frequent %60 + starred %40, ≤8, dedup. (artistId, ad) çiftleri. */
-    private suspend fun forYouSeeds(): List<Pair<String, String?>> {
-        val frequent = runCatching { albumList(HomeSectionType.FREQUENT, size = 30) }
-            .getOrDefault(emptyList())
-        val starredAll = runCatching { starred() }.getOrNull()
-        val freqArtists = frequent.mapNotNull { a -> a.artistId?.let { it to a.artist } }
-            .distinctBy { it.first }
-        val starArtists = buildList {
-            starredAll?.artists?.forEach { add(it.id to it.name) }
-            starredAll?.songs?.forEach { s -> s.artistId?.let { add(it to s.artist) } }
-        }.distinctBy { it.first }
-        val seeds = LinkedHashMap<String, String?>()
-        freqArtists.take(5).forEach { seeds.putIfAbsent(it.first, it.second) }
-        starArtists.shuffled().forEach { if (seeds.size < 8) seeds.putIfAbsent(it.first, it.second) }
-        freqArtists.drop(5).forEach { if (seeds.size < 8) seeds.putIfAbsent(it.first, it.second) }
-        return seeds.map { it.key to it.value }
-    }
-
-    /**
-     * Микс дня (50). Свежесть — 12 часов, а не календарный день, и первый запрос
-     * после запуска приложения всегда идёт в сеть: «обновилось при заходе» — это
-     * требование, а не побочный эффект смены даты.
-     */
-    suspend fun naviCloudMix(force: Boolean = false): List<Song> {
-        val mustRefresh = force || !mixBuiltThisRun
-        mixBuiltThisRun = true
-        val build: suspend () -> DailyMix = {
-            val seeds = forYouSeeds()
-            val pools = coroutineScope {
-                seeds.map { (id, _) -> async { similarSongs(id, 25) } }.map { it.await() }
-            }
-            DailyMix(
-                day = ForYouMixer.todayStamp(),
-                songs = ForYouMixer.blend(pools, perArtistCap = 3, target = 50),
-                builtAt = System.currentTimeMillis(),
-            )
-        }
-        val cachedMix = runCatching { cached("foryou:mix", TTL_STABLE * 2, mustRefresh) { build() } }
-            .getOrElse { return emptyList() }
-        if (ForYouMixer.isFresh(cachedMix.builtAt)) return cachedMix.songs
-        // Просрочено: пробуем пересобрать; без сети остаётся прошлый микс (молча).
-        return runCatching { cached("foryou:mix", TTL_STABLE * 2, force = true) { build() }.songs }
-            .getOrDefault(cachedMix.songs)
-    }
-
-    /** "Sevdiklerine benzer": seed'lerin benzer sanatçıları (Navidrome zaten kütüphaneyle kesişik döner). */
-    suspend fun similarArtistShelf(force: Boolean = false): List<Artist> =
-        runCatching {
-            cached("foryou:similar", TTL_STABLE, force) {
-                val seeds = forYouSeeds()
-                val seedIds = seeds.map { it.first }.toSet()
-                coroutineScope {
-                    seeds.map { (id, _) ->
-                        async {
-                            runCatching {
-                                api().getArtistInfo2(id).unwrap().artistInfo2?.similarArtist.orEmpty()
-                                    .map { it.toModel() }
-                            }.getOrDefault(emptyList())
-                        }
-                    }.flatMap { it.await() }
-                }.distinctBy { it.id }.filter { it.id !in seedIds }.take(12)
-            }
-        }.getOrDefault(emptyList())
-
-    /** Radyo kartları: en sık dinlenen sanatçılar (Last.fm gerektirmez; görsel = baskın albüm kapağı). */
-    suspend fun radioArtists(force: Boolean = false): List<Artist> =
-        runCatching {
-            cached("foryou:radio", TTL_STABLE, force) {
-                albumList(HomeSectionType.FREQUENT, size = 30)
-                    .mapNotNull { a -> a.artistId?.let { Triple(it, a.artist, a.coverArt) } }
-                    .distinctBy { it.first }
-                    .take(8)
-                    .map { (id, name, cover) ->
-                        Artist(id = id, name = name, coverArt = cover, artistImageUrl = null, albumCount = 0, starred = false)
-                    }
-            }
-        }.getOrDefault(emptyList())
-
-    /** "Yeniden keşfet": favori albümlerden son çalınanlarda OLMAYANLAR. */
-    suspend fun rediscoverAlbums(force: Boolean = false): List<Album> =
-        runCatching {
-            cached("foryou:rediscover", TTL_LISTS, force) {
-                val recentIds = albumList(HomeSectionType.RECENT, size = 20).map { it.id }.toSet()
-                starred().albums.filter { it.id !in recentIds }.take(20)
-            }
-        }.getOrDefault(emptyList())
-
-    /** Sanatçı radyosu kuyruğu: topSongs önde, benzerlerle dokunmuş ~20 parça. Cache'siz (radyo taze olsun). */
-    suspend fun artistRadio(artistId: String, artistName: String): List<Song> {
-        val top = runCatching { topSongs(artistName) }.getOrDefault(emptyList())
-        val similar = similarSongs(artistId, 25)
-        return ForYouMixer.interleave(top.take(8), similar, limit = 20)
-    }
-
-    /**
-     * Günlük materyalize: "NaviCloud Mix" playlist'ini bul-ya-da-oluştur, günde ≤1 tazele.
-     * İki katman guard: lokal gün damgası (fast-path, ağa çıkmaz) + sunucu `changed`
-     * tarihi (otoriter — ikinci cihaz aynı gün SKIP). Boş mix'te ASLA yazmaz (wipe koruması).
-     */
-    suspend fun materializeNaviCloudMix(): MixResult {
-        return runCatching {
-            if (offline.offlineMode.first()) return MixResult.SKIPPED_OFFLINE
-            val today = ForYouMixer.todayStamp()
-            val stateKey = serverPrefix() + "foryou:mixstate"
-            val prev = cache.get(stateKey)
-                ?.let { runCatching { json.decodeFromString<MixState>(it.json) }.getOrNull() }
-            if (prev?.attemptDay == today) return MixResult.SKIPPED_TODAY
-
-            val user = currentUser()
-            val lists = api().getPlaylists().unwrap().playlists?.playlist.orEmpty()
-            val existing = lists.firstOrNull {
-                it.name == NAVICLOUD_MIX_NAME &&
-                    (it.owner == null || user == null || it.owner.equals(user, ignoreCase = true))
-            }
-            // Sunucu otoriter: bugün başka cihaz yazdıysa dokunma (changed ISO — gün önekiyle karşılaştır)
-            if (existing?.changed?.take(10) == today) {
-                saveMixState(stateKey, MixState(existing.id, today))
-                return MixResult.SKIPPED_TODAY
-            }
-
-            val mix = naviCloudMix()
-            if (mix.isEmpty()) return MixResult.SKIPPED_EMPTY
-
-            val id = existing?.id
-                ?: api().createPlaylist(NAVICLOUD_MIX_NAME, null).unwrap().playlist?.id
-                ?: api().getPlaylists().unwrap().playlists?.playlist.orEmpty()
-                    .firstOrNull { it.name == NAVICLOUD_MIX_NAME }?.id
-                ?: return MixResult.FAILED
-            api().replacePlaylist(id, mix.map { it.id }).unwrap()
-            // Günlük ezilme davranışını kullanıcıya playlist üzerinde de anlat
-            runCatching {
-                api().updatePlaylist(id, comment = com.ozgen.navicloud.i18n.I18n.strings.homeMixPlaylistComment)
-            }
-            invalidate("playlists", "playlist:$id")
-            _playlistsVersion.update { it + 1 }
-            saveMixState(stateKey, MixState(id, today))
-            MixResult.WRITTEN
-        }.getOrElse { MixResult.FAILED }
-    }
-
-    /** Mix hero rozetinin navigasyonu için: materyalize edilmiş playlist'in id'si (yoksa null). */
-    suspend fun naviCloudMixPlaylistId(): String? =
-        cache.get(serverPrefix() + "foryou:mixstate")
-            ?.let { runCatching { json.decodeFromString<MixState>(it.json) }.getOrNull() }
-            ?.playlistId
-
-    private suspend fun saveMixState(key: String, state: MixState) {
-        runCatching {
-            cache.put(CachedEntry(key, json.encodeToString(MixState.serializer(), state), System.currentTimeMillis()))
-        }
-    }
-
     suspend fun similarSongs(artistId: String, count: Int = 25): List<Song> =
         runCatching {
             api().getSimilarSongs2(artistId, count).unwrap().similarSongs2?.song.orEmpty().map { it.toModel() }
         }.getOrElse { emptyList() }
 
     /**
-     * DMU "wave": server-side endless radio over likes and plays.
+     * DMU "wave": server-side endless radio over likes, plays and genre profile.
      *
      * Без seed первый пакет живёт 12 часов и **всегда пересобирается на старте
      * приложения** (флаг `waveBuiltThisRun`): волна должна обновляться при каждом
-     * заходе. С seed — живая дозаправка очереди, кэш не используется вовсе.
+     * заходе. С `seedArtistId` / `seedTrackId` — явный режим, кэш не используется.
      */
-    suspend fun wave(count: Int = 30, seedArtistId: String? = null, force: Boolean = false): Wave {
+    suspend fun wave(
+        count: Int = WAVE_CHUNK_SIZE,
+        seedArtistId: String? = null,
+        force: Boolean = false,
+        seedTrackId: String? = null,
+    ): Wave {
         // Любой запрос волны доказывает, что сеть есть: очередь запретов уходит
         // здесь, а не по таймеру (таймер будил бы телефон зря).
         flushPendingDislikes()
-        if (!seedArtistId.isNullOrBlank()) return fetchWave(count, seedArtistId)
+        if (!seedArtistId.isNullOrBlank() || !seedTrackId.isNullOrBlank()) {
+            return fetchWave(count, seedArtistId, seedTrackId, null)
+        }
         val mustRefresh = force || !waveBuiltThisRun
         waveBuiltThisRun = true
         val build: suspend () -> DailyWave = {
@@ -739,9 +623,34 @@ class MusicRepository @Inject constructor(
         }.getOrDefault(Wave(cachedWave.songs, cachedWave.seed))
     }
 
-    private suspend fun fetchWave(count: Int, seedArtistId: String?): Wave =
+    /**
+     * Свежий кусок для предзагрузки/дозаправки очереди: всегда идёт в сеть,
+     * не читает и не пишет дневной кэш `foryou:wave`, передаёт `exclude`.
+     * Любая ошибка/неуспех деградирует в пустую волну, а не роняет плеер.
+     */
+    suspend fun waveChunk(
+        count: Int = WAVE_CHUNK_SIZE,
+        seedArtistId: String? = null,
+        seedTrackId: String? = null,
+        excludeIds: Collection<String> = emptyList(),
+    ): Wave {
+        flushPendingDislikes()
+        return fetchWave(
+            count = count,
+            seedArtistId = seedArtistId,
+            seedTrackId = seedTrackId,
+            exclude = formatWaveExclude(excludeIds),
+        )
+    }
+
+    private suspend fun fetchWave(
+        count: Int,
+        seedArtistId: String?,
+        seedTrackId: String? = null,
+        exclude: String? = null,
+    ): Wave =
         runCatching {
-            val wave = api().getWave(count, seedArtistId).unwrap().wave
+            val wave = api().getWave(count, seedArtistId, seedTrackId, exclude).unwrap().wave
             Wave(
                 songs = wave?.song.orEmpty().map { it.toModel() },
                 seed = wave?.seed?.toModel(),
@@ -797,10 +706,10 @@ class MusicRepository @Inject constructor(
         return result
     }
 
-    suspend fun coverArtUrl(coverArtId: String?, size: Int? = null): String? =
+    override suspend fun coverArtUrl(coverArtId: String?, size: Int?): String? =
         coverArtId?.let { servers.activeClient().coverArtUrl(it, size) }
 
-    suspend fun streamUrl(songId: String, maxKbps: Int? = null, format: String? = null): String =
+    override suspend fun streamUrl(songId: String, maxKbps: Int?, format: String?): String =
         servers.activeClient().streamUrl(songId, maxKbps, format)
 
     suspend fun startScan(fullScan: Boolean): Pair<Boolean, Long> {

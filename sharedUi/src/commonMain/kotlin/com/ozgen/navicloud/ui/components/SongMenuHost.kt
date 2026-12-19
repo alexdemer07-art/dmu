@@ -34,6 +34,7 @@ import com.ozgen.navicloud.core.model.Song
 import com.ozgen.navicloud.data.DownloadsPort
 import com.ozgen.navicloud.data.LikeDownloads
 import com.ozgen.navicloud.data.MusicRepository
+import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.ui.rememberToaster
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,6 +91,30 @@ class SongMenuViewModel(
 
     fun download(song: Song) = downloads.enqueue(listOf(song))
     fun removeDownload(songId: String) = viewModelScope.launch { downloads.delete(songId) }
+
+    /**
+     * «Волна по треку»: свежий кусок с сервера вокруг сид-трека и запуск плеера
+     * с контекстом, который переживёт все дозаправки (сид не подменяется).
+     */
+    fun startWaveByTrack(song: Song, label: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val wave = runCatching {
+                repo.waveChunk(seedTrackId = song.id)
+            }.getOrNull()
+            val songs = wave?.songs.orEmpty()
+            if (songs.isEmpty()) {
+                onResult(false)
+                return@launch
+            }
+            player.play(
+                songs = songs,
+                startIndex = 0,
+                context = PlaybackContext.Wave(seedTrackId = song.id),
+                contextLabel = label,
+            )
+            onResult(true)
+        }
+    }
 }
 
 /**
@@ -146,6 +171,12 @@ fun SongMenuHost(
             removeFromQueue = { uid -> vm.player.removeQueueItemByUid(uid) },
             isDownloaded = { songId -> songId in downloadedIds },
             showInfo = { song -> infoSong = song },
+            waveByTrack = { song ->
+                toast(strings.songMenuWaveByTrackLoading)
+                vm.startWaveByTrack(song, strings.songMenuWaveByTrackLabel(song.title)) { ok ->
+                    if (!ok) toast(strings.songMenuWaveByTrackFailed)
+                }
+            },
             downloadsEnabled = downloadsEnabled,
         )
     }

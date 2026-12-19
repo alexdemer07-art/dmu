@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -61,6 +62,8 @@ data class SongMenuActions(
     val removeFromQueue: (String) -> Unit,
     val isDownloaded: (String) -> Boolean,
     val showInfo: (Song) -> Unit,
+    /** «Волна по треку» — отдельный явный режим вокруг выбранного трека. */
+    val waveByTrack: (Song) -> Unit = {},
     /** «Скачивать лайкнутые треки»: выкл → на устройство ничего не качается, пункта «Скачать» нет. */
     val downloadsEnabled: Boolean = true,
 )
@@ -232,6 +235,11 @@ fun SongContextMenuItems(
             text = { Text(strings.songMenuAddToPlaylist) },
             leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
             onClick = { onDismiss(); actions.addToPlaylist(song) },
+        )
+        DropdownMenuItem(
+            text = { Text(strings.songMenuWaveByTrack) },
+            leadingIcon = { Icon(Icons.Rounded.Waves, null) },
+            onClick = { onDismiss(); actions.waveByTrack(song) },
         )
         song.albumId?.let { albumId ->
             DropdownMenuItem(

@@ -3,15 +3,19 @@ package com.ozgen.navicloud.desktop
 import com.ozgen.navicloud.audio.SleepTimerPreset
 import com.ozgen.navicloud.audio.SleepTimerState
 import com.ozgen.navicloud.core.model.Song
-import com.ozgen.navicloud.data.MusicRepository
 import com.ozgen.navicloud.data.StreamQuality
 import com.ozgen.navicloud.playback.PlaybackContext
+import com.ozgen.navicloud.playback.PlaybackMedia
+import com.ozgen.navicloud.playback.PlaybackQueue
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.playback.PlayerUiState
-import com.ozgen.navicloud.playback.QueueCore
 import com.ozgen.navicloud.playback.QueueTrack
 import com.ozgen.navicloud.playback.RepeatMode
+import com.ozgen.navicloud.playback.WaveQueuePolicy
+import com.ozgen.navicloud.playback.continuationFor
+import com.ozgen.navicloud.playback.endlessAfterPlay
 import com.ozgen.navicloud.playback.shouldSubmitScrobble
+import com.ozgen.navicloud.playback.warmAheadIds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,12 +35,17 @@ import java.util.UUID
  * UID işlemleri Android'dekiyle aynı sözleşmeye uyar.
  */
 class MpvPlayerController(
-    private val engine: MpvEngine,
-    private val musicRepository: MusicRepository,
-    private val queueCore: QueueCore,
+    private val engine: AudioEngine,
+    private val musicRepository: PlaybackMedia,
+    private val queueCore: PlaybackQueue,
     private val quality: StateFlow<StreamQuality> = MutableStateFlow(StreamQuality.RAW),
     /** İndirilmişse yerel dosya yolu — offline ve veri tasarrufu için önce yerel. */
     private val localFile: (String) -> String? = { null },
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val pollIntervalMs: Long = 500L,
+    private val startupTimeoutMs: Long = 20_000L,
+    private val idleGraceMs: Long = 3_000L,
+    coroutineScope: CoroutineScope? = null,
 ) : PlayerController {
     private var lastSaveMs = 0L
 
@@ -45,13 +54,16 @@ class MpvPlayerController(
     // (kuyruk ekranında "duplicate LazyColumn key" çökmesi) — tüm erişim tek worker'a
     // serileştirilir: public API'ler scope.launch'a sarılıdır.
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private val queueDispatcher = Dispatchers.Default.limitedParallelism(1)
-    private val scope = CoroutineScope(SupervisorJob() + queueDispatcher)
+    private val scope = coroutineScope
+        ?: CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
 
     private val queue = mutableListOf<QueueTrack>()
     private var index = -1
     private var loadedAtMs = 0L
     private var trackActive = false // loadfile sonrası gerçekten çalmaya başladı mı
+    private var awaitingStart = false // loadfile verildi, ilk sesi/ilerlemeyi bekliyoruz
+    private var currentSkipAttempts = 0
+    private var playbackGeneration = 0L
 
     private val _state = MutableStateFlow(PlayerUiState())
     override val state: StateFlow<PlayerUiState> = _state
@@ -75,6 +87,7 @@ class MpvPlayerController(
 
     private var playbackContext: PlaybackContext? = null
     private var fetchingContinuation = false
+    private val wavePolicy = WaveQueuePolicy()
 
     // --- Uyku zamanlayıcı (Android Media3PlayerController ile birebir eş sözleşme) ---
     private val _sleepTimer = MutableStateFlow(SleepTimerState())
@@ -88,9 +101,9 @@ class MpvPlayerController(
                 val totalMs = preset.minutes * 60_000L
                 _sleepTimer.value = SleepTimerState(active = true, preset = preset, remainingMs = totalMs)
                 sleepJob = scope.launch {
-                    val end = System.currentTimeMillis() + totalMs
+                    val end = nowMs() + totalMs
                     while (true) {
-                        val remaining = end - System.currentTimeMillis()
+                        val remaining = end - nowMs()
                         if (remaining <= 0) { fireSleepTimer(); break }
                         _sleepTimer.value = SleepTimerState(active = true, preset = preset, remainingMs = remaining)
                         delay(1000)
@@ -132,8 +145,10 @@ class MpvPlayerController(
         // gerçekten başlamıştı → sıradakine geç
         scope.launch {
             while (true) {
+                val now = nowMs()
                 val idle = engine.isIdle
-                if (trackActive && idle && System.currentTimeMillis() - loadedAtMs > 3000) {
+                val pos = engine.positionSec
+                if (trackActive && idle && now - loadedAtMs > 3000) {
                     trackActive = false
                     // Doğal bitiş = scrobble submission (Navidrome kuralı)
                     submitScrobbleIfDue(naturalEnd = true)
@@ -141,18 +156,29 @@ class MpvPlayerController(
                     val st = _sleepTimer.value
                     if (st.active && st.preset == SleepTimerPreset.EndOfTrack) fireSleepTimer()
                     else advance()
+                } else if (awaitingStart && !engine.isPaused) {
+                    val elapsed = now - loadedAtMs
+                    if (pos > 0.5) {
+                        awaitingStart = false
+                        trackActive = true
+                    } else if (idle && elapsed >= idleGraceMs) {
+                        skipUnplayable("mpv вернулся в idle до старта")
+                    } else if (!idle && elapsed >= startupTimeoutMs) {
+                        skipUnplayable("трек не начал играть за ${elapsed / 1000} с")
+                    }
+                } else if (!idle && pos > 0.5) {
+                    trackActive = true
                 }
-                if (!idle && engine.positionSec > 0.5) trackActive = true
                 syncState()
                 maybeContinueEndless()
-                if (queue.isNotEmpty() && System.currentTimeMillis() - lastSaveMs > 10_000) saveQueue()
-                delay(500)
+                if (queue.isNotEmpty() && now - lastSaveMs > 10_000) saveQueue()
+                delay(pollIntervalMs)
             }
         }
     }
 
     private fun saveQueue() {
-        lastSaveMs = System.currentTimeMillis()
+        lastSaveMs = nowMs()
         val songs = queue.map { it.song }
         val i = index
         val pos = positionMs
@@ -201,41 +227,100 @@ class MpvPlayerController(
     private fun playAt(i: Int, skipAttempts: Int = 0, startMs: Long = 0L) {
         scope.launch {
             val track = queue.getOrNull(i) ?: return@launch
+            val gen = ++playbackGeneration
             index = i
-            runCatching {
-                val local = localFile(track.song.id)
-                // Offline modda indirilmemiş parça atlanır (en çok kuyruk boyu deneme)
-                if (local == null && queueCore.isOffline()) {
-                    if (skipAttempts < queue.size) {
-                        val next = if (i + 1 < queue.size) i + 1 else 0
-                        playAt(next, skipAttempts + 1, startMs)
-                    } else {
-                        engine.command("stop")
-                        syncState()
-                    }
-                    return@runCatching
+            currentSkipAttempts = skipAttempts
+            awaitingStart = false
+            trackActive = false
+            warmAhead()
+            val local = runCatching { localFile(track.song.id) }.getOrNull()
+            val offline = runCatching { queueCore.isOffline() }.getOrDefault(false)
+            // Offline modda indirilmemiş parça atlanır (en çok kuyruk boyu deneme)
+            if (local == null && offline) {
+                skipUnplayable("offline: трек не скачан")
+                return@launch
+            }
+            val q = quality.value
+            val url = try {
+                local ?: musicRepository.streamUrl(track.song.id, q.kbps, if (q.kbps != null) "mp3" else null)
+            } catch (e: Exception) {
+                if (gen == playbackGeneration) {
+                    skipUnplayable("не удалось получить ссылку: ${e.message ?: e.javaClass.simpleName}")
                 }
-                val q = quality.value
-                val url = local
-                    ?: musicRepository.streamUrl(track.song.id, q.kbps, if (q.kbps != null) "mp3" else null)
-                loadedAtMs = System.currentTimeMillis()
-                trackActive = false
+                return@launch
+            }
+            if (gen != playbackGeneration) return@launch
+            loadedAtMs = nowMs()
+            awaitingStart = true
+            trackActive = false
+            try {
                 // loadfile'dan ÖNCE: yeni akış ses sunucusuna doğru başlıkla açılsın
                 engine.setMediaTitle(
                     track.song.artist?.let { "$it — ${track.song.title}" } ?: track.song.title,
                 )
-                engine.play(url)
-                // Kaldığın yerden: dosya yüklenince (durationSec>0) hedef konuma ara
-                if (startMs > 0) {
-                    var waited = 0L
-                    while (waited < 6000 && engine.durationSec <= 0.0) { delay(100); waited += 100 }
-                    engine.seekTo(startMs / 1000.0)
+                if (!engine.play(url)) {
+                    awaitingStart = false
+                    skipUnplayable("mpv отклонил loadfile")
+                    return@launch
                 }
-                runCatching { musicRepository.scrobble(track.song.id, submission = false) }
-                syncState()
-                saveQueue()
+            } catch (e: Exception) {
+                if (gen == playbackGeneration) {
+                    awaitingStart = false
+                    skipUnplayable("ошибка mpv: ${e.message ?: e.javaClass.simpleName}")
+                }
+                return@launch
             }
+            syncState()
+            // Kaldığın yerden: dosya yüklenince (durationSec>0) hedef konuma ara
+            if (startMs > 0) {
+                var waited = 0L
+                while (waited < 6000 && engine.durationSec <= 0.0) {
+                    if (gen != playbackGeneration) return@launch
+                    delay(100)
+                    waited += 100
+                }
+                if (gen != playbackGeneration) return@launch
+                engine.seekTo(startMs / 1000.0)
+            }
+            if (gen != playbackGeneration) return@launch
+            runCatching { musicRepository.scrobble(track.song.id, submission = false) }
+            syncState()
+            saveQueue()
         }
+    }
+
+    /**
+     * A track that could not be resolved/opened, or stayed silent past the startup timeout,
+     * is skipped so the stream continues. Tries are capped by queue size to avoid an endless loop.
+     */
+    private fun skipUnplayable(reason: String) {
+        val failedIndex = index
+        val attempts = currentSkipAttempts
+        awaitingStart = false
+        trackActive = false
+        engine.command("stop")
+        val next = if (attempts + 1 < queue.size) nextIndexAfterFailure(failedIndex) else null
+        if (next == null) {
+            playbackGeneration++
+            syncState()
+            return
+        }
+        queue.getOrNull(failedIndex)?.let { failed ->
+            println("DMU: пропускаем трек «${failed.song.title}»: $reason")
+        }
+        playAt(next, skipAttempts = attempts + 1, startMs = 0L)
+    }
+
+    private fun nextIndexAfterFailure(failedIndex: Int): Int? {
+        if (queue.size <= 1) return null
+        if (shuffle) {
+            var r: Int
+            do { r = queue.indices.random() } while (r == failedIndex)
+            return r
+        }
+        if (failedIndex + 1 < queue.size) return failedIndex + 1
+        if (repeat == RepeatMode.ALL || _endless.value) return 0
+        return null
     }
 
     /** Parça bitti: repeat/shuffle kurallarına göre sıradakini seç. */
@@ -261,30 +346,110 @@ class MpvPlayerController(
         playAt(next)
     }
 
+    /**
+     * Wave: resolve the next tracks while the current one plays. Cold source lookup is
+     * 4-13 s; a warm link is ~10 ms, so pressing "next" has no silence between tracks.
+     */
+    private fun warmAhead() {
+        if (playbackContext !is PlaybackContext.Wave) return
+        val ids = warmAheadIds(queue.map { it.song.id }, index)
+        if (ids.isEmpty()) return
+        scope.launch { queueCore.warm(ids) }
+    }
+
+    private fun continuationContext(): PlaybackContext? =
+        playbackContext.continuationFor(queue.getOrNull(index)?.song?.artistId)
+
     /** Endless: kuyruğun sonuna yaklaşınca bağlama uygun şarkılarla besle. */
     private fun maybeContinueEndless() {
+        if (playbackContext is PlaybackContext.Wave) {
+            ensureWavePrefetch()
+            appendWaveBufferIfNeeded()
+            return
+        }
         if (!_endless.value || fetchingContinuation) return
         if (queue.isEmpty() || index < queue.size - 3) return
         fetchingContinuation = true
         scope.launch {
             try {
                 val existing = queue.map { it.song.id }.toSet()
-                val candidates = queueCore.fetchContinuation(playbackContext, 20)
-                    .filter { it.id !in existing }
-                    .take(20)
-                queue.addAll(candidates.map { it.toQueueTrack() })
-                syncState()
+                val ctx = continuationContext()
+                val fetched = queueCore.fetchContinuation(ctx, 20, existing)
+                // Favorites loop: repeated ids are intended on the second pass; other contexts filter.
+                val candidates = (if (ctx is PlaybackContext.Favorites) fetched
+                    else fetched.filter { it.id !in existing }).take(20)
+                if (ctx is PlaybackContext.Favorites &&
+                    continuationContext() !is PlaybackContext.Favorites
+                ) return@launch
+                if (candidates.isNotEmpty()) {
+                    val wasAtEnd = index >= queue.lastIndex
+                    queue.addAll(candidates.map { it.toQueueTrack() })
+                    syncState()
+                    warmAhead()
+                    // The previous track ended while the refill was still in flight:
+                    // continue with the appended chunk instead of staying stopped.
+                    if (wasAtEnd && engine.isIdle) advance()
+                }
             } finally {
                 fetchingContinuation = false
             }
         }
     }
 
+    /** Сразу после старта куска волны просим следующий в фоне. */
+    private fun ensureWavePrefetch() {
+        val wave = playbackContext as? PlaybackContext.Wave ?: return
+        if (!_endless.value || queue.isEmpty()) return
+        val queueIds = queue.map { it.song.id }
+        scope.launch {
+            val offline = runCatching { queueCore.isOffline() }.getOrDefault(false)
+            val ready = wavePolicy.prefetchIfNeeded(wave, queueIds, offline) { ctx, exclude, chunk ->
+                queueCore.fetchContinuation(ctx, chunk, exclude)
+            }
+            if (ready) appendWaveBufferIfNeeded()
+        }
+    }
+
+    /** Подклеивает буфер у конца активного куска (≤3 трека до конца). */
+    private fun appendWaveBufferIfNeeded() {
+        if (playbackContext !is PlaybackContext.Wave || !_endless.value) return
+        if (queue.isEmpty()) return
+        if (!wavePolicy.hasBuffer()) {
+            if (index >= queue.lastIndex && engine.isIdle && !wavePolicy.isInFlight()) {
+                ensureWavePrefetch()
+            }
+            return
+        }
+        if (!wavePolicy.shouldAppend(queue.size, index)) return
+        val existing = queue.map { it.song.id }.toSet()
+        val songs = wavePolicy.takeBuffer(existing)
+        if (songs.isEmpty()) {
+            ensureWavePrefetch()
+            return
+        }
+        val generation = wavePolicy.currentGeneration()
+        scope.launch {
+            val tracks = songs.map { it.toQueueTrack() }
+            if (wavePolicy.currentGeneration() != generation || playbackContext !is PlaybackContext.Wave) {
+                return@launch
+            }
+            val wasAtEnd = index >= queue.lastIndex
+            queue.addAll(tracks)
+            syncState()
+            warmAhead()
+            if (wasAtEnd && engine.isIdle) advance()
+            ensureWavePrefetch()
+        }
+    }
+
     override fun play(songs: List<Song>, startIndex: Int, context: PlaybackContext?, contextLabel: String?, startPositionMs: Long) {
         scope.launch {
+            wavePolicy.reset()
             playbackContext = context
             _currentContext.value = context
             _contextLabel.value = contextLabel
+            // Wave is endless radio: starting it turns autoplay on by itself.
+            _endless.value = endlessAfterPlay(_endless.value, context)
             val playable = queueCore.filterForOffline(songs)
             if (playable.isEmpty()) {
                 if (songs.isNotEmpty()) println("TOAST: " + com.ozgen.navicloud.i18n.I18n.strings.playerOfflineNoDownloads)
@@ -297,6 +462,7 @@ class MpvPlayerController(
             queue.clear()
             queue.addAll(tracks)
             playAt(target, startMs = startPositionMs)
+            ensureWavePrefetch()
         }
     }
 
@@ -328,7 +494,9 @@ class MpvPlayerController(
                 pendingResumeMs = 0L
                 playAt(index, startMs = resume)
             } else {
-                engine.setPaused(!engine.isPaused)
+                val pause = !engine.isPaused
+                engine.setPaused(pause)
+                if (!pause && awaitingStart) loadedAtMs = nowMs()
             }
             syncState()
         }
@@ -428,9 +596,12 @@ class MpvPlayerController(
     private fun stopInternal() {
         cancelSleepTimer()
         engine.command("stop")
+        playbackGeneration++
+        wavePolicy.reset()
         queue.clear()
         index = -1
         trackActive = false
+        awaitingStart = false
         playbackContext = null
         _currentContext.value = null
         _contextLabel.value = null

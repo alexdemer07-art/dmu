@@ -25,8 +25,17 @@ sealed interface PlaybackContext {
     @Serializable data class Playlist(val playlistId: String) : PlaybackContext
     @Serializable data object AllSongs : PlaybackContext
     @Serializable data class Genre(val genre: String) : PlaybackContext
-    /** DMU wave: endless continuation asks the server for more, seeded by the last artist. */
-    @Serializable data class Wave(val seedArtistId: String? = null) : PlaybackContext
+    /** «Любимое»: endless-дозаправка продолжает и зацикливает только избранное. */
+    @Serializable data object Favorites : PlaybackContext
+    /**
+     * DMU wave: endless radio. `seedArtistId` — явное радио артиста, `seedTrackId` —
+     * «Волна по треку»; оба пустые — персональная волна. Контекст сохраняется на
+     * всё время сессии: дозаправка никогда не подменяет сид играющим артистом.
+     */
+    @Serializable data class Wave(
+        val seedArtistId: String? = null,
+        val seedTrackId: String? = null,
+    ) : PlaybackContext
 }
 
 enum class RepeatMode { OFF, ALL, ONE }
@@ -103,6 +112,12 @@ interface PlayerController {
     fun playNextByUid(uid: String)
 
     fun toggleShuffle()
+
+    /** Идемпотентно включает/выключает shuffle (для «Перемешать» радио артиста). */
+    fun setShuffle(enabled: Boolean) {
+        if (state.value.shuffle != enabled) toggleShuffle()
+    }
+
     fun cycleRepeat()
     fun toggleEndless()
 

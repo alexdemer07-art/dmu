@@ -34,21 +34,21 @@
   "homeGreetingAfternoon": {},
   "homeGreetingEvening": {},
   "homeServers": {},
-  "homeSeeAll": {},
-  "homeMixTitle": {},
-  "homeMixSubtitle": {
-    "params": [
-      "count:Int"
-    ]
-  },
-  "homeMixBadge": {},
-  "homeMixPlaylistComment": {},
-  "homeRadioSection": {},
-  "homeRadioChip": {},
   "homeWaveSection": {},
   "homeWaveChartHint": {},
-  "homeSimilarSection": {},
-  "homeRediscoverSection": {},
+  "homeNewReleasesTitle": {},
+  "homeEmpty": {},
+  "homeChartWorld": {},
+  "homeChartRussia": {},
+  "homeGenrePop": {},
+  "homeGenreElectronic": {},
+  "homeGenreHipHopRnb": {},
+  "homeGenreRockAlt": {},
+  "homeGenreAfroLatin": {},
+  "homeGenreJazzClassical": {},
+  "homeGenreChanson": {},
+  "homeGenreFolkAcoustic": {},
+  "homeGenreBlues": {},
   "homeArtistRadioLabel": {
     "params": [
       "name:String"
@@ -77,11 +77,9 @@
   "libraryTabPlaylists": {},
   "libraryTabAlbums": {},
   "libraryTabArtists": {},
-  "libraryTabSongs": {},
   "libraryTabFavorites": {},
   "libraryTabDownloads": {},
   "libraryCtxShuffleMix": {},
-  "libraryCtxAllSongs": {},
   "libraryTitle": {},
   "librarySearchHint": {},
   "libraryPlaylistSubtitle": {
@@ -221,6 +219,14 @@
   "songMenuRemoveFavorite": {},
   "songMenuAddFavorite": {},
   "songMenuInfo": {},
+  "songMenuWaveByTrack": {},
+  "songMenuWaveByTrackLoading": {},
+  "songMenuWaveByTrackFailed": {},
+  "songMenuWaveByTrackLabel": {
+    "params": [
+      "title:String"
+    ]
+  },
   "songMenuToastPlayNext": {},
   "songMenuToastAddedToQueue": {},
   "songMenuPlaylistsLoading": {},
@@ -420,6 +426,14 @@
   "dsettingsCloseToTraySubtitle": {},
   "dsettingsLicensesSubtitle": {},
   "trayShow": {},
+  "trayHiddenHint": {},
+  "waveEmptyTitle": {},
+  "waveEmptyBody": {},
+  "waveHeroSubtitle": {
+    "params": [
+      "count:Int"
+    ]
+  },
   "trayExit": {},
   "miniAlwaysOnTop": {},
   "miniVinylView": {},

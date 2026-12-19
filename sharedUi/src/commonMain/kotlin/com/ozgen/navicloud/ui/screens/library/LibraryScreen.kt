@@ -95,7 +95,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-enum class LibraryTab { PLAYLISTS, ALBUMS, ARTISTS, SONGS, FAVORITES }
+enum class LibraryTab { PLAYLISTS, ALBUMS, ARTISTS, FAVORITES }
 
 @Composable
 private fun LibraryTab.label(): String {
@@ -104,12 +104,9 @@ private fun LibraryTab.label(): String {
         LibraryTab.PLAYLISTS -> s.libraryTabPlaylists
         LibraryTab.ALBUMS -> s.libraryTabAlbums
         LibraryTab.ARTISTS -> s.libraryTabArtists
-        LibraryTab.SONGS -> s.libraryTabSongs
         LibraryTab.FAVORITES -> s.libraryTabFavorites
     }
 }
-
-private const val SONGS_PAGE = 200
 
 data class LibraryUiState(
     val tab: LibraryTab = LibraryTab.PLAYLISTS,
@@ -118,9 +115,6 @@ data class LibraryUiState(
     val playlists: List<Playlist> = emptyList(),
     val albums: List<Album> = emptyList(),
     val artists: List<Artist> = emptyList(),
-    val songs: List<Song> = emptyList(),
-    val songsEndReached: Boolean = false,
-    val songsLoadingMore: Boolean = false,
     val starred: SearchResult? = null,
     val downloadsGrouped: Boolean = true,
     val albumsByRecent: Boolean = false,
@@ -208,35 +202,10 @@ class LibraryViewModel(
                         }
                     )
                     LibraryTab.ARTISTS -> _state.value = _state.value.copy(artists = repo.artists(force))
-                    LibraryTab.SONGS -> {
-                        val first = repo.allSongs(offset = 0, size = SONGS_PAGE, force = force).distinctBy { it.id }
-                        _state.value = _state.value.copy(
-                            songs = first,
-                            songsEndReached = first.size < SONGS_PAGE,
-                        )
-                    }
                     LibraryTab.FAVORITES -> _state.value = _state.value.copy(starred = repo.starred(force))
                 }
             }
             _state.value = _state.value.copy(loading = false)
-        }
-    }
-
-    fun loadMoreSongs() {
-        val s = _state.value
-        if (s.songsLoadingMore || s.songsEndReached || s.tab != LibraryTab.SONGS) return
-        _state.value = s.copy(songsLoadingMore = true)
-        viewModelScope.launch {
-            runCatching { repo.allSongs(offset = _state.value.songs.size, size = SONGS_PAGE) }
-                .onSuccess { page ->
-                    // Server pages can overlap; duplicate ids crash LazyColumn keys
-                    _state.value = _state.value.copy(
-                        songs = (_state.value.songs + page).distinctBy { it.id },
-                        songsEndReached = page.size < SONGS_PAGE,
-                        songsLoadingMore = false,
-                    )
-                }
-                .onFailure { _state.value = _state.value.copy(songsLoadingMore = false) }
         }
     }
 
@@ -256,7 +225,7 @@ class LibraryViewModel(
             offline -> {
                 val dl = downloads.value
                 if (dl.isNotEmpty()) {
-                    player.play(dl.shuffled(), context = PlaybackContext.AllSongs, contextLabel = I18n.strings.libraryTabFavorites)
+                    player.play(dl.shuffled(), context = PlaybackContext.Favorites, contextLabel = I18n.strings.libraryTabFavorites)
                 }
             }
             tab == LibraryTab.FAVORITES -> {
@@ -264,7 +233,9 @@ class LibraryViewModel(
                     val favs = _state.value.starred?.songs
                         ?: runCatching { repo.starred().songs }.getOrDefault(emptyList())
                     if (favs.isNotEmpty()) {
-                        player.play(favs.shuffled(), context = PlaybackContext.AllSongs, contextLabel = I18n.strings.libraryTabFavorites)
+                        // Порядок перемешивает штатный shuffleMode плеера, а не список:
+                        // очередь остаётся списком избранного, и дозаправка идёт по нему же.
+                        player.play(favs, context = PlaybackContext.Favorites, contextLabel = I18n.strings.libraryTabFavorites)
                     }
                 }
             }
@@ -289,6 +260,21 @@ class LibraryViewModel(
 
     fun playSongs(songs: List<Song>, index: Int, context: PlaybackContext? = null, label: String? = null) =
         player.play(songs, index, context, label)
+
+    /**
+     * «Любимое»: очередь — весь плоский список избранного (с учётом поиска),
+     * старт с нажатого. Группировка по альбомам — только представление.
+     */
+    fun playFavorites(items: List<Song>, song: Song) {
+        if (items.isEmpty()) return
+        val start = items.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        player.play(
+            items,
+            start,
+            context = PlaybackContext.Favorites,
+            contextLabel = I18n.strings.libraryTabFavorites,
+        )
+    }
     fun removeDownload(songId: String) = viewModelScope.launch { downloadRepo.delete(songId) }
 }
 
@@ -571,33 +557,6 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                         }
                     }
                 }
-                LibraryTab.SONGS -> {
-                    val items = remember(state.songs, q) {
-                        if (q.isEmpty()) state.songs
-                        else state.songs.filter { it.title.contains(q, true) || it.artist?.contains(q, true) == true }
-                    }
-                    val listState: LazyListState = rememberLazyListState()
-                    SyncFabExpansion(listState, fabExpanded)
-                    // Load next page as the user approaches the end (only meaningful unfiltered)
-                    LaunchedEffect(listState, state.songs.size) {
-                        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-                            .collect { last ->
-                                if (q.isEmpty() && last >= state.songs.size - 30) vm.loadMoreSongs()
-                            }
-                    }
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
-                        items(items.size, key = { items[it].id }, contentType = { "song" }) { i ->
-                            SongItem(items[i], onClick = { vm.playSongs(items, i, PlaybackContext.AllSongs, strings.libraryCtxAllSongs) })
-                        }
-                        if (state.songsLoadingMore) {
-                            item(key = "loading-more") {
-                                LinearProgressIndicator(
-                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                                )
-                            }
-                        }
-                    }
-                }
                 LibraryTab.FAVORITES -> {
                     // Одна вкладка вместо «Любимое» + «Скачанное»: любимое и есть
                     // скачанное (лайк → загрузка), а расхождение видно зелёной
@@ -661,7 +620,7 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                                 items(songs.size, key = { "g-${songs[it].id}" }, contentType = { "song" }) { i ->
                                     SongItem(
                                         songs[i],
-                                        onClick = { vm.playSongs(songs, i) },
+                                        onClick = { vm.playFavorites(items, songs[i]) },
                                         downloaded = songs[i].id in onDevice,
                                     )
                                 }
@@ -670,7 +629,7 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                             items(items.size, key = { items[it].id }, contentType = { "song" }) { i ->
                                 SongItem(
                                     items[i],
-                                    onClick = { vm.playSongs(items, i) },
+                                    onClick = { vm.playFavorites(items, items[i]) },
                                     downloaded = items[i].id in onDevice,
                                 )
                             }

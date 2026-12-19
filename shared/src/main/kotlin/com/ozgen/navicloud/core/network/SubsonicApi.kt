@@ -134,13 +134,16 @@ interface SubsonicApi {
     ): SubsonicEnvelope
 
     /**
-     * DMU "wave": server-side heuristics over likes and plays. No `seed` = personal wave,
-     * `seed` = continue from that artist (endless radio refill).
+     * DMU "wave": server-side heuristics over likes and plays. No seed = personal wave,
+     * `seed` = explicit artist radio, `seed_track` = "wave by track"; `exclude` keeps the
+     * next chunk from repeating ids already in the queue.
      */
     @GET("wave")
     suspend fun getWave(
-        @Query("count") count: Int = 30,
+        @Query("count") count: Int = 50,
         @Query("seed") seedArtistId: String? = null,
+        @Query("seed_track") seedTrackId: String? = null,
+        @Query("exclude") exclude: String? = null,
     ): SubsonicEnvelope
 
     /** DMU extension: pre-resolve the sources of the next tracks so transitions are instant. */

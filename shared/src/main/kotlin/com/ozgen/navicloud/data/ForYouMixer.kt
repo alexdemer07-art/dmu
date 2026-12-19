@@ -73,15 +73,6 @@ object ForYouMixer {
     }
 }
 
-/** Günlük mix'in cache gövdesi — 12 saatten eskiyse yeniden üretilir. */
-@Serializable
-data class DailyMix(
-    val day: String,
-    val songs: List<Song>,
-    /** Epoch ms, когда мик был собран. Старые кэши без поля = 0 = несвежий. */
-    val builtAt: Long = 0,
-)
-
 /** DMU "wave" ilk paketi — mix ile aynı kadans: 12 saat ve каждый запуск. */
 /** seed по умолчанию null: старые записи кэша (без поля) читаются без миграции. */
 @Serializable
@@ -92,9 +83,4 @@ data class DailyWave(
     val builtAt: Long = 0,
 )
 
-/** Materyalize durumunun cache gövdesi ("foryou:mixstate" anahtarı). */
-@Serializable
-data class MixState(val playlistId: String? = null, val attemptDay: String? = null)
 
-/** Materyalize sonucu — log/doğrulama için (masaüstünde ekran yerine log okunur). */
-enum class MixResult { WRITTEN, SKIPPED_TODAY, SKIPPED_OFFLINE, SKIPPED_EMPTY, FAILED }

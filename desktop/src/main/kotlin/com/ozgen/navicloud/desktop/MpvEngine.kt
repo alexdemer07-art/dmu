@@ -29,7 +29,22 @@ private interface LibC : Library {
     fun setlocale(category: Int, locale: String): String?
 }
 
-class MpvEngine {
+/** The audio backend commands [MpvPlayerController] needs; a fake runs playback rules offline. */
+interface AudioEngine {
+    val positionSec: Double
+    val durationSec: Double
+    val isPaused: Boolean
+    val isIdle: Boolean
+    var volume: Int
+
+    fun command(vararg args: String): Int
+    fun play(url: String): Boolean
+    fun setMediaTitle(title: String)
+    fun setPaused(paused: Boolean)
+    fun seekTo(seconds: Double)
+}
+
+class MpvEngine : AudioEngine {
     private val lib: LibMpv
     private val ctx: Pointer
 
@@ -78,23 +93,25 @@ class MpvEngine {
         }?.absolutePath
     }
 
-    fun command(vararg args: String): Int = lib.mpv_command(ctx, StringArray(args))
+    override fun command(vararg args: String): Int = lib.mpv_command(ctx, StringArray(args))
 
-    fun play(url: String) {
-        command("loadfile", url)
+    override fun play(url: String): Boolean {
+        val result = command("loadfile", url)
+        if (result < 0) return false
         setPaused(false)
+        return true
     }
 
     /** Ses sunucusundaki akış başlığı (vars: "<url> - mpv") — parça bilgisiyle ezilir. */
-    fun setMediaTitle(title: String) {
+    override fun setMediaTitle(title: String) {
         lib.mpv_set_property_string(ctx, "force-media-title", title)
     }
 
-    fun setPaused(paused: Boolean) {
+    override fun setPaused(paused: Boolean) {
         lib.mpv_set_property_string(ctx, "pause", if (paused) "yes" else "no")
     }
 
-    fun seekTo(seconds: Double) {
+    override fun seekTo(seconds: Double) {
         command("seek", seconds.toString(), "absolute")
     }
 
@@ -113,17 +130,17 @@ class MpvEngine {
         return s
     }
 
-    val positionSec: Double get() = prop("time-pos")?.toDoubleOrNull() ?: 0.0
-    val durationSec: Double get() = prop("duration")?.toDoubleOrNull() ?: 0.0
-    val isPaused: Boolean get() = prop("pause") == "yes"
+    override val positionSec: Double get() = prop("time-pos")?.toDoubleOrNull() ?: 0.0
+    override val durationSec: Double get() = prop("duration")?.toDoubleOrNull() ?: 0.0
+    override val isPaused: Boolean get() = prop("pause") == "yes"
 
     /** 0-100 arası ses seviyesi (mpv 'volume' özelliği). */
-    var volume: Int
+    override var volume: Int
         get() = prop("volume")?.toDoubleOrNull()?.toInt() ?: 100
         set(value) {
             lib.mpv_set_property_string(ctx, "volume", value.coerceIn(0, 130).toString())
         }
-    val isIdle: Boolean get() = prop("idle-active") == "yes"
+    override val isIdle: Boolean get() = prop("idle-active") == "yes"
 
     /** Codec rozeti benzeri bilgi: örn. "flac 44100Hz stereo". */
     val audioParams: String?

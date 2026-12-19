@@ -52,15 +52,9 @@ private class DesktopDeps(
 
 /** Uygulama/tepsi ikonu: mor→indigo gradyan yuvarlak kare + beyaz bulut + mor play. */
 private val NaviCloudIconPainter: Painter by lazy {
-    val bytes = Thread.currentThread().contextClassLoader
-        ?.getResourceAsStream("/navicloud-icon.png")?.use { it.readBytes() }
-    if (bytes != null) {
-        androidx.compose.ui.graphics.painter.BitmapPainter(
-            org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap(),
-        )
-    } else {
-        androidx.compose.ui.graphics.painter.ColorPainter(Color(0xFFFF8A1E))
-    }
+    appImage("navicloud-icon.png")?.let {
+        androidx.compose.ui.graphics.painter.BitmapPainter(it.toComposeImageBitmap())
+    } ?: androidx.compose.ui.graphics.painter.ColorPainter(Color(0xFFFF8A1E))
 }
 
 /**
@@ -68,15 +62,9 @@ private val NaviCloudIconPainter: Painter by lazy {
  * иконка в 16 px выглядела оранжевым квадратом — в трее её не используем.
  */
 private val TrayIconPainter: Painter by lazy {
-    val bytes = Thread.currentThread().contextClassLoader
-        ?.getResourceAsStream("/navicloud-tray.png")?.use { it.readBytes() }
-    if (bytes != null) {
-        androidx.compose.ui.graphics.painter.BitmapPainter(
-            org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap(),
-        )
-    } else {
-        NaviCloudIconPainter
-    }
+    appImage("navicloud-tray.png")?.let {
+        androidx.compose.ui.graphics.painter.BitmapPainter(it.toComposeImageBitmap())
+    } ?: NaviCloudIconPainter
 }
 
 /** NaviCloud Desktop: paylaşılan UI + libmpv ses motoru. */
@@ -278,6 +266,10 @@ private fun runApp() = application {
     var miniOpen by remember { mutableStateOf(false) }
     // Трей-меню рисуем сами: системный Win32-popup не подчиняется теме.
     var trayMenuAt by remember { mutableStateOf<java.awt.Point?>(null) }
+    // Значок трея живёт на этом уровне: он нужен и в onCloseRequest (подсказка
+    // «свёрнуто в трей»), а не только внутри эффекта его создания.
+    var trayIcon by remember { mutableStateOf<java.awt.TrayIcon?>(null) }
+    var trayHintShown by remember { mutableStateOf(false) }
     // Mini pencere durumu (konum + varyant) tek kaynaktan — motordan bağımsız
     val miniModel = remember { MiniWindowModel() }
     val windowState = rememberWindowState(size = DpSize(1280.dp, 800.dp))
@@ -348,20 +340,19 @@ private fun runApp() = application {
         // системное меню правой кнопки перекрасить нельзя. Здесь оба клика
         // открывают наше меню в теме приложения, значок — отдельный трей-PNG
         // (полноразмерная иконка в 16 px выглядела оранжевым квадратом).
-        var trayIcon by remember { mutableStateOf<java.awt.TrayIcon?>(null) }
         DisposableEffect(Unit) {
             val supported = java.awt.SystemTray.isSupported()
-            val image = runCatching {
-                Thread.currentThread().contextClassLoader
-                    ?.getResourceAsStream("/navicloud-tray.png")
-                    ?.use { javax.imageio.ImageIO.read(it) }
-                    ?.getScaledInstance(16, 16, java.awt.Image.SCALE_SMOOTH)
-            }.getOrNull()
-            if (!supported || image == null) {
+            val source = appImage("navicloud-tray.png")
+            if (!supported || source == null) {
+                // Молча не пропускаем: раньше именно этот путь и оставлял приложение
+                // без значка вообще (classpath-путь со слэшем не находился).
+                System.err.println("DMU tray: supported=$supported icon=${source != null}")
                 onDispose { }
             } else {
                 val systemTray = java.awt.SystemTray.getSystemTray()
-                val icon = java.awt.TrayIcon(image, "DMU")
+                val traySize = systemTray.trayIconSize
+                val side = traySize?.width?.takeIf { it > 0 } ?: 16
+                val icon = java.awt.TrayIcon(scaleIcon(source, side), "DMU")
                 icon.isImageAutoSize = true
                 icon.addMouseListener(
                     object : java.awt.event.MouseAdapter() {
@@ -379,6 +370,7 @@ private fun runApp() = application {
                     },
                 )
                 runCatching { systemTray.add(icon) }
+                    .onFailure { System.err.println("DMU tray: add failed: $it") }
                 trayIcon = icon
                 onDispose {
                     runCatching { systemTray.remove(icon) }
@@ -416,6 +408,20 @@ private fun runApp() = application {
             // kapalıysa mDNS goodbye + tam çıkış
             if (DesktopPrefs.closeToTray) {
                 windowVisible = false
+                // Windows 11 держит новые значки в переполнении трея («^»). Без
+                // подсказки окно просто исчезает, и его ищут по всей панели.
+                if (!trayHintShown) {
+                    trayIcon?.let { icon ->
+                        trayHintShown = true
+                        runCatching {
+                            icon.displayMessage(
+                                com.ozgen.navicloud.AppInfo.NAME,
+                                strings.trayHiddenHint,
+                                java.awt.TrayIcon.MessageType.INFO,
+                            )
+                        }
+                    }
+                }
             } else {
                 deps.rcManager.stop()
                 exitApplication()

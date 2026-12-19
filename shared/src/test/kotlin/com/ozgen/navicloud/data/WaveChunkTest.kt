@@ -1,0 +1,188 @@
+package com.ozgen.navicloud.data
+
+import com.ozgen.navicloud.core.model.Server
+import com.ozgen.navicloud.core.network.SubsonicClient
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Контракт API волны на клиенте: кусок по 50, `seed_track`, `exclude` и
+ * свежая загрузка сразу в сеть, мимо дневного кэша `foryou:wave`.
+ */
+class WaveChunkTest {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+        explicitNulls = false
+    }
+
+    @Test
+    fun `chunk sends count 50 seed_track and exclude without touching daily cache`() = runBlocking {
+        val h = Harness(listOf(okWave("tr_1", "tr_2"), okWave("tr_3")))
+        val wave = h.repo.waveChunk(
+            seedTrackId = "tr_777",
+            excludeIds = listOf("tr_1", "tr_2", " ", "tr_1"),
+        )
+
+        assertEquals(listOf("tr_1", "tr_2"), wave.songs.map { it.id })
+        val request = h.requests.single()
+        assertEquals("/rest/wave", request.url.encodedPath)
+        assertEquals("50", request.url.queryParameter("count"))
+        assertEquals("tr_777", request.url.queryParameter("seed_track"))
+        assertNull(request.url.queryParameter("seed"))
+        assertEquals("tr_1,tr_2", request.url.queryParameter("exclude"))
+        assertTrue(h.cache.gets.none { it.contains("foryou:wave") }, "кэш волны не читается")
+        assertTrue(h.cache.puts.none { it.contains("foryou:wave") }, "кэш волны не пишется")
+    }
+
+    @Test
+    fun `chunk always fetches fresh and does not overwrite daily cache`() = runBlocking {
+        val h = Harness(listOf(okWave("tr_1"), okWave("tr_2")))
+        val first = h.repo.wave(force = true)
+        assertEquals(listOf("tr_1"), first.songs.map { it.id })
+        assertEquals("50", h.requests[0].url.queryParameter("count"))
+        assertEquals(1, h.cache.puts.count { it.contains("foryou:wave") })
+
+        val chunk = h.repo.waveChunk()
+        assertEquals(listOf("tr_2"), chunk.songs.map { it.id })
+        assertEquals(2, h.requests.size)
+        assertEquals(1, h.cache.puts.count { it.contains("foryou:wave") })
+        assertEquals(1, h.cache.gets.count { it.contains("foryou:wave") })
+        assertNull(h.requests[1].url.queryParameter("seed_track"))
+        assertNull(h.requests[1].url.queryParameter("exclude"))
+    }
+
+    @Test
+    fun `explicit seed_artist still bypasses daily cache and sends seed`() = runBlocking {
+        val h = Harness(listOf(okWave("tr_9")))
+        val wave = h.repo.wave(count = 30, seedArtistId = "ar_99")
+
+        assertEquals(listOf("tr_9"), wave.songs.map { it.id })
+        val request = h.requests.single()
+        assertEquals("30", request.url.queryParameter("count"))
+        assertEquals("ar_99", request.url.queryParameter("seed"))
+        assertNull(request.url.queryParameter("seed_track"))
+        assertTrue(h.cache.puts.none { it.contains("foryou:wave") })
+    }
+
+    @Test
+    fun `failed server degrades to empty wave instead of throwing`() = runBlocking {
+        val h = Harness(
+            listOf(
+                """{"subsonic-response":{"status":"failed","error":{"code":0,"message":"Deezer unavailable"}}}""",
+            ),
+        )
+        val wave = h.repo.waveChunk(seedTrackId = "tr_777")
+        assertTrue(wave.songs.isEmpty())
+        assertNull(wave.seed)
+    }
+
+    @Test
+    fun `formatWaveExclude strips blanks dedupes and keeps the tail`() {
+        assertNull(formatWaveExclude(emptyList()))
+        assertNull(formatWaveExclude(listOf("", "  ")))
+        assertEquals("tr_1,tr_2", formatWaveExclude(listOf("tr_1", " ", "tr_2", "tr_1")))
+        assertEquals("3,4", formatWaveExclude(listOf("1", "2", "3", "4"), limit = 2))
+    }
+
+    private fun okWave(vararg ids: String): String {
+        val songs = ids.joinToString(",") { """{"id":"$it","title":"Song $it"}""" }
+        return """{"subsonic-response":{"status":"ok","wave":{"song":[$songs],""" +
+            """"seed":{"mode":"history","artists":[],"chart_used":false,"tags":["Rock & Alternative"]}}}}"""
+    }
+
+    private inner class Harness(responses: List<String>) {
+        val requests = mutableListOf<Request>()
+        val cache = FakeCache()
+        private val queue = ArrayDeque(responses)
+        val repo: MusicRepository
+
+        init {
+            val server = Server(1, "test", "http://localhost", "user", "pass")
+            val client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    requests += request
+                    val body = queue.removeFirstOrNull()
+                        ?: error("unexpected request: ${request.url}")
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build()
+            val subsonic = SubsonicClient(server, client, json)
+            val servers = object : ServerSource {
+                override val servers: Flow<List<Server>> = flowOf(listOf(server))
+                override val activeServer: Flow<Server?> = flowOf(server)
+                override suspend fun activeClient(): SubsonicClient = subsonic
+                override fun clientFor(server: Server): SubsonicClient = subsonic
+                override suspend fun addServer(
+                    name: String,
+                    baseUrl: String,
+                    username: String,
+                    password: String,
+                ): Long = 1L
+
+                override suspend fun setActive(id: Long) = Unit
+                override suspend fun removeServer(id: Long) = Unit
+            }
+            val offline = object : OfflineModeSource {
+                override val offlineMode: Flow<Boolean> = flowOf(false)
+            }
+            val lyrics = object : LyricsSettings {
+                override val internetLyricsEnabled: Flow<Boolean> = flowOf(false)
+            }
+            repo = MusicRepository(
+                servers = servers,
+                cache = cache,
+                json = json,
+                offline = offline,
+                okHttp = client,
+                lyricsSettings = lyrics,
+            )
+        }
+    }
+
+    private class FakeCache : ApiCacheStore {
+        val entries = mutableMapOf<String, CachedEntry>()
+        val gets = mutableListOf<String>()
+        val puts = mutableListOf<String>()
+
+        override suspend fun get(key: String): CachedEntry? {
+            gets += key
+            return entries[key]
+        }
+
+        override suspend fun put(entry: CachedEntry) {
+            puts += entry.key
+            entries[entry.key] = entry
+        }
+
+        override suspend fun deleteByPrefix(prefix: String) {
+            entries.keys.filter { it.startsWith(prefix) }.forEach { entries.remove(it) }
+        }
+
+        override suspend fun clear() {
+            entries.clear()
+        }
+
+        override suspend fun sizeBytes(): Long = 0L
+    }
+}

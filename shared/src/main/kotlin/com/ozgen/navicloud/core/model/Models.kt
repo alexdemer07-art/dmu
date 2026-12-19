@@ -103,3 +103,12 @@ enum class HomeSectionType(val subsonicType: String, val title: String) {
 
 @Serializable
 data class HomeSection(val type: HomeSectionType, val albums: List<Album>)
+
+/** Полка Главной: `key` — стабильный идентификатор (`new_releases`, `genre:...`, `chart:...`). */
+data class HomeShelf(
+    val key: String,
+    val kind: String,
+    val genre: String?,
+    val title: String,
+    val songs: List<Song>,
+)

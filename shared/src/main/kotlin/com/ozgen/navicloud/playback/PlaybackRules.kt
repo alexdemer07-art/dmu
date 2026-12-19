@@ -1,0 +1,56 @@
+package com.ozgen.navicloud.playback
+
+import com.ozgen.navicloud.data.WAVE_WARM_AHEAD
+
+/**
+ * DMU wave is endless radio by definition: starting it turns autoplay on, so the
+ * queue refills instead of stopping after the first chunk. For every other
+ * context the user's current autoplay setting is left untouched.
+ */
+fun endlessAfterPlay(previous: Boolean, context: PlaybackContext?): Boolean =
+    previous || context is PlaybackContext.Wave
+
+/**
+ * Continuation keeps the same context: personal wave stays personal, "wave by
+ * track" stays around its seed track, artist radio stays around its artist.
+ * `currentArtistId` больше не подменяет сид — дрейф по жанрам был багом.
+ */
+@Suppress("UNUSED_PARAMETER")
+fun PlaybackContext?.continuationFor(currentArtistId: String?): PlaybackContext? = this
+
+/** Контекст «радио артиста»: волна с сидом артиста, дозаправка держит тот же сид. */
+fun artistRadioContext(artistId: String): PlaybackContext.Wave =
+    PlaybackContext.Wave(seedArtistId = artistId)
+
+/**
+ * Автозапуск волны при входе на вкладку: стартуем только после успешной
+ * загрузки непустого потока и только один раз. Если текущий контекст — Wave
+ * и трек уже выбран (играет или поставлен на ручную паузу), не трогаем плеер.
+ */
+fun shouldAutoStartWave(
+    loaded: Boolean,
+    hasSongs: Boolean,
+    autoStarted: Boolean,
+    currentContext: PlaybackContext?,
+    hasCurrentTrack: Boolean,
+): Boolean = loaded && hasSongs && !autoStarted &&
+    !(currentContext is PlaybackContext.Wave && hasCurrentTrack)
+
+/**
+ * Track ids the server should pre-resolve for the next tracks in the queue.
+ * Skips the currently playing track, caps the look-ahead at [ahead] and drops
+ * blanks/duplicates so a refilled chunk is warmed in one request.
+ */
+fun warmAheadIds(
+    queueIds: List<String>,
+    currentIndex: Int,
+    ahead: Int = WAVE_WARM_AHEAD,
+): List<String> {
+    if (ahead <= 0) return emptyList()
+    val start = (currentIndex + 1).coerceAtLeast(0)
+    if (start >= queueIds.size) return emptyList()
+    val end = minOf(queueIds.size, start + ahead)
+    return queueIds.subList(start, end)
+        .filter { it.isNotBlank() }
+        .distinct()
+}

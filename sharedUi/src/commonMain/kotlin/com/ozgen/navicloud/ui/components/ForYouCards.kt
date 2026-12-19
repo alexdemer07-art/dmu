@@ -70,15 +70,14 @@ private fun MixCollage(covers: List<String?>, modifier: Modifier = Modifier) {
 }
 
 /**
- * Geniş ekran (masaüstü/tablet) Mix biçimi: ince, tek-satır, boydan-boya kart.
- * Sol kolaj küçük görsel, ortada başlık + alt bilgi, sağda büyük Play. Kart tıklanınca
- * (onOpen) kalıcı playlist'e gider, Play doğrudan çalar.
+ * Волна в широком виде: та же геометрия, что у микса, но включает не плейлист,
+ * а бесконечное радио. Теги seed'а (rock, russian, electronic) — нижней строкой.
  */
 @Composable
-fun MixHeroStrip(
+fun WaveHeroStrip(
     songs: List<Song>,
+    tags: String?,
     onPlay: () -> Unit,
-    onOpen: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -93,8 +92,7 @@ fun MixHeroStrip(
                     0f to MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                     1f to MaterialTheme.colorScheme.surfaceContainerHigh,
                 ),
-            )
-            .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
+            ),
     ) {
         Row(
             Modifier.fillMaxSize().padding(start = 10.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
@@ -104,26 +102,28 @@ fun MixHeroStrip(
             MixCollage(covers, Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)))
             Column(Modifier.weight(1f)) {
                 Text(
-                    strings.homeMixTitle,
+                    strings.homeWaveSection,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    strings.homeMixSubtitle(songs.size),
+                    strings.waveHeroSubtitle(songs.size),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    strings.homeMixBadge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (!tags.isNullOrBlank()) {
+                    Text(
+                        tags,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             FilledIconButton(
                 onClick = onPlay,
@@ -138,19 +138,18 @@ fun MixHeroStrip(
     }
 }
 
-/** Telefon Mix biçimi: 2x2 kolaj + scrim + büyük Play + rozet (tek baskın eleman, tam genişlik). */
+/** Волна на телефоне: 2x2 коллаж + scrim + один Play. Плитки треков не нужны — это станция. */
 @Composable
-fun MixHeroCard(
+fun WaveHeroCard(
     songs: List<Song>,
+    tags: String?,
     onPlay: () -> Unit,
-    onBadgeClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
     val covers = songs.mapNotNull { it.coverArt }.distinct().take(4)
     Box(modifier.clip(RoundedCornerShape(16.dp))) {
         MixCollage(covers, Modifier.fillMaxSize())
-        // Dikey scrim: metinler her kolajda okunsun
         Box(
             Modifier
                 .fillMaxSize()
@@ -171,13 +170,13 @@ fun MixHeroCard(
             Row(verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        strings.homeMixTitle,
+                        strings.homeWaveSection,
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
                     Text(
-                        strings.homeMixSubtitle(songs.size),
+                        strings.waveHeroSubtitle(songs.size),
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White.copy(alpha = 0.85f),
                     )
@@ -192,174 +191,16 @@ fun MixHeroCard(
                     Icon(Icons.Rounded.PlayArrow, contentDescription = strings.commonPlay, modifier = Modifier.size(32.dp))
                 }
             }
-            Text(
-                strings.homeMixBadge,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.7f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .padding(top = 10.dp)
-                    .then(if (onBadgeClick != null) Modifier.clickable(onClick = onBadgeClick) else Modifier),
-            )
-        }
-    }
-}
-
-/** Sanatçı radyosu kartı: kapak ya da harf monogramı + RADYO chip'i + morph'lu play/spinner. */
-@Composable
-fun RadioCard(
-    artist: Artist,
-    busy: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val strings = LocalStrings.current
-    Box(
-        modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = !busy, onClick = onClick),
-    ) {
-        if (artist.coverArt != null) {
-            Artwork(artist.coverArt, sizePx = 400, cornerRadius = 0.dp, modifier = Modifier.fillMaxSize())
-        } else {
-            // Monogram: foto bağımlılığı yok (Spotify agent bilinçli olarak kullanılmıyor)
-            Box(
-                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
+            if (!tags.isNullOrBlank()) {
                 Text(
-                    artist.name.firstOrNull()?.uppercase() ?: "♪",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    tags,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 10.dp),
                 )
             }
-        }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = 0.35f),
-                        0.35f to Color.Transparent,
-                        0.6f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.8f),
-                    ),
-                ),
-        )
-        // Albüm kartıyla karışmasın: sol üstte ayrıştırıcı kimlik
-        Row(
-            Modifier
-                .align(Alignment.TopStart)
-                .padding(8.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = 0.45f))
-                .padding(horizontal = 6.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                Icons.Rounded.Sensors,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(strings.homeRadioChip, style = MaterialTheme.typography.labelSmall, color = Color.White)
-        }
-        Text(
-            artist.name,
-            style = MaterialTheme.typography.titleSmall,
-            color = Color.White,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 10.dp, end = 48.dp, bottom = 10.dp),
-        )
-        // Play → spinner morph'u: Last.fm 1-3 sn sürer, ani değişim "çiğ" olurdu
-        Box(
-            Modifier
-                .align(Alignment.BottomEnd)
-                .padding(8.dp)
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
-            contentAlignment = Alignment.Center,
-        ) {
-            Crossfade(targetState = busy, label = "radioBusy") { isBusy ->
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                } else {
-                    Icon(
-                        Icons.Rounded.PlayArrow,
-                        contentDescription = strings.commonPlay,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** DMU "wave" kartı: kapak + parça + sanatçı. Dokunuş o parçadan başlatır. */
-@Composable
-fun WaveCard(
-    song: Song,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val strings = LocalStrings.current
-    Box(
-        modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Artwork(song.coverArt, sizePx = 400, cornerRadius = 0.dp, modifier = Modifier.fillMaxSize())
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.45f to Color.Black.copy(alpha = 0.2f),
-                        1f to Color.Black.copy(alpha = 0.82f),
-                    ),
-                ),
-        )
-        Icon(
-            Icons.Rounded.PlayArrow,
-            contentDescription = strings.commonPlay,
-            tint = Color.White,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .size(20.dp),
-        )
-        Column(
-            Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(10.dp),
-        ) {
-            Text(
-                song.title,
-                style = MaterialTheme.typography.titleSmall,
-                color = Color.White,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                song.artist.orEmpty(),
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.75f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

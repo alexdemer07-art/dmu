@@ -48,6 +48,23 @@ interface QueueStateStore {
 }
 
 /**
+ * «Любимое»: следующие избранные треки, которых ещё нет в очереди; когда все
+ * избранные уже в очереди — начинаем список заново с верха (цикл по библиотеке,
+ * без ухода в случайный каталог).
+ */
+fun favoritesContinuation(
+    favorites: List<Song>,
+    excludeIds: Collection<String>,
+    chunk: Int,
+): List<Song> {
+    if (chunk <= 0 || favorites.isEmpty()) return emptyList()
+    val unique = favorites.distinctBy { it.id }
+    val exclude = excludeIds.toSet()
+    val fresh = unique.filter { it.id !in exclude }
+    return (if (fresh.isNotEmpty()) fresh else unique).take(chunk)
+}
+
+/**
  * Navidrome scrobble kuralı: doğal bitiş HER ZAMAN submission; erken
  * geçişte sürenin yarısı ya da 4 dakika (hangisi önce) çalındıysa submission.
  */
@@ -60,14 +77,14 @@ class QueueCore(
     private val offline: OfflineModeSource,
     private val store: QueueStateStore,
     private val json: Json,
-) {
-    suspend fun isOffline(): Boolean = offline.offlineMode.first()
+) : PlaybackQueue {
+    override suspend fun isOffline(): Boolean = offline.offlineMode.first()
 
     /**
      * Pre-resolves the tracks the listener will hear next (server `/rest/warm`).
      * A cold source lookup costs 4-13 s of silence between tracks; from cache it is ~10 ms.
      */
-    suspend fun warm(ids: List<String>) {
+    override suspend fun warm(ids: List<String>) {
         if (ids.isEmpty()) return
         runCatching { music.warm(ids) }
     }
@@ -76,7 +93,7 @@ class QueueCore(
      * Offline modda yalnız indirilenler çalınır. Boş dönerse çağıran
      * kullanıcıya söyler (platform bildirimi player tarafında).
      */
-    suspend fun filterForOffline(songs: List<Song>): List<Song> {
+    override suspend fun filterForOffline(songs: List<Song>): List<Song> {
         if (!isOffline()) return songs
         val ids = downloads.downloadedIds.first().toSet()
         return songs.filter { it.id in ids }
@@ -86,7 +103,11 @@ class QueueCore(
      * Endless devamı: bağlama göre yeni şarkılar. Offline'da ASLA sunucuya
      * gitmez; sadece indirilenlerden besler (tükenince boş döner → durur).
      */
-    suspend fun fetchContinuation(context: PlaybackContext?, chunk: Int = 20): List<Song> =
+    override suspend fun fetchContinuation(
+        context: PlaybackContext?,
+        chunk: Int,
+        excludeIds: Collection<String>,
+    ): List<Song> =
         runCatching {
             if (isOffline()) {
                 return@runCatching downloads.allDownloadedSongs().shuffled()
@@ -107,12 +128,17 @@ class QueueCore(
                 is PlaybackContext.Artist ->
                     music.similarSongs(context.artistId, chunk)
                         .ifEmpty { music.randomSongs(chunk) }
-                // DMU wave: keep the stream going from the last artist, then from personal history.
-                is PlaybackContext.Wave -> {
-                    val fromSeed = music.wave(chunk, seedArtistId = context.seedArtistId).songs
-                    if (fromSeed.isNotEmpty()) fromSeed
-                    else music.wave(chunk).songs.ifEmpty { music.randomSongs(chunk) }
-                }
+                // DMU wave: always a fresh chunk of the SAME context (personal /
+                // artist radio / wave by track), never reseeded by the playing artist.
+                is PlaybackContext.Wave ->
+                    music.waveChunk(
+                        count = chunk,
+                        seedArtistId = context.seedArtistId,
+                        seedTrackId = context.seedTrackId,
+                        excludeIds = excludeIds,
+                    ).songs
+                PlaybackContext.Favorites ->
+                    favoritesContinuation(music.starred().songs, excludeIds, chunk)
                 is PlaybackContext.Playlist,
                 is PlaybackContext.Genre,
                 PlaybackContext.AllSongs,
@@ -123,7 +149,7 @@ class QueueCore(
 
     // ---- Kuyruk kalıcılığı ----
 
-    suspend fun persist(songs: List<Song>, index: Int, positionMs: Long, contextLabel: String?) {
+    override suspend fun persist(songs: List<Song>, index: Int, positionMs: Long, contextLabel: String?) {
         runCatching {
             val payload = PersistedQueueState(
                 tracks = songs.map { s ->
@@ -149,7 +175,7 @@ class QueueCore(
         val contextLabel: String?,
     )
 
-    suspend fun restore(): RestoredQueue? = runCatching {
+    override suspend fun restore(): RestoredQueue? = runCatching {
         val encoded = store.load() ?: return null
         val saved = json.decodeFromString(PersistedQueueState.serializer(), encoded)
         if (saved.tracks.isEmpty()) return null
@@ -169,7 +195,7 @@ class QueueCore(
         )
     }.getOrNull()
 
-    suspend fun clearPersisted() {
+    override suspend fun clearPersisted() {
         runCatching { store.clear() }
     }
 }

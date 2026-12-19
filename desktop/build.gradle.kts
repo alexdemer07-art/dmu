@@ -22,6 +22,13 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:${libs.versions.kotlinxCoroutines.get()}")
+    testImplementation(kotlin("test"))
+    testImplementation(libs.kotlinx.coroutines.test)
+}
+
+tasks.test {
+    // Kotlin/JVM по умолчанию тянет kotlin-test-junit: JUnit 4 — как в :shared.
+    useJUnit()
 }
 
 compose.desktop {

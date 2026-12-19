@@ -3,6 +3,7 @@ package com.ozgen.navicloud.playback
 import android.content.ComponentName
 import android.content.Context
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -12,7 +13,6 @@ import com.ozgen.navicloud.audio.SleepTimerState
 import com.ozgen.navicloud.core.model.Song
 import com.ozgen.navicloud.data.DownloadRepository
 import com.ozgen.navicloud.data.MusicRepository
-import com.ozgen.navicloud.data.WAVE_WARM_AHEAD
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +43,7 @@ class Media3PlayerController @Inject constructor(
 
     private val _controller = MutableStateFlow<MediaController?>(null)
     val controller: StateFlow<MediaController?> = _controller
+    private var errorStreak = 0
 
     private val _state = MutableStateFlow(PlayerUiState())
     override val state: StateFlow<PlayerUiState> = _state
@@ -122,6 +123,7 @@ class Media3PlayerController @Inject constructor(
 
                 // "Kuyruk bitince dur" (+ tek parçalık EndOfTrack) → kuyruk sonu.
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) errorStreak = 0
                     if (playbackState != Player.STATE_ENDED) return
                     val st = _sleepTimer.value
                     if (st.active &&
@@ -130,6 +132,22 @@ class Media3PlayerController @Inject constructor(
                     ) {
                         fireSleepTimer()
                     }
+                }
+
+                // A broken source must not kill the wave: skip to the next item.
+                // The streak is capped by queue size so a queue of bad tracks stops instead of looping.
+                override fun onPlayerError(error: PlaybackException) {
+                    val c = _controller.value ?: return
+                    val count = c.mediaItemCount
+                    if (count <= 1) return
+                    if (errorStreak + 1 >= count) {
+                        errorStreak = 0
+                        return
+                    }
+                    errorStreak++
+                    c.seekTo((c.currentMediaItemIndex + 1) % count, 0L)
+                    c.prepare()
+                    c.play()
                 }
             })
             _controller.value = mediaController
@@ -273,9 +291,13 @@ class Media3PlayerController @Inject constructor(
         contextLabel: String?,
         startPositionMs: Long,
     ) {
+        wavePolicy.reset()
         playbackContext = context
         _currentContext.value = context
         _contextLabel.value = contextLabel
+        errorStreak = 0
+        // Wave is endless radio: starting it turns autoplay on by itself.
+        _endless.value = endlessAfterPlay(_endless.value, context)
         scope.launch {
             val playable = filterForOffline(songs)
             if (playable.isEmpty()) return@launch
@@ -290,6 +312,7 @@ class Media3PlayerController @Inject constructor(
                 prepare()
                 play()
             }
+            ensureWavePrefetch()
         }
     }
 
@@ -373,9 +396,18 @@ class Media3PlayerController @Inject constructor(
     private var playbackContext: PlaybackContext? = null
     private var fetchingContinuation = false
     private val continuationChunk = 20
+    private val wavePolicy = WaveQueuePolicy()
 
-    /** Near the end of the queue with endless on → append a small chunk based on context. */
+    /**
+     * Endless: для волны — предзагрузка/подклейка кусков по 50 через [WaveQueuePolicy];
+     * для остальных контекстов — прежний добор по 20 у конца очереди.
+     */
     private fun maybeContinueEndless(player: Player) {
+        if (playbackContext is PlaybackContext.Wave) {
+            ensureWavePrefetch()
+            appendWaveBufferIfNeeded(player)
+            return
+        }
         if (!_endless.value || fetchingContinuation) return
         val count = player.mediaItemCount
         if (count == 0 || player.currentMediaItemIndex < count - 3) return
@@ -386,10 +418,26 @@ class Media3PlayerController @Inject constructor(
                 val existingIds = buildSet {
                     repeat(c.mediaItemCount) { add(c.getMediaItemAt(it).mediaId) }
                 }
-                val candidates = fetchContinuation().filter { it.id !in existingIds }
+                val ctx = continuationContext()
+                val fetched = queueCore.fetchContinuation(ctx, continuationChunk, existingIds)
+                // Favorites loop: the second pass repeats ids already in the queue on purpose
+                // (every queue item has its own uid); every other context still filters seen ids.
+                val candidates = if (ctx is PlaybackContext.Favorites) fetched
+                    else fetched.filter { it.id !in existingIds }
+                if (ctx is PlaybackContext.Favorites &&
+                    continuationContext() !is PlaybackContext.Favorites
+                ) return@launch
                 if (candidates.isNotEmpty()) {
                     val items = candidates.take(continuationChunk).map { it.toItem() }
-                    _controller.value?.addMediaItems(items)
+                    val wasEnded = c.playbackState == Player.STATE_ENDED
+                    val firstNew = c.mediaItemCount
+                    c.addMediaItems(items)
+                    if (wasEnded) {
+                        // Track ended while the refill was in flight: resume on the new chunk.
+                        c.seekTo(firstNew, 0L)
+                        c.play()
+                    }
+                    warmAhead()
                 }
             } finally {
                 fetchingContinuation = false
@@ -397,8 +445,61 @@ class Media3PlayerController @Inject constructor(
         }
     }
 
-    private suspend fun fetchContinuation(): List<Song> =
-        queueCore.fetchContinuation(continuationContext(), continuationChunk)
+    /** Сразу после старта куска просим следующий в фоне; ошибка не роняет плеер. */
+    private fun ensureWavePrefetch() {
+        val wave = playbackContext as? PlaybackContext.Wave ?: return
+        if (!_endless.value) return
+        val player = _controller.value ?: return
+        if (player.mediaItemCount == 0) return
+        val queueIds = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
+        scope.launch {
+            val offline = runCatching { queueCore.isOffline() }.getOrDefault(false)
+            val ready = wavePolicy.prefetchIfNeeded(wave, queueIds, offline) { ctx, exclude, chunk ->
+                queueCore.fetchContinuation(ctx, chunk, exclude)
+            }
+            if (ready) {
+                _controller.value?.let { appendWaveBufferIfNeeded(it) }
+            }
+        }
+    }
+
+    /** Подклеивает готовый буфер, когда до конца активного куска осталось ≤3 трека. */
+    private fun appendWaveBufferIfNeeded(player: Player) {
+        if (playbackContext !is PlaybackContext.Wave || !_endless.value) return
+        val count = player.mediaItemCount
+        if (count == 0) return
+        if (!wavePolicy.hasBuffer()) {
+            if (player.playbackState == Player.STATE_ENDED && !wavePolicy.isInFlight()) {
+                ensureWavePrefetch()
+            }
+            return
+        }
+        if (!wavePolicy.shouldAppend(count, player.currentMediaItemIndex)) return
+        val existingIds = buildSet { repeat(count) { add(player.getMediaItemAt(it).mediaId) } }
+        val songs = wavePolicy.takeBuffer(existingIds)
+        if (songs.isEmpty()) {
+            ensureWavePrefetch()
+            return
+        }
+        val generation = wavePolicy.currentGeneration()
+        scope.launch {
+            val items = songs.map { it.toItem() }
+            if (wavePolicy.currentGeneration() != generation || playbackContext !is PlaybackContext.Wave) {
+                return@launch
+            }
+            val c = _controller.value ?: return@launch
+            val wasEnded = c.playbackState == Player.STATE_ENDED
+            val firstNew = c.mediaItemCount
+            c.addMediaItems(items)
+            if (wasEnded) {
+                // Кусок досчитался, пока трек уже доиграл: продолжаем с нового.
+                c.seekTo(firstNew, 0L)
+                c.play()
+            }
+            warmAhead()
+            ensureWavePrefetch()
+        }
+    }
 
     /**
      * Wave: pre-resolve the next three sources while the current track plays.
@@ -410,25 +511,17 @@ class Media3PlayerController @Inject constructor(
     private fun warmAhead() {
         if (playbackContext !is PlaybackContext.Wave) return
         val player = _controller.value ?: return
-        val start = player.currentMediaItemIndex + 1
-        if (start >= player.mediaItemCount) return
-        val ids = (start until minOf(player.mediaItemCount, start + WAVE_WARM_AHEAD)).mapNotNull {
-            player.getMediaItemAt(it).mediaId
-        }
+        val ids = warmAheadIds(
+            queueIds = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId },
+            currentIndex = player.currentMediaItemIndex,
+        )
         if (ids.isEmpty()) return
         scope.launch { queueCore.warm(ids) }
     }
 
-    /**
-     * Wave refills are seeded with the artist actually playing: the listener drifts, and the
-     * server builds the next chunk from that artist plus their history instead of replaying the
-     * one we started with an hour ago.
-     */
+    /** Контекст дозаправки не подменяется играющим артистом: личная волна остаётся личной. */
     private fun continuationContext(): PlaybackContext? =
-        when (val ctx = playbackContext) {
-            is PlaybackContext.Wave -> PlaybackContext.Wave(_state.value.currentTrack?.song?.artistId)
-            else -> ctx
-        }
+        playbackContext.continuationFor(_state.value.currentTrack?.song?.artistId)
 
     override fun toggleShuffle() {
         _controller.value?.run { shuffleModeEnabled = !shuffleModeEnabled }
@@ -440,6 +533,7 @@ class Media3PlayerController @Inject constructor(
             stop()
             clearMediaItems()
         }
+        wavePolicy.reset()
         playbackContext = null
         _currentContext.value = null
         _contextLabel.value = null
