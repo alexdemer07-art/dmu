@@ -1,8 +1,11 @@
 package com.ozgen.navicloud.desktop
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.draw.blur
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +19,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -26,6 +34,7 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,17 +54,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.rememberWindowState
 import coil3.compose.AsyncImage
+import com.ozgen.navicloud.data.AppearancePreferences
+import com.ozgen.navicloud.i18n.I18n
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.playback.RepeatMode
-import com.ozgen.navicloud.data.AppearancePreferences
+import com.ozgen.navicloud.ui.AppContainer
+import com.ozgen.navicloud.ui.VolumeController
+import com.ozgen.navicloud.ui.screens.nowplaying.NowPlayingViewModel
 import com.ozgen.navicloud.ui.theme.NaviCloudTheme
 import kotlinx.coroutines.delay
 
@@ -71,6 +91,8 @@ fun MiniPlayerWindow(
     model: MiniWindowModel,
     appearance: AppearancePreferences,
     autoAccent: Color?,
+    container: AppContainer,
+    volume: VolumeController,
     onExpand: () -> Unit,
 ) {
     val state = rememberWindowState(
@@ -99,6 +121,16 @@ fun MiniPlayerWindow(
         NaviCloudTheme(appearance = appearance, autoAccent = autoAccent) {
             val ps by player.state.collectAsState()
             val track = ps.currentTrack
+            val npVm = remember {
+                NowPlayingViewModel(container.music, container.player, container.likeDownloads)
+            }
+            val npState by npVm.state.collectAsState()
+            LaunchedEffect(track?.song?.id, track?.song?.starred) {
+                npVm.onSongChanged(track?.song?.id, track?.song?.starred ?: false)
+            }
+            var vol by remember { mutableFloatStateOf(volume.volume.coerceIn(0f, 1f)) }
+            var lastAudible by remember { mutableFloatStateOf(if (vol > 0.01f) vol else 0.7f) }
+            var showVolume by remember { mutableStateOf(false) }
             var posMs by remember { mutableLongStateOf(0L) }
             var durMs by remember { mutableLongStateOf(0L) }
             var lastSeek by remember { mutableLongStateOf(0L) }
@@ -220,51 +252,175 @@ fun MiniPlayerWindow(
                     }
 
                     Spacer(Modifier.height(2.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { player.toggleShuffle() }, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                Icons.Rounded.Shuffle, com.ozgen.navicloud.i18n.I18n.strings.commonShuffle,
-                                tint = if (ps.shuffle) accent else Color(0xB3FFFFFF),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        IconButton(onClick = { player.skipPrevious() }, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Rounded.SkipPrevious, com.ozgen.navicloud.i18n.I18n.strings.commonPrevious, tint = Color.White, modifier = Modifier.size(26.dp))
-                        }
-                        FilledIconButton(
-                            onClick = { player.togglePlayPause() },
-                            modifier = Modifier.size(46.dp),
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = Color.White,
-                                contentColor = Color(0xFF0F0F14),
-                            ),
+                    Box(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                if (ps.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                if (ps.isPlaying) com.ozgen.navicloud.i18n.I18n.strings.commonPause else com.ozgen.navicloud.i18n.I18n.strings.commonPlay,
-                                modifier = Modifier.size(24.dp),
-                            )
+                            IconButton(onClick = { player.toggleShuffle() }, modifier = Modifier.size(30.dp)) {
+                                Icon(
+                                    Icons.Rounded.Shuffle, I18n.strings.commonShuffle,
+                                    tint = if (ps.shuffle) accent else Color(0xB3FFFFFF),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(onClick = { player.skipPrevious() }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.SkipPrevious, I18n.strings.commonPrevious, tint = Color.White, modifier = Modifier.size(25.dp))
+                            }
+                            FilledIconButton(
+                                onClick = { player.togglePlayPause() },
+                                modifier = Modifier.size(46.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = Color.White,
+                                    contentColor = Color(0xFF0F0F14),
+                                ),
+                            ) {
+                                Icon(
+                                    if (ps.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    if (ps.isPlaying) I18n.strings.commonPause else I18n.strings.commonPlay,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                            IconButton(onClick = { player.skipNext() }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.SkipNext, I18n.strings.commonNext, tint = Color.White, modifier = Modifier.size(25.dp))
+                            }
+                            IconButton(onClick = { player.cycleRepeat() }, modifier = Modifier.size(30.dp)) {
+                                Icon(
+                                    if (ps.repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                    I18n.strings.commonRepeat,
+                                    tint = if (ps.repeat != RepeatMode.OFF) accent else Color(0xB3FFFFFF),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { track?.song?.let { npVm.toggleStar(it) } },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    if (npState.starred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    I18n.strings.commonFavorite,
+                                    tint = if (npState.starred) accent else Color(0xB3FFFFFF),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { track?.song?.let { npVm.toggleDislike(it) } },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ThumbDown,
+                                    I18n.strings.playerDislike,
+                                    tint = if (npState.disliked) accent else Color(0xB3FFFFFF),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { showVolume = !showVolume },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    when {
+                                        vol <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeOff
+                                        vol < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
+                                        else -> Icons.AutoMirrored.Rounded.VolumeUp
+                                    },
+                                    if (vol <= 0.01f) I18n.strings.playerUnmute else I18n.strings.playerMute,
+                                    tint = if (showVolume) accent else Color(0xB3FFFFFF),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
-                        IconButton(onClick = { player.skipNext() }, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Rounded.SkipNext, com.ozgen.navicloud.i18n.I18n.strings.commonNext, tint = Color.White, modifier = Modifier.size(26.dp))
-                        }
-                        IconButton(onClick = { player.cycleRepeat() }, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                if (ps.repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                com.ozgen.navicloud.i18n.I18n.strings.commonRepeat,
-                                tint = if (ps.repeat != RepeatMode.OFF) accent else Color(0xB3FFFFFF),
-                                modifier = Modifier.size(18.dp),
-                            )
+                        // Вертикальный ползунок громкости над иконкой динамика (правый нижний угол).
+                        if (showVolume) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 1.dp, bottom = 45.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xE624252C))
+                                    .padding(horizontal = 7.dp, vertical = 9.dp),
+                            ) {
+                                VerticalVolumeSlider(
+                                    value = vol,
+                                    onValueChange = { next ->
+                                        vol = next.coerceIn(0f, 1f)
+                                        if (vol > 0.01f) lastAudible = vol
+                                        volume.volume = vol
+                                    },
+                                    accent = accent,
+                                    modifier = Modifier.width(22.dp).height(92.dp),
+                                )
+                            }
                         }
                     }
                 }
                 }
             }
         }
+    }
+}
+
+/** Вертикальный ползунок звука: 0 — низ, 1 — верх; тап и перетаскивание. */
+@Composable
+private fun VerticalVolumeSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    var dragging by remember { mutableStateOf(false) }
+    val thumbScale by animateFloatAsState(
+        targetValue = if (dragging) 1.3f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f),
+        label = "miniVolumeThumb",
+    )
+    fun valueAt(y: Float, height: Int): Float =
+        (1f - y / height.coerceAtLeast(1)).coerceIn(0f, 1f)
+
+    Canvas(
+        modifier
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        onValueChange(valueAt(offset.y, size.height))
+                    },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false },
+                ) { change, _ ->
+                    change.consume()
+                    onValueChange(valueAt(change.position.y, size.height))
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { offset -> onValueChange(valueAt(offset.y, size.height)) }
+            },
+    ) {
+        val trackWidth = 4.dp.toPx()
+        val pad = 7.dp.toPx()
+        val cx = size.width / 2f
+        val top = pad
+        val bottom = size.height - pad
+        val trackHeight = bottom - top
+        val fraction = value.coerceIn(0f, 1f)
+        val thumbY = bottom - trackHeight * fraction
+        drawRoundRect(
+            color = Color(0x33FFFFFF),
+            topLeft = Offset(cx - trackWidth / 2f, top),
+            size = Size(trackWidth, trackHeight),
+            cornerRadius = CornerRadius(trackWidth / 2f, trackWidth / 2f),
+        )
+        if (fraction > 0f) {
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(cx - trackWidth / 2f, thumbY),
+                size = Size(trackWidth, bottom - thumbY),
+                cornerRadius = CornerRadius(trackWidth / 2f, trackWidth / 2f),
+            )
+        }
+        drawCircle(Color.White, radius = 5.5.dp.toPx() * thumbScale, center = Offset(cx, thumbY))
+        drawCircle(accent.copy(alpha = 0.35f), radius = 8.5.dp.toPx() * thumbScale, center = Offset(cx, thumbY))
     }
 }
 

@@ -50,6 +50,12 @@ class PlaybackRulesTest {
     }
 
     @Test
+    fun `dislike advances to next track only when it is set, not when removed`() {
+        assertTrue(shouldSkipAfterDislike(true))
+        assertFalse(shouldSkipAfterDislike(false))
+    }
+
+    @Test
     fun `wave tab opens full player and resumes paused wave`() {
         assertTrue(
             shouldExpandPlayerOnWaveEntry(PlaybackContext.Wave(), hasCurrentTrack = true),

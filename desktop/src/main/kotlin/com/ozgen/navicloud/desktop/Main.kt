@@ -515,6 +515,8 @@ private fun runApp() = application {
                 miniModel,
                 appearance,
                 autoAccent,
+                container = deps.container,
+                volume = deps.volume,
                 onExpand = { showWindow() },
             )
             MiniVariant.VINYL -> MiniVinylWindow(

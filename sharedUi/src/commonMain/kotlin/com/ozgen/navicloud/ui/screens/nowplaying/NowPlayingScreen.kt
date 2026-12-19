@@ -55,11 +55,18 @@ class NowPlayingViewModel(
         }
     }
 
-    /** Запрет ставится локально сразу; сеть догоняет, офлайн-нажатие не теряется. */
+    /**
+     * Запрет ставится локально сразу; сеть догоняет, офлайн-нажатие не теряется.
+     * Дизлайк автоматически запускает следующий трек во всех клиентах;
+     * снятие запрета (повторное нажатие) трек не пропускает.
+     */
     fun toggleDislike(song: Song) {
         val newValue = !_state.value.disliked
         _state.value = _state.value.copy(disliked = newValue)
         viewModelScope.launch { repo.setDisliked(song.id, newValue) }
+        if (com.ozgen.navicloud.playback.shouldSkipAfterDislike(newValue)) {
+            player.skipNext()
+        }
     }
 
     fun loadLyrics(song: Song) {

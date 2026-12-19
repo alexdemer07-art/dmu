@@ -25,6 +25,9 @@ fun PlaybackContext?.continuationFor(currentArtistId: String?): PlaybackContext?
 fun shouldRetryWaveFetch(songsEmpty: Boolean, attempt: Int): Boolean =
     songsEmpty && attempt == 0
 
+/** Дизлайк включён (а не снят) → сразу переходим к следующему треку. */
+fun shouldSkipAfterDislike(nowDisliked: Boolean): Boolean = nowDisliked
+
 /** Вход во вкладку «Волна» с уже выбранной волной: открыть полноэкранный плеер. */
 fun shouldExpandPlayerOnWaveEntry(
     currentContext: PlaybackContext?,
