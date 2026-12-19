@@ -124,20 +124,9 @@ def test_search_endpoint_reports_catalog_failure(client, monkeypatch):
     assert response.json() == {"status": "failed", "error": "Deezer unavailable: timeout"}
 
 
-# --- Альбомный запрос: треки альбома первыми, версии рядом -------------------
+# --- Поиск: без альбомов, транслит и релевантность ---------------------------
 
-def _raw_album(album_id, title, *, date="2024-11-15", tracks=11, artist_id=92, artist="Linkin Park"):
-    return {
-        "id": album_id,
-        "title": title,
-        "artist": {"id": artist_id, "name": artist},
-        "nb_tracks": tracks,
-        "release_date": date,
-        "cover_medium": "https://cdn/cover.jpg",
-    }
-
-
-def _raw_track(track_id, title, album, album_id, *, artist_id=92, artist="Linkin Park"):
+def _raw_track(track_id, title, album="Альбом", album_id=4, *, artist_id=92, artist="Linkin Park"):
     return {
         "id": track_id,
         "title": title,
@@ -150,104 +139,147 @@ def _raw_track(track_id, title, album, album_id, *, artist_id=92, artist="Linkin
     }
 
 
-def test_album_match_ignores_lookalike_title():
-    """«queen» — это артист, а не альбом «Queen Budapest»: иначе поиск врал бы."""
-    lookalike = _raw_album(1, "Queen Budapest", artist_id=51, artist="Queen")
-    assert catalog._album_target("queen", [lookalike]) is None
-    assert catalog._album_core_tokens("Meteora 20th Anniversary Edition") == ["meteora"]
-    assert catalog._album_core_tokens("From Zero (Deluxe Edition)") == ["from", "zero"]
-
-
 @pytest.mark.anyio
-async def test_search_puts_album_tracks_first(tmp_path, monkeypatch):
-    """Запрос «from zero» — это альбом, а не одноимённая группа.
-
-    Баг 2026-12-08: Deezer отдавал два вступления Linkin Park, а остальные
-    треки альбома прятались за чужими исполнителями с тем же именем.
-    """
+async def test_search_does_not_search_or_expand_albums(tmp_path, monkeypatch):
+    """Альбомы по названию не ищем: «Крапива» ВИЛЫ не заливает выдачу треками."""
     db = tmp_path / "dmu.db"
     init_db(db)
 
-    albums = [
-        _raw_album(100, "From Zero"),
-        _raw_album(101, "From Zero: A Cappellas + Instrumentals", date="2024-11-14", tracks=21),
-        _raw_album(102, "From Zero (Deluxe Edition)", date="2025-05-16", tracks=14),
-        _raw_album(103, "One Nation Under", artist_id=77, artist="From Zero"),
+    vily = [
+        _raw_track(1, "Крапива", "Крапива", 10, artist_id=50, artist="ВИЛЫ"),
+        _raw_track(2, "Дождик", "Крапива", 10, artist_id=50, artist="ВИЛЫ"),
+        _raw_track(3, "Млада", "Крапива", 10, artist_id=50, artist="ВИЛЫ"),
     ]
-    album_tracks = [
-        _raw_track(1000 + i, f"Album track {i}", "From Zero", 100) for i in range(1, 12)
-    ]
-    search_tracks = [
-        # Тот же трек, что и в альбоме: после склейки он должен быть один.
-        _raw_track(1001, "Album track 1", "From Zero", 100),
-        _raw_track(2000, "Check Ya", "One Nation Under", 103, artist_id=77, artist="From Zero"),
-    ]
+    krapiva_jazz = _raw_track(20, "Оливье", artist_id=71, artist="Krapiva Jazz")
 
     async def fake_deezer(path, params, db_path, *, ttl=600):
-        if path == "/search/album":
-            return {"data": albums}
+        if path == "/search/album" or path.startswith("/album/") or path.endswith("/albums"):
+            raise AssertionError(f"поиск альбомов не должен вызываться: {path}")
         if path == "/search":
-            return {"data": search_tracks}
+            return {"data": vily if params["q"] == "крапива" else [krapiva_jazz]}
         if path == "/search/artist":
             return {"data": []}
-        if path == "/artist/92/albums":
-            return {"data": albums}
-        if path == "/album/100":
-            return {"id": 100, "title": "From Zero", "tracks": {"data": album_tracks}}
         raise AssertionError(f"неожиданный запрос к Deezer: {path}")
 
     monkeypatch.setattr(catalog, "deezer", fake_deezer)
 
-    result = await catalog.search(db, "from zero", limit=25)
+    result = await catalog.search(db, "крапива", limit=25)
 
-    titles = [track["title"] for track in result["tracks"]]
-    assert titles[:11] == [f"Album track {i}" for i in range(1, 12)]
-    assert titles[11] == "Check Ya", "остальная выдача должна идти после альбома"
-    assert titles.count("Album track 1") == 1, "трек из альбома не должен дублироваться"
-    assert result["tracks"][0]["track_no"] == 1
-    assert result["tracks"][1]["track_no"] == 2
-
-    family = [album for album in result["albums"] if album["artist"] == "Linkin Park"]
-    assert family[0]["title"] == "From Zero"
-    assert {album["title"] for album in family} == {
-        "From Zero",
-        "From Zero: A Cappellas + Instrumentals",
-        "From Zero (Deluxe Edition)",
-    }
+    assert result["albums"] == []
+    assert {track["title"] for track in result["tracks"]} == {"Крапива", "Дождик", "Млада", "Оливье"}
 
 
 @pytest.mark.anyio
-async def test_search_does_not_expand_artist_name(tmp_path, monkeypatch):
-    """Для «queen» альбомы не подменяются треклистом похожего названия."""
+async def test_search_cyrillic_ranks_translit_artist_above_garbage(tmp_path, monkeypatch):
+    """«крапива джаз» → Krapiva Jazz первым, а не караоке из кириллической выдачи."""
     db = tmp_path / "dmu.db"
     init_db(db)
 
-    albums = [
-        _raw_album(1, "Bohemian Rhapsody (The Original Soundtrack)", artist_id=51, artist="Queen"),
-        _raw_album(2, "A Day At The Races", artist_id=51, artist="Queen"),
-        _raw_album(3, "Queen Budapest", artist_id=51, artist="Queen"),
-    ]
-    tracks = [_raw_track(10, "Bohemian Rhapsody", "A Night At The Opera", 4, artist_id=51, artist="Queen")]
+    karaoke = _raw_track(1, "Длинная ночь", artist_id=10, artist="Спокойная фортепианная музыка")
+    krapiva_jazz = _raw_track(20, "Тепло сохрани", artist_id=71, artist="Krapiva Jazz")
+    artist_raw = {"id": 71, "name": "Krapiva Jazz", "nb_album": 3, "nb_fan": 10, "picture_medium": "https://cdn/a.jpg"}
 
     async def fake_deezer(path, params, db_path, *, ttl=600):
-        if path == "/search/album":
-            return {"data": albums}
         if path == "/search":
-            return {"data": tracks}
+            return {"data": [karaoke] if params["q"] == "крапива джаз" else [karaoke, krapiva_jazz]}
         if path == "/search/artist":
-            return {"data": []}
-        raise AssertionError(f"лишний запрос к Deezer: {path}")
+            return {"data": [] if params["q"] == "крапива джаз" else [artist_raw]}
+        raise AssertionError(f"неожиданный запрос к Deezer: {path}")
 
     monkeypatch.setattr(catalog, "deezer", fake_deezer)
 
-    result = await catalog.search(db, "queen", limit=25)
+    result = await catalog.search(db, "крапива джаз", limit=25)
 
-    assert [track["title"] for track in result["tracks"]] == ["Bohemian Rhapsody"]
-    assert [album["title"] for album in result["albums"]] == [
-        "Bohemian Rhapsody (The Original Soundtrack)",
-        "A Day At The Races",
-        "Queen Budapest",
-    ]
+    assert result["tracks"][0]["artist"] == "Krapiva Jazz"
+    assert result["tracks"][0]["title"] == "Тепло сохрани"
+    assert result["tracks"][1]["title"] == "Длинная ночь"
+
+
+@pytest.mark.anyio
+async def test_search_adds_matching_artist_from_tracks(tmp_path, monkeypatch):
+    """`/search/artist` по krapiva не знает Krapiva Jazz — берём его из трека."""
+    db = tmp_path / "dmu.db"
+    init_db(db)
+
+    krapiva_jazz = _raw_track(20, "Оливье", artist_id=71, artist="Krapiva Jazz")
+    other_artist = _raw_track(21, "Крапива", artist_id=72, artist="ВИЛЫ")
+
+    async def fake_deezer(path, params, db_path, *, ttl=600):
+        if path == "/search":
+            return {"data": [other_artist] if params["q"] == "крапива" else [krapiva_jazz]}
+        if path == "/search/artist":
+            return {"data": [{"id": 5, "name": "O Rappa"}] if params["q"] == "krapiva" else []}
+        raise AssertionError(f"неожиданный запрос к Deezer: {path}")
+
+    monkeypatch.setattr(catalog, "deezer", fake_deezer)
+
+    result = await catalog.search(db, "крапива", limit=25)
+
+    names = [artist["name"] for artist in result["artists"]]
+    assert "Krapiva Jazz" in names, "исполнитель из совпавшего трека должен попасть в артистов"
+    assert "O Rappa" not in names[: names.index("Krapiva Jazz")], "несовпавший мусор ниже"
+    assert result["albums"] == []
+
+
+@pytest.mark.anyio
+async def test_search_queries_deezer_concurrently(tmp_path, monkeypatch):
+    """Оригинал и транслит, треки и артисты уходят в Deezer параллельно."""
+    import asyncio
+
+    db = tmp_path / "dmu.db"
+    init_db(db)
+
+    started = 0
+    gate = asyncio.Event()
+
+    async def fake_deezer(path, params, db_path, *, ttl=600):
+        nonlocal started
+        started += 1
+        if started >= 2:
+            gate.set()
+        await asyncio.wait_for(gate.wait(), timeout=1.0)
+        return {"data": []}
+
+    monkeypatch.setattr(catalog, "deezer", fake_deezer)
+
+    result = await catalog.search(db, "крапива джаз", limit=25)
+    assert result["tracks"] == []
+    assert result["albums"] == []
+    assert started == 4
+
+
+@pytest.mark.anyio
+async def test_search_partial_deezer_failure_keeps_rest(tmp_path, monkeypatch):
+    """Один запрос к Deezer упал — остальные результаты не теряются."""
+    db = tmp_path / "dmu.db"
+    init_db(db)
+    krapiva = _raw_track(20, "Оливье", artist_id=71, artist="Krapiva Jazz")
+
+    async def fake_deezer(path, params, db_path, *, ttl=600):
+        if path == "/search" and params["q"] == "krapiva jazz":
+            return {"data": [krapiva]}
+        if path == "/search":
+            raise catalog.CatalogError("boom")
+        return {"data": []}
+
+    monkeypatch.setattr(catalog, "deezer", fake_deezer)
+
+    result = await catalog.search(db, "крапива джаз", limit=25)
+    assert [track["title"] for track in result["tracks"]] == ["Оливье"]
+
+
+@pytest.mark.anyio
+async def test_search_all_deezer_failure_raises(tmp_path, monkeypatch):
+    db = tmp_path / "dmu.db"
+    init_db(db)
+
+    async def boom(path, params, db_path, *, ttl=600):
+        raise catalog.CatalogError("Deezer down")
+
+    monkeypatch.setattr(catalog, "deezer", boom)
+
+    with pytest.raises(catalog.CatalogError):
+        await catalog.search(db, "крапива", limit=25)
 
 
 def test_get_album_fills_whole_tracklist_from_deezer(client, monkeypatch):

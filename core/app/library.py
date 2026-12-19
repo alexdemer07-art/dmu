@@ -32,7 +32,7 @@ _EDITION_TAIL = re.compile(
 def _core_title_tokens(album: object) -> list[str]:
     """Ядро названия альбома: без скобок и хвостов-изданий, но с номерами частей.
 
-    `catalog._album_core_tokens` для поиска режет и голые цифры (для «20th
+    `catalog.latin_hint` + `catalog._words` режут и голые цифры (для «20th
     Anniversary»); здесь «Album 2» и «Album 3» — разные альбомы, поэтому
     цифры-номера сохраняем, а режем только слова изданий и порядковые числительные.
     """

@@ -67,6 +67,7 @@ def test_search3_uses_deezer_and_persists_track(tmp_path, secret_key, monkeypatc
     assert songs[0]["id"] == "tr_123"
     assert songs[0]["title"] == "Billie Jean"
     assert songs[0]["artist"] == "Michael Jackson"
+    assert body["subsonic-response"]["searchResult3"].get("album") == [], "поиск альбомов по названию убран"
 
     with connect(settings.db_path) as conn:
         row = conn.execute(

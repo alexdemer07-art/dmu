@@ -195,93 +195,11 @@ def latin_hint(query: str) -> str:
     return " ".join(words).strip()
 
 
-# --- Альбомный запрос ------------------------------------------------------
-# «from zero» — это ещё и имя группы From Zero. Deezer в таком случае отдаёт
-# её треки, а от Linkin Park оставляет два вступления, и человек, искавший
-# альбом, видит мусор. Поэтому если запрос похож на название альбома, треки
-# этого альбома идут первыми, а рядом встают его версии (Deluxe, A Cappellas).
-# Сравнение — по «ядру» названия: скобки и хвосты вроде «Deluxe Edition»,
-# «20th Anniversary Edition» или «A Cappellas + Instrumentals» отрезаются.
-_PARENS = re.compile(r"[\(\{\[][^\)\}\]]*[\)\}\]]")
 _WORDS = re.compile(r"[0-9]+(?:st|nd|rd|th)?|[^\W\d_]+", re.UNICODE)
-_EDITION_WORD = re.compile(
-    r"(?:"
-    r"[0-9]+(?:st|nd|rd|th)?|"
-    r"deluxe|expanded|bonus|anniversary|edition|remaster(?:ed)?|reissue|"
-    r"special|collector'?s?|super|version|remix(?:es)?|"
-    r"instrumentals?|cappellas?|live|acoustic|unplugged|mono|stereo|"
-    r"a|an|the|and|of"
-    r")",
-    re.IGNORECASE,
-)
 
 
 def _words(text: Any) -> list[str]:
     return _WORDS.findall(str(text or "").casefold())
-
-
-def _album_core_tokens(title: Any) -> list[str]:
-    """Название альбома без версии: «From Zero (Deluxe Edition)» → `from zero`."""
-    words = _words(_PARENS.sub(" ", str(title or "")))
-    while words and _EDITION_WORD.fullmatch(words[-1]):
-        words.pop()
-    return words
-
-
-def _album_artist_tokens(raw: dict) -> list[str]:
-    return _words((raw.get("artist") or {}).get("name"))
-
-
-def _album_match_strength(
-    query_words: list[str], album_words: list[str], artist_words: list[str]
-) -> int:
-    """0 — не альбомный запрос, 2 — версия/артист+альбом, 3 — точное название.
-
-    Ядро названия должно совпасть с запросом целиком. Единственные исключения:
-    в запросе после названия стоят только пометки версии («from zero deluxe»),
-    либо перед названием стоит имя артиста («linkin park from zero»). Иначе
-    «queen» цеплялось бы за альбом «Queen Budapest», а «from zero» — за
-    одноимённую группу.
-    """
-    if not query_words or not album_words:
-        return 0
-    if album_words == query_words:
-        return 3
-    size = len(album_words)
-    if query_words[:size] == album_words:
-        tail = query_words[size:]
-        if all(_EDITION_WORD.fullmatch(word) for word in tail):
-            return 2
-    if query_words[-size:] == album_words:
-        head = query_words[:-size]
-        if head and set(head) <= set(artist_words):
-            return 2
-    return 0
-
-
-def _album_target(query: str, albums: list[dict]) -> dict | None:
-    """Самый правдоподобный «этот запрос — название альбома» среди первых пяти.
-
-    Первые пять — потому что дальше Deezer уже откровенно угадывает. Точное
-    совпадение важнее версии; при равенстве выигрывает альбом, чьё сырое
-    название начинается с запроса («from zero deluxe» → Deluxe Edition).
-    """
-    query_words = _words(query)
-    if not query_words:
-        return None
-    best: tuple[tuple[int, int], dict] | None = None
-    for raw in albums[:5]:
-        strength = _album_match_strength(
-            query_words, _album_core_tokens(raw.get("title")), _album_artist_tokens(raw)
-        )
-        if not strength:
-            continue
-        raw_words = _words(raw.get("title"))
-        exact = 1 if raw_words[: len(query_words)] == query_words else 0
-        score = (strength, exact)
-        if best is None or score > best[0]:
-            best = (score, raw)
-    return best[1] if best else None
 
 
 def _album_track_items(detail: dict) -> list[dict]:
@@ -314,71 +232,76 @@ def _dedup_by_id(items: list[dict]) -> list[dict]:
     return out
 
 
-async def _album_family(
-    db_path: Path, query: str, albums: list[dict]
-) -> tuple[list[dict], list[dict]]:
-    """Альбомы запроса одной семьёй + полный треклист главного.
+def _merge(groups: list[list[dict]]) -> list[dict]:
+    """Чередуем группы по одному, дубли по id выкидываем."""
+    seen: set = set()
+    out: list[dict] = []
+    idx = [0] * len(groups)
+    while True:
+        progressed = False
+        for gi, group in enumerate(groups):
+            if idx[gi] < len(group):
+                item = group[idx[gi]]
+                idx[gi] += 1
+                progressed = True
+                key = item.get("id")
+                if key not in seen:
+                    seen.add(key)
+                    out.append(item)
+        if not progressed:
+            break
+    return out
 
-    Возвращает (`альбомы`, `треки`). Если запрос не альбомный или Deezer не
-    ответил на дополнительные запросы, отдаём то, что было: поиск не должен
-    падать из-за необязательного улучшения.
+
+def _norm_tokens(text: Any) -> set[str]:
+    return {word.replace("ё", "е") for word in _WORDS.findall(str(text or "").casefold())}
+
+
+def _query_groups(query: str) -> list[set[str]]:
+    """Словесные группы запроса: слово + его транслит/заимствование.
+
+    «крапива джаз» → `[{крапива, krapiva}, {джаз, jazz}]`. Совпадение с любой
+    формой слова засчитывается как одна группа — кириллица и латиница
+    равноправны, а не «сначала оригинал, потом что-нибудь».
     """
-    target = _album_target(query, albums)
-    if target is None:
-        return [], []
+    groups: list[set[str]] = []
+    for word in query.split():
+        variants = _norm_tokens(word)
+        if not variants:
+            continue
+        variants |= _norm_tokens(latin_hint(word))
+        groups.append(variants)
+    return groups
 
-    query_words = _words(query)
-    target_id = str(target.get("id") or "")
 
-    family: dict[str, dict] = {}
-    artist = target.get("artist") or {}
-    artist_id = str(artist.get("id") or "")
-    if artist_id:
-        try:
-            owned = await deezer(f"/artist/{artist_id}/albums", {"limit": 100}, db_path)
-        except CatalogError:
-            owned = {}
-        for raw in owned.get("data", []) or []:
-            # В дискографии Deezer нет поля `artist` — подставляем владельца,
-            # иначе карточка альбома останется без исполнителя.
-            raw = {**raw, "artist": artist}
-            if _album_match_strength(
-                query_words, _album_core_tokens(raw.get("title")), _album_artist_tokens(raw)
-            ):
-                family[str(raw.get("id"))] = raw
-    family.setdefault(target_id, target)
+def _match_score(groups: list[set[str]], *texts: Any) -> int:
+    if not groups:
+        return 0
+    tokens: set[str] = set()
+    for text in texts:
+        tokens |= _norm_tokens(text)
+    return sum(1 for group in groups if group & tokens)
 
-    primary = family[target_id]
-    others = [raw for key, raw in family.items() if key != target_id]
-    # Сначала сама пластинка, затем версии — от свежей к старой.
-    others.sort(
-        key=lambda raw: (str(raw.get("release_date") or ""), str(raw.get("id") or "")),
-        reverse=True,
-    )
-    ordered = [primary] + others
 
-    # В дискографии нет числа треков, а в выдаче поиска у части версий оно есть.
-    # Забираем оттуда, чтобы карточка не показывала «0 треков».
-    known = {str(raw.get("id") or ""): raw for raw in albums}
-    for raw in ordered:
-        source = known.get(str(raw.get("id") or "")) or {}
-        if source.get("nb_tracks") is not None:
-            raw["nb_tracks"] = source["nb_tracks"]
-
-    try:
-        detail = await deezer(f"/album/{target_id}", {}, db_path)
-    except CatalogError:
-        return ordered, []
-    return ordered, _album_track_items(detail)
+def _ranked(items: list[dict], groups: list[set[str]], text_of) -> list[dict]:
+    """Стабильная сортировка по числу совпавших групп запроса."""
+    scored = [
+        (index, _match_score(groups, text_of(item)), item)
+        for index, item in enumerate(items)
+    ]
+    scored.sort(key=lambda entry: (-entry[1], entry[0]))
+    return [item for _, _, item in scored]
 
 
 async def search(db_path: Path, query: str, limit: int = 25) -> dict:
-    """Три среза каталога. Для кириллицы — плюс латинская транслитерация.
+    """Поиск треков и артистов в Deezer. Альбомы по названию не ищем.
 
-    Оригинал и подсказку ищем оба и **чередуем** по одному (после дедупа по id):
-    кириллический артист найдётся кириллицей, а Latin-named вроде «Krapiva Jazz»
-    — транслитерацией. Чередование важно: `search3` берёт первые `limit`, и при
-    простом «оригинал + транслит» латинские результаты срезались бы целиком.
+    Для кириллицы запрашиваем и оригинал, и латинскую подсказку — все запросы
+    параллельно. Выдачу сортируем по совпадению слов запроса (или транслита) с
+    артистом/названием: иначе Deezer по «крапива джаз» отдаёт караоке-мусор, а
+    Latin-named «Krapiva Jazz» теряется за ним. Исполнителей, чьё имя совпало с
+    запросом, добавляем в артистов из найденных треков: `/search/artist` по
+    «krapiva» сам «Krapiva Jazz» не отдаёт.
     """
     queries = [query]
     if _has_cyrillic(query):
@@ -386,47 +309,65 @@ async def search(db_path: Path, query: str, limit: int = 25) -> dict:
         if hint and hint.lower() != query.strip().lower():
             queries.append(hint)
 
-    per_q_tracks: list[list[dict]] = []
-    per_q_albums: list[list[dict]] = []
-    per_q_artists: list[list[dict]] = []
+    # Оригинал и подсказка, треки и артисты — всё разом. Альбомный срез
+    # (`/search/album`) не нужен: поиск по названию альбома убран.
+    per_query_limit = limit // 2 or 1
+    tasks: list = []
     for q in queries:
-        per_q_tracks.append((await deezer("/search", {"q": q, "limit": limit}, db_path)).get("data", []) or [])
-        per_q_albums.append((await deezer("/search/album", {"q": q, "limit": limit // 2 or 1}, db_path)).get("data", []) or [])
-        per_q_artists.append((await deezer("/search/artist", {"q": q, "limit": limit // 2 or 1}, db_path)).get("data", []) or [])
+        tasks.append(deezer("/search", {"q": q, "limit": limit}, db_path))
+        tasks.append(deezer("/search/artist", {"q": q, "limit": per_query_limit}, db_path))
+    results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _merge(groups: list[list[dict]]) -> list[dict]:
-        seen: set = set()
-        out: list[dict] = []
-        idx = [0] * len(groups)
-        while True:
-            progressed = False
-            for gi, g in enumerate(groups):
-                if idx[gi] < len(g):
-                    item = g[idx[gi]]
-                    idx[gi] += 1
-                    progressed = True
-                    key = item.get("id")
-                    if key not in seen:
-                        seen.add(key)
-                        out.append(item)
-            if not progressed:
-                break
-        return out
+    if all(isinstance(result, BaseException) for result in results):
+        first = next(result for result in results if isinstance(result, BaseException))
+        raise CatalogError(str(first))
 
-    raw_tracks = _merge(per_q_tracks)
-    raw_albums = _merge(per_q_albums)
-    artists = _merge(per_q_artists)
+    per_q_tracks: list[list[dict]] = []
+    per_q_artists: list[list[dict]] = []
+    for index in range(len(queries)):
+        track_result = results[index * 2]
+        artist_result = results[index * 2 + 1]
+        tracks = [] if isinstance(track_result, BaseException) else (track_result.get("data", []) or [])
+        artists = [] if isinstance(artist_result, BaseException) else (artist_result.get("data", []) or [])
+        per_q_tracks.append(tracks)
+        per_q_artists.append(artists)
 
-    family, album_tracks = await _album_family(db_path, query, raw_albums)
-    family_ids = {str(raw.get("id") or "") for raw in family}
-    albums = family + [raw for raw in raw_albums if str(raw.get("id") or "") not in family_ids]
+    groups = _query_groups(query)
+
+    raw_tracks = _ranked(
+        _merge(per_q_tracks),
+        groups,
+        lambda raw: " ".join(
+            [str((raw.get("artist") or {}).get("name") or ""), str(raw.get("title_short") or raw.get("title") or "")]
+        ),
+    )
+
+    raw_artists = _merge(per_q_artists)
+    known_artist_ids = {str(raw.get("id") or "") for raw in raw_artists if raw.get("id") is not None}
+    derived: list[dict] = []
+    for raw in raw_tracks:
+        artist = raw.get("artist") or {}
+        artist_id = str(artist.get("id") or "")
+        artist_name = str(artist.get("name") or "")
+        if not artist_id or artist_id in known_artist_ids:
+            continue
+        if _match_score(groups, artist_name) <= 0:
+            continue
+        known_artist_ids.add(artist_id)
+        derived.append({"id": artist.get("id"), "name": artist_name})
+
+    artists_ranked = _ranked(
+        raw_artists + derived,
+        groups,
+        lambda raw: raw.get("name"),
+    )
 
     return {
         "query": query,
-        # Полный треклист альбома — первым: искал альбом, получил альбом.
-        "tracks": _dedup_by_id(album_tracks + [track_item(item) for item in raw_tracks]),
-        "albums": [album_item(item) for item in albums],
-        "artists": [artist_item(item) for item in artists],
+        "tracks": [track_item(item) for item in raw_tracks[:limit]],
+        # Поиск по названию альбома убран; альбомы остаются в /album и /artist.
+        "albums": [],
+        "artists": [artist_item(item) for item in artists_ranked[:limit]],
     }
 
 
