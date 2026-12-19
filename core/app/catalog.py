@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -65,18 +66,46 @@ async def deezer(path: str, params: dict[str, Any], db_path: Path, *, ttl: int =
     if cached is not None:
         return cached
 
-    try:
-        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
-            response = await client.get(f"{DEEZER_API}{path}", params=params)
+    # Холодная волна/главная делают десятки запросов разом: Deezer отвечает
+    # 429/5xx/квотой (код 4) или рвёт соединение. Короткий повтор с backoff
+    # спасает первый заход, не превращая долгий сбой в бесконечное ожидание.
+    attempts = 3
+    last_error = "unknown error"
+    payload: dict | None = None
+    for attempt in range(attempts):
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
+                response = await client.get(f"{DEEZER_API}{path}", params=params)
+            if response.status_code == 429 or response.status_code >= 500:
+                last_error = f"Deezer unavailable: HTTP {response.status_code}"
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(0.6 * (attempt + 1))
+                    continue
+                raise CatalogError(last_error)
             response.raise_for_status()
             payload = response.json()
-    except httpx.HTTPError as exc:
-        raise CatalogError(f"Deezer unavailable: {exc}") from exc
+        except httpx.HTTPError as exc:
+            last_error = f"Deezer unavailable: {exc}"
+            if attempt + 1 < attempts and isinstance(
+                exc, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError)
+            ):
+                await asyncio.sleep(0.6 * (attempt + 1))
+                continue
+            raise CatalogError(last_error) from exc
 
-    if isinstance(payload, dict) and payload.get("error"):
-        error = payload["error"]
-        raise CatalogError(f"Deezer error {error.get('code')}: {error.get('message')}")
+        if isinstance(payload, dict) and payload.get("error"):
+            error = payload["error"]
+            if error.get("code") == 4 and attempt + 1 < attempts:
+                # Deezer Quota limit exceeded иногда приходит телом при HTTP 200.
+                last_error = f"Deezer error 4: {error.get('message')}"
+                await asyncio.sleep(0.6 * (attempt + 1))
+                payload = None
+                continue
+            raise CatalogError(f"Deezer error {error.get('code')}: {error.get('message')}")
+        break
 
+    if payload is None:
+        raise CatalogError(last_error)
     cache_put(db_path, key, payload)
     return payload
 

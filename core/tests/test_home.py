@@ -441,6 +441,9 @@ async def test_genre_shelf_caps_two_tracks_per_artist_and_excludes_liked(db, mon
     assert len(same) == 2
     assert [s["id"] for s in same] == ["tr_301", "tr_302"]
     assert len(shelf["songs"]) <= 12
+    # Раскладка по кругу: два трека одного артиста не идут подряд.
+    ids = [s["artistId"] for s in shelf["songs"]]
+    assert all(ids[i] != ids[i + 1] for i in range(len(ids) - 1)), ids
 
 
 async def test_genre_shelf_chanson_without_deezer_chart_uses_artist_tops(db, monkeypatch):

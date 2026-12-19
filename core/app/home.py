@@ -305,18 +305,34 @@ def _compose_shelf(
     kept = filter_home_tracks(
         candidates, liked_keys=liked_keys, disliked=disliked, muted=muted
     )
-    selected: list[dict] = []
-    counts: dict[str, int] = {}
+    # Раскладка по кругу между артистами: не больше `per_artist` треков с артиста
+    # и никаких двух его треков подряд (свежие релизы + чарт перемешиваются
+    # именами, а не блоками «по два с одного»).
+    buckets: dict[str, list[dict]] = {}
+    order: list[str] = []
     for item in kept:
         artist = str(item.get("artist_id") or item.get("artist") or "")
         if artist.startswith("ar_"):
             artist = artist[3:]
-        if artist and counts.get(artist, 0) >= per_artist:
+        key = artist or str(item.get("id") or "")
+        bucket = buckets.setdefault(key, [])
+        if len(bucket) >= per_artist:
             continue
-        if artist:
-            counts[artist] = counts.get(artist, 0) + 1
-        selected.append(item)
-        if len(selected) >= max_tracks:
+        if key not in order:
+            order.append(key)
+        bucket.append(item)
+    selected: list[dict] = []
+    while len(selected) < max_tracks:
+        progressed = False
+        for key in order:
+            bucket = buckets.get(key) or []
+            if not bucket:
+                continue
+            selected.append(bucket.pop(0))
+            progressed = True
+            if len(selected) >= max_tracks:
+                break
+        if not progressed:
             break
     return selected
 
