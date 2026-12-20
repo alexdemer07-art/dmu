@@ -14,9 +14,10 @@ Restart=always
 RestartSec=3
 # Страховка: сервис не должен выесть RAM слабого VPS. 2026-12-20: 200M оказалось
 # мало — база 175 МБ плюс сборка Главной уходили в swap и вешали весь сервис;
-# 400M — мягкий порог (reclaim), 600M — жёсткий потолок (2 ГБ RAM + 2 ГБ swap).
-MemoryHigh=400M
-MemoryMax=600M
+# 800M — мягкий порог (reclaim), 1G — жёсткий потолок (2 ГБ RAM + 2 ГБ swap;
+# в обычной работе сервис ест ~70 МБ, запас — на всплески сборки и scrypt).
+MemoryHigh=800M
+MemoryMax=1024M
 
 [Install]
 WantedBy=multi-user.target
