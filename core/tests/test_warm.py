@@ -122,8 +122,11 @@ def test_warm_endpoint_reaches_the_real_warmup(client, monkeypatch):
 def test_warm_tracks_resolves_in_wave_order(settings, monkeypatch):
     calls: list[tuple] = []
 
+    bg_flags: list[bool] = []
+
     def fake_resolve(db_path, track_id, artist, title, duration=None, **kwargs):
         calls.append((track_id, artist, title))
+        bg_flags.append(kwargs.get("background") is True)
         return stream(track_id)
 
     monkeypatch.setattr(sources, "resolve", fake_resolve)
@@ -133,6 +136,7 @@ def test_warm_tracks_resolves_in_wave_order(settings, monkeypatch):
     assert ready == 3
     assert [track for track, _, _ in calls] == ["tr_1000", "tr_1001", "tr_1002"]
     assert calls[0][1:] == ("Сплин", "Трек 0")
+    assert bg_flags == [True, True, True], "прогрев идёт фоновой веткой и не держит клик"
 
 
 def test_warm_tracks_yields_to_a_real_search(settings, monkeypatch):

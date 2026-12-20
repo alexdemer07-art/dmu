@@ -476,6 +476,8 @@ async def artist_page(db_path: Path, artist_id: str) -> dict:
                         "artist": artist_name,
                         "artistId": ensured_artist,
                         "coverArt": album_local_id,
+                        # URL обложки для веба: `coverArt` — локальный id, а не картинка.
+                        "cover": mapped.get("cover"),
                         "songCount": int(mapped.get("tracks") or 0),
                         "duration": 0,
                         "year": mapped.get("year"),
@@ -488,7 +490,7 @@ async def artist_page(db_path: Path, artist_id: str) -> dict:
         with connect(db_path) as conn:
             rows = conn.execute(
                 """
-                SELECT al.id, al.name, al.year, al.artist_id,
+                SELECT al.id, al.name, al.year, al.artist_id, al.cover_art AS cover,
                        COUNT(t.id) AS song_count,
                        COALESCE(SUM(t.duration), 0) AS total_duration
                   FROM albums al
@@ -506,6 +508,7 @@ async def artist_page(db_path: Path, artist_id: str) -> dict:
                 "artist": artist_name,
                 "artistId": row["artist_id"],
                 "coverArt": row["id"],
+                "cover": row["cover"],
                 "songCount": int(row["song_count"] or 0),
                 "duration": int(row["total_duration"] or 0),
                 "year": row["year"],

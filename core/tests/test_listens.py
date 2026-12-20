@@ -271,22 +271,54 @@ def test_admin_stats_lists_users_without_listens(tmp_path, secret_key):
     assert names[VIEWER]["likes"] == 0
 
 
-def _scrobble(client: TestClient, submission: str, track_id: str = "tr_1") -> dict:
+def _scrobble(
+    client: TestClient,
+    submission: str,
+    track_id: str = "tr_1",
+    reports_time: bool = False,
+    user_agent: str = "Mozilla/5.0 (Linux; Android 15; Pixel)",
+) -> dict:
+    params = {
+        "u": OWNER,
+        "p": PASSWORD,
+        "v": "1.16.1",
+        "c": "test",
+        "f": "json",
+        "id": track_id,
+        "submission": submission,
+    }
+    if reports_time:
+        params["reportsTime"] = "true"
     response = client.get(
         "/rest/scrobble",
-        params={
-            "u": OWNER,
-            "p": PASSWORD,
-            "v": "1.16.1",
-            "c": "test",
-            "f": "json",
-            "id": track_id,
-            "submission": submission,
-        },
-        headers={"User-Agent": "Mozilla/5.0 (Linux; Android 15; Pixel)"},
+        params=params,
+        headers={"User-Agent": user_agent},
     )
     assert response.status_code == 200, response.text
     return response.json()["subsonic-response"]
+
+
+def test_scrobble_from_native_client_does_not_double_record_time(tmp_path, secret_key):
+    """Приложение шлёт точные секунды в /api/listens — оценка по скроблу лишняя."""
+    client, settings = make_client(tmp_path, secret_key)
+    login(client)
+
+    assert _scrobble(
+        client, "true", reports_time=True, user_agent="DMU/0.1.40 (Android)"
+    )["status"] == "ok"
+    response = client.post(
+        "/api/listens",
+        json={"track_id": "tr_1", "seconds": 137, "completed": True, "source": "app"},
+        headers={**CSRF, "User-Agent": "DMU/0.1.40 (Android)"},
+    )
+
+    assert response.status_code == 200
+    rows = listen_rows(settings)
+    assert len(rows) == 1, "одна точная запись, а не точная + оценка"
+    assert rows[0]["seconds"] == 137
+    assert rows[0]["completed"] == 1
+    assert rows[0]["source"] == "app"
+    assert rows[0]["device"] == "Android"
 
 
 def test_scrobble_from_phone_records_full_track(tmp_path, secret_key):

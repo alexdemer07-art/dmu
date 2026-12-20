@@ -183,6 +183,7 @@ def warm_tracks(settings, cards) -> int:
                 card.duration,
                 mirrors=settings.hitmo_mirrors,
                 cdn=settings.hitmo_cdn,
+                background=True,
             )
         except sources.SourceError:
             continue
@@ -240,6 +241,7 @@ def warm_ids(settings, track_ids, limit: int = WARM_LIMIT) -> int:
                     row["duration"],
                     mirrors=settings.hitmo_mirrors,
                     cdn=settings.hitmo_cdn,
+                    background=True,
                 )
             except sources.SourceError:
                 continue

@@ -25,7 +25,10 @@ import sqlite3
 # «web», «Web» и «веб» как три разных способа слушать.
 SOURCE_WEB = "web"
 SOURCE_PHONE = "phone"
-SOURCES = (SOURCE_WEB, SOURCE_PHONE)
+# Нативные приложения (Android/десктоп) присылают точные секунды сами, а не
+# через пару скроблов: отдельная метка, чтобы не смешивать с оценкой Subsonic.
+SOURCE_APP = "app"
+SOURCES = (SOURCE_WEB, SOURCE_PHONE, SOURCE_APP)
 
 KEEP_DAYS = 30
 # Потолок одного замера — час. Больше присылает только сломанный или

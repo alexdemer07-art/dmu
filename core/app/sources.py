@@ -279,7 +279,13 @@ _FAILURES_LOCK = threading.Lock()
 
 # Один поиск одновременно: на 1 vCPU параллельные `yt-dlp` — это не скорость,
 # а два процесса, дерущихся за ядро. Остальные ждут здесь же.
+#
+# Фоновый прогрев идёт через отдельную блокировку: если прогрев уже начал
+# долгий поиск (yt-dlp до 60 с), клик человека не должен стоять за ним в
+# очереди. Сам прогрев по-прежнему уступает: перед каждым треком он смотрит
+# `is_resolving()` (занята ли пользовательская блокировка).
 _RESOLVE_LOCK = threading.Lock()
+_BACKGROUND_RESOLVE_LOCK = threading.Lock()
 
 # Поколение прогрева: растёт, когда человек нажимает «играть». Фон видит смену
 # и бросает остаток очереди — прогревать то, что уже не сыграет, незачем.
@@ -362,6 +368,7 @@ def resolve(
     ytdlp_timeout: float = YTDLP_TIMEOUT,
     providers: tuple[str, ...] | None = None,
     now: dt.datetime | None = None,
+    background: bool = False,
 ) -> Stream:
     """Прямая ссылка на аудио: из кэша, иначе поиском по источникам.
 
@@ -388,8 +395,10 @@ def resolve(
     if _recently_failed(track_id, moment):
         raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
 
-    # Ждём семафор только те, кому действительно надо искать.
-    with _RESOLVE_LOCK:
+    # Ждём семафор только те, кому действительно надо искать. Фоновый
+    # прогрев не занимает пользовательскую блокировку — клик не ждёт его 60 с.
+    lock = _BACKGROUND_RESOLVE_LOCK if background else _RESOLVE_LOCK
+    with lock:
         cached = _cached(db_path, track_id, moment, mirrors, cdn, providers=providers)
         if cached is not None:
             return cached
@@ -456,7 +465,7 @@ def resolve(
 
 
 def is_resolving() -> bool:
-    """Идёт ли сейчас поиск. По этому признаку фон уступает человеку."""
+    """Идёт ли сейчас пользовательский поиск. По этому признаку фон уступает человеку."""
     return _RESOLVE_LOCK.locked()
 
 

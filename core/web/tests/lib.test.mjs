@@ -19,11 +19,15 @@ import {
   inviteCodeFromPath,
   isAuthFailure,
   isShellPath,
+  bareId,
+  mergeTracks,
   missingCopies,
   needsCsrf,
   needsPersistentStorage,
   pendingCount,
   pickMatched,
+  shouldPrefetchWave,
+  waveRequestParams,
   playbackFallback,
   playbackPlan,
   playableQueue,
@@ -144,6 +148,54 @@ test('isAuthFailure ловит 10, 40 и HTTP 401', () => {
 test('trackKey приводит артиста и название к одному виду', () => {
   assert.equal(trackKey({ artist: ' Daft Punk ', title: 'One More Time' }), 'daft punk|one more time');
   assert.equal(trackKey({}), '|');
+});
+
+test('bareId снимает только известные префиксы библиотеки', () => {
+  assert.equal(bareId('tr_123'), '123');
+  assert.equal(bareId('al_42'), '42');
+  assert.equal(bareId('ar_7'), '7');
+  assert.equal(bareId(' 123 '), '123');
+  assert.equal(bareId(''), '');
+  assert.equal(bareId(null), '');
+});
+
+test('waveRequestParams собирает лимит, seed_track и exclude без дублей', () => {
+  assert.deepEqual(waveRequestParams({ limit: 20 }), { limit: 20 });
+  assert.deepEqual(
+    waveRequestParams({
+      limit: 100,
+      seedTrackId: 'tr_99',
+      excludeIds: ['tr_1', '2', 'tr_1', '', 'abc'],
+    }),
+    { limit: 50, seed_track: '99', exclude: '1,2,abc' },
+  );
+  assert.deepEqual(
+    waveRequestParams({ limit: 0, seedTrackId: 'not-a-number', excludeLimit: 2, excludeIds: ['1', '2', '3'] }),
+    { limit: 1, exclude: '2,3' },
+  );
+});
+
+test('mergeTracks доклеивает волну без повторов по id и артист+название', () => {
+  const queue = [
+    { id: 'tr_1', artist: 'A', title: 'One' },
+    { id: '2', artist: 'B', title: 'Two' },
+  ];
+  const incoming = [
+    { id: '1', artist: 'A', title: 'One' },
+    { id: '3', artist: 'a', title: 'one' },
+    { id: '4', artist: 'C', title: 'Three' },
+  ];
+  const { tracks, added } = mergeTracks(queue, incoming);
+  assert.deepEqual(tracks.map((track) => track.id), ['tr_1', '2', '4']);
+  assert.deepEqual(added.map((track) => track.id), ['4']);
+});
+
+test('shouldPrefetchWave просит дозаправку перед концом очереди', () => {
+  assert.equal(shouldPrefetchWave(0, 30, 3), false);
+  assert.equal(shouldPrefetchWave(26, 30, 3), true);
+  assert.equal(shouldPrefetchWave(29, 30, 3), true);
+  assert.equal(shouldPrefetchWave(0, 0, 3), false);
+  assert.equal(shouldPrefetchWave(-1, 5, 3), false);
 });
 
 test('formatDuration печатает минуты и секунды', () => {

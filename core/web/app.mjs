@@ -3,6 +3,7 @@
 import {
   AUTOSAVE_LIMIT,
   apiUrl,
+  bareId,
   copyDownloadAllowed,
   enqueuePending,
   errorMessage,
@@ -11,6 +12,7 @@ import {
   favoriteKey,
   formatDuration,
   isAuthFailure,
+  mergeTracks,
   missingCopies,
   needsPersistentStorage,
   pickMatched,
@@ -19,6 +21,7 @@ import {
   playableQueue,
   previewUrl,
   requestHeaders,
+  shouldPrefetchWave,
   streamUrl,
   subtitleFor,
   summarizeCommit,
@@ -27,6 +30,7 @@ import {
   trackCard,
   trackKey,
   warmCards,
+  waveRequestParams,
 } from './lib.mjs';
 import { deleteFavorite, getFavorite, listFavorites, putFavorite } from './cache.mjs';
 import { createMeter } from './listen.mjs';
@@ -34,11 +38,17 @@ import { createMeter } from './listen.mjs';
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  tab: 'tracks',
-  data: { tracks: [], wave: [], albums: [], artists: [], likes: [] },
+  tab: 'home',
+  data: { home: [], tracks: [], wave: [], artists: [], likes: [] },
   liked: new Map(), // ключ трека → id в библиотеке
   queue: [],
   index: -1,
+  // Подэкран «артист» / «альбом» поверх вкладки; back — куда вернуться.
+  subview: null,
+  homeLoading: false,
+  searching: false,
+  // Волна — бесконечная: дозаправляем очередь кусками, помня контекст.
+  waveMode: { active: false, seedTrackId: null, loading: false },
 };
 
 const audio = $('audio');
@@ -124,51 +134,256 @@ function render() {
   const list = $('list');
   const empty = $('empty');
   const importPanel = $('import');
+  const crumbs = $('crumbs');
 
-  if (state.tab === 'import') {
+  if (state.tab === 'import' && !state.subview) {
     importPanel.style.display = 'block';
     list.style.display = 'none';
     empty.style.display = 'none';
+    crumbs.style.display = 'none';
     return;
   }
   importPanel.style.display = 'none';
   list.innerHTML = '';
 
+  if (state.subview) {
+    crumbs.style.display = 'flex';
+    $('crumbTitle').textContent = state.subview.title || '';
+    renderSubview(list, empty);
+    return;
+  }
+  crumbs.style.display = 'none';
+
+  if (state.tab === 'home') {
+    renderHome(list, empty);
+    return;
+  }
+  if (state.tab === 'search') {
+    renderSearch(list, empty);
+    return;
+  }
+  if (state.tab === 'wave') {
+    const items = state.data.wave || [];
+    if (!items.length) {
+      showEmpty(list, empty, 'Волна пуста. Нажми «Волна» ещё раз — каталог мог не ответить.');
+      return;
+    }
+    list.style.display = 'flex';
+    empty.style.display = 'none';
+    items.forEach((item) =>
+      list.appendChild(row(item, 'track', { onPlay: () => playQueue(items, item, { wave: true }) })),
+    );
+    return;
+  }
+
   const items = state.data[state.tab] || [];
   if (!items.length) {
-    empty.style.display = 'block';
-    empty.textContent =
+    showEmpty(
+      list,
+      empty,
       state.tab === 'likes'
         ? 'Пока пусто. Лайкни трек в поиске — он появится здесь.'
-        : state.tab === 'wave'
-          ? 'Волна пуста. Нажми «Волна» ещё раз — каталог мог не ответить.'
-          : 'Введи запрос в поиске сверху.';
-    list.style.display = 'none';
+        : 'Введи запрос в поиске сверху.',
+    );
+    return;
+  }
+  list.style.display = 'flex';
+  empty.style.display = 'none';
+  items.forEach((item) =>
+    list.appendChild(row(item, 'track', { onPlay: () => playQueue(items, item) })),
+  );
+}
+
+function showEmpty(list, empty, text) {
+  empty.style.display = 'block';
+  empty.textContent = text;
+  list.style.display = 'none';
+  list.innerHTML = '';
+}
+
+function sectionTitle(text) {
+  const el = document.createElement('div');
+  el.className = 'section-title';
+  el.textContent = text;
+  return el;
+}
+
+function renderHome(list, empty) {
+  const shelves = state.data.home || [];
+  if (!shelves.length) {
+    showEmpty(
+      list,
+      empty,
+      state.homeLoading ? 'Загружаю главную…' : 'Главная пуста. Каталог мог не ответить.',
+    );
+    return;
+  }
+  empty.style.display = 'none';
+  list.style.display = 'block';
+  for (const shelf of shelves) {
+    const songs = shelf.songs || [];
+    if (!songs.length) continue;
+    list.appendChild(sectionTitle(shelf.title || 'Полка'));
+    const cards = document.createElement('div');
+    cards.className = 'cards';
+    songs.forEach((song) =>
+      cards.appendChild(
+        trackCardEl(song, {
+          onPlay: () => playQueue(songs, song),
+          onWave: () => startWaveFromTrack(song),
+        }),
+      ),
+    );
+    list.appendChild(cards);
+  }
+}
+
+function renderSearch(list, empty) {
+  const tracks = state.data.tracks || [];
+  const artists = state.data.artists || [];
+  if (!tracks.length && !artists.length) {
+    if (state.searching) {
+      list.innerHTML = '';
+      list.style.display = 'none';
+      empty.style.display = 'none';
+      return;
+    }
+    showEmpty(
+      list,
+      empty,
+      searchSettled ? 'Ничего не найдено.' : 'Введи запрос в поиске сверху.',
+    );
     return;
   }
   empty.style.display = 'none';
   list.style.display = 'flex';
-  items.forEach((item) => list.appendChild(row(item, state.tab)));
+  if (artists.length) {
+    list.appendChild(sectionTitle('Исполнители'));
+    artists.forEach((artist) =>
+      list.appendChild(row(artist, 'artist', { onOpen: () => openArtist(artist) })),
+    );
+  }
+  if (tracks.length) {
+    list.appendChild(sectionTitle('Треки'));
+    tracks.forEach((track) =>
+      list.appendChild(row(track, 'track', { onPlay: () => playQueue(tracks, track) })),
+    );
+  }
+}
+
+function renderSubview(list, empty) {
+  const view = state.subview;
+  empty.style.display = 'none';
+  list.style.display = 'flex';
+  if (view.kind === 'artist') {
+    const top = view.top || [];
+    const albums = view.albums || [];
+    const similar = view.similar || [];
+    if (top.length) {
+      list.appendChild(sectionTitle('Топ треков'));
+      top.forEach((track) =>
+        list.appendChild(row(track, 'track', { onPlay: () => playQueue(top, track) })),
+      );
+    }
+    if (albums.length) {
+      list.appendChild(sectionTitle('Альбомы'));
+      albums.forEach((album) =>
+        list.appendChild(row(album, 'album', { onOpen: () => openAlbum(album) })),
+      );
+    }
+    if (similar.length) {
+      list.appendChild(sectionTitle('Похожие исполнители'));
+      similar.forEach((artist) =>
+        list.appendChild(row(artist, 'artist', { onOpen: () => openArtist(artist) })),
+      );
+    }
+    if (!top.length && !albums.length && !similar.length) {
+      showEmpty(list, empty, 'У артиста пока нет треков.');
+    }
+    return;
+  }
+  const tracks = view.tracks || [];
+  if (!tracks.length) {
+    showEmpty(list, empty, 'В альбоме нет треков.');
+    return;
+  }
+  tracks.forEach((track) =>
+    list.appendChild(row(track, 'track', { onPlay: () => playQueue(tracks, track) })),
+  );
 }
 
 function placeholderCover() {
   return 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="44" height="44"%3E%3Crect width="44" height="44" fill="%231e222c"/%3E%3C/svg%3E';
 }
 
-function row(item, tab) {
+function coverSrc(item) {
+  for (const value of [item?.cover, item?.picture, item?.artistImageUrl, item?.coverArt]) {
+    if (typeof value === 'string' && /^https?:\/\//.test(value)) return value;
+  }
+  return placeholderCover();
+}
+
+function attachCover(img, item) {
+  img.loading = 'lazy';
+  img.alt = '';
+  img.src = coverSrc(item);
+  // Без сети обложка не придёт: заглушка вместо битой иконки.
+  img.onerror = () => {
+    img.onerror = null;
+    img.src = placeholderCover();
+  };
+}
+
+function trackCardEl(item, opts = {}) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const img = document.createElement('img');
+  img.className = 'cover';
+  attachCover(img, item);
+  card.appendChild(img);
+  const title = document.createElement('div');
+  title.className = 'title';
+  title.textContent = item.title || '—';
+  card.appendChild(title);
+  const sub = document.createElement('div');
+  sub.className = 'sub';
+  sub.textContent = [item.artist, fmt(item.duration)].filter(Boolean).join(' · ');
+  card.appendChild(sub);
+  card.addEventListener('click', (event) => {
+    if (event.target.closest('.action')) return;
+    opts.onPlay?.();
+  });
+  const actions = document.createElement('div');
+  actions.style.cssText = 'display:flex;gap:2px;margin-top:4px';
+  const play = document.createElement('button');
+  play.className = 'action';
+  play.textContent = '▶';
+  play.title = 'Слушать';
+  play.addEventListener('click', (event) => {
+    event.stopPropagation();
+    opts.onPlay?.();
+  });
+  actions.appendChild(play);
+  const wave = document.createElement('button');
+  wave.className = 'action';
+  wave.textContent = '🌊';
+  wave.title = 'Волна по треку';
+  wave.addEventListener('click', (event) => {
+    event.stopPropagation();
+    opts.onWave?.();
+  });
+  actions.appendChild(wave);
+  card.appendChild(actions);
+  return card;
+}
+
+function row(item, kind, opts = {}) {
   const div = document.createElement('div');
-  div.className = 'row';
+  div.className = 'row' + (kind === 'artist' || kind === 'album' ? ' clickable' : '');
 
   const cover = document.createElement('img');
   cover.className = 'cover';
-  cover.loading = 'lazy';
-  cover.alt = '';
-  cover.src = item.cover || item.picture || placeholderCover();
-  // Без сети обложка не придёт: заглушка вместо битой иконки.
-  cover.onerror = () => {
-    cover.onerror = null;
-    cover.src = placeholderCover();
-  };
+  attachCover(cover, item);
   div.appendChild(cover);
 
   const meta = document.createElement('div');
@@ -176,21 +391,24 @@ function row(item, tab) {
 
   const title = document.createElement('div');
   title.className = 'title';
-  title.textContent = tab === 'artists' ? item.name : item.title;
+  title.textContent = kind === 'artist' ? item.name : kind === 'album' ? item.name || item.title : item.title;
   if (item.explicit) title.appendChild(badge('explicit', 'badge explicit'));
-  if (tab === 'likes' && item.state === 'pending') title.appendChild(badge('в очереди', 'badge'));
+  if (kind === 'track' && item.state === 'pending') title.appendChild(badge('в очереди', 'badge'));
   meta.appendChild(title);
 
   const sub = document.createElement('div');
   sub.className = 'sub';
-  sub.textContent = subtitleFor(item, tab, fmt);
+  sub.textContent =
+    kind === 'artist'
+      ? subtitleFor(item, 'artists', fmt)
+      : kind === 'album'
+        ? subtitleFor(item, 'albums', fmt)
+        : [item.artist, item.album, fmt(item.duration)].filter(Boolean).join(' · ');
   meta.appendChild(sub);
-
   div.appendChild(meta);
 
-  if (tab === 'artists' || tab === 'albums') {
-    div.style.cursor = 'pointer';
-    div.addEventListener('click', () => openCollection(item, tab));
+  if (kind === 'artist' || kind === 'album') {
+    div.addEventListener('click', () => opts.onOpen?.(item));
     return div;
   }
 
@@ -199,8 +417,37 @@ function row(item, tab) {
   play.textContent = '▶';
   play.title = 'Слушать';
   play.setAttribute('aria-label', 'Слушать');
-  play.addEventListener('click', () => playItem(item));
+  play.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (opts.onPlay) opts.onPlay();
+    else playItem(item);
+  });
   div.appendChild(play);
+
+  const wave = document.createElement('button');
+  wave.className = 'action';
+  wave.textContent = '🌊';
+  wave.title = 'Волна по треку';
+  wave.setAttribute('aria-label', 'Волна по треку');
+  wave.addEventListener('click', (event) => {
+    event.stopPropagation();
+    startWaveFromTrack(item);
+  });
+  div.appendChild(wave);
+
+  const albumRef = item.album_id || item.albumId;
+  if (albumRef) {
+    const album = document.createElement('button');
+    album.className = 'action';
+    album.textContent = '💿';
+    album.title = 'Открыть альбом';
+    album.setAttribute('aria-label', 'Открыть альбом');
+    album.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openAlbumById(albumRef, item.album || '');
+    });
+    div.appendChild(album);
+  }
 
   const likedKey = keyOf(item);
   const isLiked = state.liked.has(likedKey);
@@ -208,7 +455,11 @@ function row(item, tab) {
   like.className = 'action' + (isLiked ? ' liked' : '');
   like.textContent = isLiked ? '♥' : '♡';
   like.title = isLiked ? 'Убрать лайк' : 'Лайкнуть и скачать';
-  like.addEventListener('click', () => toggleLike(item, like, likedKey));
+  like.setAttribute('aria-label', like.title);
+  like.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleLike(item, like, likedKey);
+  });
   div.appendChild(like);
 
   return div;
@@ -550,34 +801,131 @@ async function fillMissingCopies() {
   }
 }
 
-async function openCollection(item, tab) {
+async function openArtist(artist) {
   try {
-    if (tab === 'artists') {
-      const res = await api(`artist/${item.id}`);
-      state.data.albums = res.albums || [];
-      state.tab = 'albums';
-    } else {
-      const res = await api(`album/${item.id}`);
-      state.data.tracks = res.tracks || [];
-      state.tab = 'tracks';
-    }
-    syncTabs();
+    const res = await api(`artist/${bareId(artist.id)}`);
+    state.subview = {
+      kind: 'artist',
+      title: res.artist?.name || artist.name || '',
+      artist: res.artist || artist,
+      albums: res.albums || [],
+      top: res.top || [],
+      similar: res.similar || [],
+      back: state.subview || null,
+    };
     render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
     toast(err.message);
   }
 }
 
-async function playItem(item) {
+async function openAlbum(album) {
+  await openAlbumById(album?.id, album?.name || album?.title || '');
+}
+
+async function openAlbumById(rawId, fallbackTitle = '') {
+  const id = bareId(rawId);
+  if (!/^\d+$/.test(id)) {
+    toast('Альбом не найден');
+    return;
+  }
+  try {
+    const res = await api(`album/${id}`);
+    const back = state.subview?.kind === 'artist' ? state.subview : state.subview?.back || null;
+    const album = res.album || {};
+    state.subview = {
+      kind: 'album',
+      title: album.title || album.name || fallbackTitle || 'Альбом',
+      album,
+      tracks: res.tracks || [],
+      back,
+    };
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function sourceForCurrentView() {
+  if (state.subview?.kind === 'album') return state.subview.tracks || [];
+  return state.data[state.tab] || state.data.tracks || [];
+}
+
+async function playQueue(items, item, { wave = false, seedTrackId = null } = {}) {
   // В очередь идут все треки: полный файл сервер достанет сам, превью — запас.
-  const source = state.data[state.tab] || state.data.tracks;
-  state.queue = playableQueue(source);
-  state.index = state.queue.findIndex((track) => keyOf(track) === keyOf(item));
+  state.queue = playableQueue(items);
+  state.index = state.queue.findIndex(
+    (track) =>
+      (track.id && item.id && bareId(track.id) === bareId(item.id)) || keyOf(track) === keyOf(item),
+  );
   if (state.index < 0) {
     state.queue = [item];
     state.index = 0;
   }
+  state.waveMode = { active: Boolean(wave), seedTrackId: wave ? seedTrackId : null, loading: false };
+  if (wave && state.tab === 'wave' && !state.subview) state.data.wave = state.queue.slice();
   await startTrack(item);
+  maybePrefetchWave();
+}
+
+async function playItem(item) {
+  const wave = state.tab === 'wave' && !state.subview;
+  await playQueue(sourceForCurrentView(), item, { wave });
+}
+
+async function startWaveFromTrack(item) {
+  const seed = bareId(item.id);
+  if (!/^\d+$/.test(seed)) {
+    toast('Для этого трека волна недоступна');
+    return;
+  }
+  state.subview = null;
+  state.tab = 'wave';
+  state.data.wave = [item];
+  syncTabs();
+  state.queue = [item];
+  state.index = 0;
+  state.waveMode = { active: true, seedTrackId: seed, loading: false };
+  render();
+  await startTrack(item);
+  maybePrefetchWave();
+}
+
+function maybePrefetchWave() {
+  if (!state.waveMode.active) return;
+  if (!shouldPrefetchWave(state.index, state.queue.length, 4)) return;
+  ensureWaveChunk().catch(() => {});
+}
+
+/** Дозаправка бесконечной волны: тот же контекст (сид трека или персональная). */
+async function ensureWaveChunk() {
+  const mode = state.waveMode;
+  if (!mode.active || mode.loading) return false;
+  mode.loading = true;
+  try {
+    const params = waveRequestParams({
+      limit: 20,
+      seedTrackId: mode.seedTrackId,
+      excludeIds: state.queue.map((track) => track.id),
+    });
+    const res = await api('wave', { params });
+    const { tracks, added } = mergeTracks(state.queue, res.tracks || []);
+    state.queue = tracks;
+    if (state.tab === 'wave' && !state.subview) {
+      state.data.wave = tracks.slice();
+      if (added.length) render();
+    }
+    if (added.length) warmWave(added);
+    return added.length > 0;
+  } catch (err) {
+    if (err instanceof AuthRequired) throw err;
+    toast(err.message);
+    return false;
+  } finally {
+    mode.loading = false;
+  }
 }
 
 let current = null;
@@ -818,13 +1166,24 @@ function fallbackToPreview(item, reason) {
   toast(message);
 }
 
-function next() {
+async function next() {
   if (state.index + 1 < state.queue.length) {
     state.index += 1;
-    startTrack(state.queue[state.index]);
-  } else {
-    audio.pause();
+    await startTrack(state.queue[state.index]);
+    maybePrefetchWave();
+    return;
   }
+  if (state.waveMode.active) {
+    const got = await ensureWaveChunk();
+    if (got && state.index + 1 < state.queue.length) {
+      state.index += 1;
+      await startTrack(state.queue[state.index]);
+      maybePrefetchWave();
+      return;
+    }
+    toast('Волна закончилась');
+  }
+  audio.pause();
 }
 
 audio.addEventListener('timeupdate', () => {
@@ -852,7 +1211,7 @@ audio.addEventListener('ended', () => {
     playStream(current, 'превью кончилось');
     return;
   }
-  next();
+  next().catch(() => {});
 });
 audio.addEventListener('error', () => {
   // Откатываемся строго на шаг вперёд: local → stream → preview.
@@ -889,25 +1248,57 @@ $('player').addEventListener('click', (event) => {
 });
 
 let searchTimer;
+let searchSeq = 0;
+let searchSettled = false;
+
 $('q').addEventListener('input', (event) => {
   clearTimeout(searchTimer);
   const query = event.target.value.trim();
-  if (query.length < 2) return;
+  if (query.length < 2) {
+    searchSeq += 1;
+    searchSettled = false;
+    state.searching = false;
+    $('searching').style.display = 'none';
+    state.data.tracks = [];
+    state.data.artists = [];
+    if (state.tab === 'search') render();
+    return;
+  }
+  state.searching = true;
+  state.data.tracks = [];
+  state.data.artists = [];
+  state.tab = 'search';
+  state.subview = null;
+  syncTabs();
+  $('searching').style.display = 'block';
+  render();
   searchTimer = setTimeout(() => doSearch(query), 380);
 });
 
 async function doSearch(query) {
+  const seq = ++searchSeq;
+  state.searching = true;
+  $('searching').style.display = 'block';
   try {
     const res = await api('search', { params: { q: query } });
+    if (seq !== searchSeq) return;
     state.data.tracks = res.tracks || [];
-    state.data.albums = res.albums || [];
     state.data.artists = res.artists || [];
+    searchSettled = true;
     setHint('');
-    if (state.tab === 'likes') state.tab = 'tracks';
+    state.tab = 'search';
+    state.subview = null;
     syncTabs();
     render();
   } catch (err) {
+    if (seq !== searchSeq) return;
     toast(err.message);
+  } finally {
+    if (seq === searchSeq) {
+      state.searching = false;
+      $('searching').style.display = 'none';
+      if (state.tab === 'search') render();
+    }
   }
 }
 
@@ -921,13 +1312,20 @@ $('tabs').addEventListener('click', async (event) => {
   const btn = event.target.closest('.tab');
   if (!btn) return;
   state.tab = btn.dataset.tab;
+  state.subview = null;
   syncTabs();
+  if (state.tab === 'home' && !state.data.home.length) await loadHome().catch(() => {});
   if (state.tab === 'likes' && !(await loadLikes())) {
     // Без сети — сохранённые копии, а не тост с ошибкой.
     await showCachedLikes();
     return;
   }
   if (state.tab === 'wave') await loadWave();
+  render();
+});
+
+$('crumbBack').addEventListener('click', () => {
+  state.subview = state.subview?.back || null;
   render();
 });
 
@@ -997,20 +1395,43 @@ function warmWave(tracks) {
   api('warm', { method: 'POST', body: { tracks: cards } }).catch(() => {});
 }
 
+/** «Главная»: серверные полки (новинки, жанры, чарты) — как в десктопе. */
+async function loadHome(force = false) {
+  state.homeLoading = true;
+  try {
+    const res = await api('home', { params: force ? { force: '1' } : {} });
+    state.data.home = res.shelves || [];
+  } catch (err) {
+    if (err instanceof AuthRequired) throw err;
+    toast(err.message);
+  } finally {
+    state.homeLoading = false;
+    if (state.tab === 'home' && !state.subview) render();
+  }
+}
+
 /**
  * «Моя волна»: сервер собирает её из истории, клиент ничего не досчитывает.
  * `seed` показываем строкой — иначе непонятно, откуда вообще взялись треки.
  */
 async function loadWave() {
+  state.waveMode = { active: true, seedTrackId: null, loading: false };
   try {
     const res = await api('wave', { params: { limit: 30 } });
     state.data.wave = res.tracks || [];
-    const names = ((res.seed && res.seed.artists) || []).map((artist) => artist.name).filter(Boolean);
-    setHint(
-      res.seed && res.seed.mode === 'history' && names.length
-        ? `Волна по мотивам: ${names.join(', ')}. Обновится сама, когда появятся новые лайки.`
-        : 'Волна по глобальному чарту: личной истории пока мало. Лайкни пару треков — станет точнее.',
-    );
+    const seed = res.seed || {};
+    const names = (seed.artists || []).map((artist) => artist.name).filter(Boolean);
+    if (seed.mode === 'history') {
+      setHint(
+        names.length
+          ? `Волна по мотивам: ${names.join(', ')}. Обновится сама, когда появятся новые лайки.`
+          : 'Волна по твоей истории. Обновится сама, когда появятся новые лайки.',
+      );
+    } else if (seed.mode === 'chart') {
+      setHint('Волна по глобальному чарту: личной истории пока мало. Лайкни пару треков — станет точнее.');
+    } else {
+      setHint('Волна собрана по твоей истории.');
+    }
     warmWave(state.data.wave);
   } catch (err) {
     if (err instanceof AuthRequired) throw err;
@@ -1118,6 +1539,7 @@ $('loginForm').addEventListener('submit', async (event) => {
     hideLogin();
     await loadLikes();
     render();
+    loadHome().catch(() => {});
     fillMissingCopies();
     toast('Зашёл. Ищи музыку.');
   } catch (err) {
@@ -1137,9 +1559,19 @@ $('logout').addEventListener('click', async () => {
   } catch {
     // Сессия могла уже истечь: выходим локально в любом случае.
   }
-  state.data = { tracks: [], wave: [], albums: [], artists: [], likes: [] };
+  state.data = { home: [], tracks: [], wave: [], artists: [], likes: [] };
   state.liked = new Map();
+  state.subview = null;
+  state.queue = [];
+  state.index = -1;
+  state.waveMode = { active: false, seedTrackId: null, loading: false };
+  state.tab = 'home';
+  searchSettled = false;
+  state.searching = false;
+  $('q').value = '';
+  $('searching').style.display = 'none';
   $('list').innerHTML = '';
+  syncTabs();
   audio.pause();
   $('player').classList.remove('on');
   setHint('');
@@ -1177,6 +1609,8 @@ async function boot() {
       flushPending();
       // Лайки с других устройств: копий здесь ещё нет, докачиваем понемногу.
       fillMissingCopies();
+      // Главная грузится фоном: сервер может собирать полки несколько секунд.
+      loadHome().catch(() => {});
       return;
     }
     // Сети нет: показываем сохранённые копии, а не пустой экран.
@@ -1197,6 +1631,7 @@ window.addEventListener('online', async () => {
     setHint('');
     render();
     fillMissingCopies();
+    if (!state.data.home.length) loadHome().catch(() => {});
   } catch (err) {
     if (!(err instanceof AuthRequired)) toast(err.message);
   }

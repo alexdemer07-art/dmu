@@ -50,6 +50,22 @@
     padding: 12px 14px; border-radius: var(--radius); font-size: 15px; outline: none;
   }
   .search input:focus { border-color: var(--accent); }
+  .searching { color: var(--muted); font-size: 13px; text-align: center; padding: 18px 0 6px; }
+  .searching i { display: inline-block; width: 6px; height: 6px; margin-left: 3px; border-radius: 50%; background: var(--accent); animation: pulse 1s infinite ease-in-out; }
+  .searching i:nth-child(2) { animation-delay: .15s; }
+  .searching i:nth-child(3) { animation-delay: .3s; }
+  @keyframes pulse { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
+  .crumbs { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .crumbs span { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .section-title { font-size: 16px; font-weight: 700; margin: 14px 2px 6px; }
+  .section-title:first-child { margin-top: 4px; }
+  .cards { display: flex; gap: 10px; overflow-x: auto; padding: 2px 2px 8px; scrollbar-width: thin; }
+  .card { flex: 0 0 132px; background: var(--panel); border: 1px solid transparent; border-radius: var(--radius); padding: 8px; cursor: pointer; }
+  .card:hover { border-color: #2a2f3c; }
+  .card img { width: 116px; height: 116px; border-radius: 8px; object-fit: cover; background: var(--panel-2); display: block; }
+  .card .title { margin-top: 6px; font-size: 13px; }
+  .card .sub { font-size: 11px; }
+  .row.clickable { cursor: pointer; }
   .tabs { display: flex; gap: 6px; margin-bottom: 12px; overflow-x: auto; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
   .tab {
@@ -155,14 +171,19 @@
   <div class="search">
     <input id="q" type="search" placeholder="Найти трек или исполнителя" autocomplete="off">
   </div>
+  <div class="searching" id="searching" style="display:none">Ищу<i></i><i></i><i></i></div>
 
   <div class="tabs" id="tabs">
-    <button class="tab active" data-tab="tracks">Треки</button>
+    <button class="tab active" data-tab="home">Главная</button>
     <button class="tab" data-tab="wave">Волна</button>
-    <button class="tab" data-tab="albums">Альбомы</button>
-    <button class="tab" data-tab="artists">Исполнители</button>
+    <button class="tab" data-tab="search">Поиск</button>
     <button class="tab" data-tab="likes">Мои лайки</button>
     <button class="tab" data-tab="import">Импорт</button>
+  </div>
+
+  <div class="crumbs" id="crumbs" style="display:none">
+    <button class="ghost" id="crumbBack">← Назад</button>
+    <span id="crumbTitle"></span>
   </div>
 
   <div class="import" id="import" style="display:none">

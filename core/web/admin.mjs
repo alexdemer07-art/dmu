@@ -170,11 +170,14 @@ function renderSources(data) {
   const host = $('sources');
   host.replaceChildren();
   const sources = data.sources || {};
-  const web = sources.web || { minutes: 0, listens: 0 };
-  const phone = sources.phone || { minutes: 0, listens: 0 };
+  const minutesOf = (entry) => Number(entry?.minutes ?? (Number(entry?.seconds) || 0) / 60);
+  const web = sources.web || {};
+  const phone = sources.phone || {};
+  const app = sources.app || {};
   const blocks = [
-    ['браузер', fmtMinutes(web.minutes), `${web.listens || 0} замеров`],
-    ['телефон (Subsonic)', fmtMinutes(phone.minutes), `${phone.listens || 0} замеров`],
+    ['браузер', fmtMinutes(minutesOf(web)), `${web.listens || 0} замеров`],
+    ['телефон (Subsonic)', fmtMinutes(minutesOf(phone)), `${phone.listens || 0} замеров`],
+    ['приложение', fmtMinutes(minutesOf(app)), `${app.listens || 0} замеров`],
   ];
   for (const device of data.devices || []) {
     blocks.push([device.device, fmtMinutes(device.minutes), `${device.listens || 0} замеров`]);

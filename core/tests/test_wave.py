@@ -162,6 +162,41 @@ def test_to_song_uses_library_id_prefixes():
     assert song["isDir"] is False
     assert song["type"] == "music"
     assert song["starred"] is None
+    liked = wave.to_song(track("3135556", 27, "Daft Punk", "Aerodynamic"), starred=True)
+    assert liked["starred"] is not None, "забытое любимое в волне должно быть с сердечком"
+
+
+def test_wave_marks_liked_track_as_starred(client, monkeypatch):
+    """«Забытое любимое» в волне приходит с заполненным сердечком."""
+    liked_track = {
+        "id": "10",
+        "artist_id": "5",
+        "artist": "Chart One",
+        "title": "Hit",
+        "album_id": "1010",
+        "album": "Album",
+        "duration": 200,
+        "origin": "favorite",
+        "favorite": True,
+    }
+
+    async def fake_wave(*args, **kwargs):
+        return {"tracks": [liked_track], "seed": {}}
+
+    monkeypatch.setattr(wave, "wave_for_user", fake_wave)
+    with connect(client.app.state.settings.db_path) as conn:
+        user_id = conn.execute("SELECT id FROM users LIMIT 1").fetchone()["id"]
+        conn.execute(
+            "INSERT OR IGNORE INTO tracks(id, title) VALUES('tr_10', 'Hit')"
+        )
+        conn.execute(
+            "INSERT INTO likes(user_id, track_id) VALUES(?, 'tr_10')", (user_id,)
+        )
+
+    body = client.get("/rest/wave", params={**auth(), "count": 5}).json()
+    songs = body["subsonic-response"]["wave"]["song"]
+    assert songs[0]["id"] == "tr_10"
+    assert songs[0]["starred"] is not None
 
 
 # --- волна против подменённого Deezer ------------------------------------

@@ -320,6 +320,39 @@ def test_failure_is_checked_inside_lock(db, monkeypatch):
     assert outcomes == ["error", "error"]
 
 
+def test_foreground_click_does_not_wait_for_background_warm(db, monkeypatch):
+    """Долгий фоновый поиск (yt-dlp до 60 с) не должен блокировать клик человека."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_hitmo(artist, title, *args, **kwargs):
+        if title == "Романс":
+            started.set()
+            release.wait(timeout=5)
+        return sources.Candidate(provider=sources.PROVIDER_HITMO, url=HITMO_URL)
+
+    monkeypatch.setattr(sources, "_resolve_hitmo", fake_hitmo)
+    monkeypatch.setattr(sources, "_resolve_youtube", lambda *a, **k: None)
+    now = dt.datetime(2026, 11, 21, 12, 0, 0)
+
+    background = threading.Thread(
+        target=lambda: sources.resolve(
+            db, "tr_1", "Сплин", "Романс", 205, now=now, background=True
+        )
+    )
+    background.start()
+    try:
+        assert started.wait(timeout=2), "фоновый поиск должен был начаться"
+        began = time.monotonic()
+        stream = sources.resolve(db, "tr_2", "Сплин", "Выхода нет", 200, now=now)
+        elapsed = time.monotonic() - began
+        assert stream.url == HITMO_URL
+        assert elapsed < 1.0, "пользовательский поиск ждал фоновую блокировку"
+    finally:
+        release.set()
+        background.join(timeout=5)
+
+
 def test_cache_is_rechecked_inside_lock(db, monkeypatch):
     """Пока второй ждал семафор, первый уже нашёл: второй берёт из кэша.
 

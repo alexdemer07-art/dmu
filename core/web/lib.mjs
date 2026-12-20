@@ -226,6 +226,65 @@ export function trackKey(track) {
   return `${artist}|${title}`;
 }
 
+/** `tr_123` / `al_42` / `ar_7` → `123` / `42` / `7`: голый id для Deezer-ручек. */
+export function bareId(value) {
+  return String(value ?? '').trim().replace(/^(?:tr|al|ar)_/, '');
+}
+
+/**
+ * Параметры дозаправки волны: лимит, сид трека и исключение уже стоящих в очереди.
+ *
+ * Сервер понимает и голые Deezer id, и префикс `tr_`; приводим к голым, чтобы
+ * один и тот же трек из поиска и из волны не задваивался в `exclude`.
+ */
+export function waveRequestParams({
+  limit = 20,
+  seedTrackId = null,
+  excludeIds = [],
+  excludeLimit = 200,
+} = {}) {
+  const safeLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(50, Math.floor(Number(limit)))) : 20;
+  const params = { limit: safeLimit };
+  const seed = bareId(seedTrackId);
+  if (/^\d+$/.test(seed)) params.seed_track = seed;
+  const max = Number.isFinite(Number(excludeLimit)) ? Math.max(0, Math.floor(Number(excludeLimit))) : 200;
+  const ids = [...new Set((excludeIds || []).map(bareId).filter(Boolean))];
+  if (ids.length) params.exclude = ids.slice(-max || ids.length).join(',');
+  return params;
+}
+
+/**
+ * Доклеивает кусок волны к очереди без повторов: по id и по паре «артист + название».
+ * Возвращает новую очередь и только добавленные треки (их же греем на сервере).
+ */
+export function mergeTracks(existing, incoming) {
+  const seenIds = new Set();
+  const seenKeys = new Set();
+  const tracks = [];
+  const added = [];
+  const take = (item, intoAdded) => {
+    if (!item || typeof item !== 'object') return;
+    const id = bareId(item.id);
+    const key = trackKey(item);
+    if (id && seenIds.has(id)) return;
+    if (key !== '|' && seenKeys.has(key)) return;
+    if (id) seenIds.add(id);
+    if (key !== '|') seenKeys.add(key);
+    tracks.push(item);
+    if (intoAdded) added.push(item);
+  };
+  for (const item of Array.isArray(existing) ? existing : []) take(item, false);
+  for (const item of Array.isArray(incoming) ? incoming : []) take(item, true);
+  return { tracks, added };
+}
+
+/** Пора ли просить следующий кусок волны: до конца очереди осталось `ahead` или меньше. */
+export function shouldPrefetchWave(index, length, ahead = 3) {
+  if (!Number.isFinite(index) || !Number.isFinite(length)) return false;
+  if (index < 0 || length <= 0) return false;
+  return length - 1 - index <= Math.max(0, Number(ahead) || 0);
+}
+
 /**
  * Ключ любимого трека в локальном хранилище.
  *
@@ -402,7 +461,8 @@ export function formatDuration(seconds) {
 /** Человеческое описание строки списка. */
 export function subtitleFor(item, tab, fmt = formatDuration) {
   if (tab === 'albums') {
-    const parts = [item.artist, item.year, item.tracks ? `${item.tracks} трек.` : ''];
+    const count = item.tracks ?? item.songCount;
+    const parts = [item.artist, item.year, count ? `${count} трек.` : ''];
     return parts.filter(Boolean).join(' · ');
   }
   if (tab === 'artists') {

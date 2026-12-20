@@ -202,6 +202,7 @@ def scrobble(
     id: str | None = None,
     time: str | None = None,
     submission: bool = True,
+    reportsTime: bool = False,
     user: Principal = Depends(current_user),
 ) -> object:
     if not id:
@@ -226,7 +227,9 @@ def scrobble(
         # замеряем его целиком по длительности из каталога. Скип на 80 %
         # зачтётся как полный трек: это верхняя оценка, и она названа вслух
         # в дизайне. Трек без длительности не угадываем — не пишем вовсе.
-        if submission and found["duration"]:
+        # Наши приложения ставят `reportsTime=true`: они сами шлют точные
+        # секунды в `/api/listens`, и оценка здесь дала бы двойной счёт.
+        if submission and found["duration"] and not reportsTime:
             listens.record(
                 conn,
                 user.user_id,

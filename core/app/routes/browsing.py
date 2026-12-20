@@ -392,8 +392,16 @@ async def _wave_result(
         raise SubsonicError(0, str(exc)) from None
 
     wave.persist_tracks(db_path, result["tracks"])
+    liked = wave.liked_track_ids(
+        db_path,
+        user.user_id,
+        [f"tr_{track.get('id')}" for track in result["tracks"]],
+    )
     return {
-        "songs": [wave.to_song(track) for track in result["tracks"]],
+        "songs": [
+            wave.to_song(track, starred=f"tr_{track.get('id')}" in liked)
+            for track in result["tracks"]
+        ],
         "seed": result.get("seed") or {},
     }
 

@@ -382,7 +382,32 @@ def build_wave(
     return interleave(list(buckets.values()))[:limit]
 
 
-def to_song(track: dict) -> dict:
+def liked_track_ids(
+    db_path: Path, user_id: str, track_ids: Iterable[str]
+) -> set[str]:
+    """Какие из id треков пользователь лайкнул.
+
+    Нужно карточкам волны: «забытое любимое» (`origin=favorite`) намеренно
+    попадает в волну, и сердечко у такого трека должно быть заполнено, а не
+    пустым, как у чужого.
+    """
+    ids = [str(item) for item in track_ids if str(item or "").strip()]
+    if not ids:
+        return set()
+    found: set[str] = set()
+    with connect(db_path) as conn:
+        for start in range(0, len(ids), 400):
+            chunk = ids[start : start + 400]
+            marks = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT track_id FROM likes WHERE user_id = ? AND track_id IN ({marks})",
+                (user_id, *chunk),
+            ).fetchall()
+            found.update(row["track_id"] for row in rows)
+    return found
+
+
+def to_song(track: dict, *, starred: bool = False) -> dict:
     """Карточка каталога → Subsonic `Child`.
 
     Идентификаторы с теми же префиксами, что пишет `api._save_wanted`
@@ -406,8 +431,8 @@ def to_song(track: dict) -> dict:
         "artistId": f"ar_{artist_id}" if artist_id else None,
         "type": "music",
         "isVideo": False,
-        # Лайкнутые треки в волну не попадают, поэтому звёздочки тут не бывает.
-        "starred": None,
+        # Волна бывает и «забытым любимым» — сердечко должно отражать лайк.
+        "starred": "1970-01-01T00:00:00Z" if starred else None,
     }
 
 
