@@ -29,7 +29,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
 mimetypes.add_type("application/vnd.android.package-archive", ".apk", strict=True)
 
 from .config import Settings, load_settings
-from . import charts, covers, genres, listenbrainz
+from . import catalog, charts, covers, genres, home, listenbrainz
 from .csrf import CsrfError
 from .db import connect, init_db, prune_legacy_mix_playlists
 from .listens import prune as prune_listens
@@ -113,18 +113,23 @@ async def _lifespan(app: FastAPI):
     # Жанры всех лайкнутых артистов (всех пользователей) — медленно, в фоне:
     # волна видит не только топ-12 вкуса, а всех, кого человек лайкал.
     genres_task = asyncio.create_task(genres.liked_genres_loop(app.state.settings.db_path))
+    # Списки альбомов любимых артистов — тоже в фоне: полка новинок читает их из
+    # кэша, а веер запросов к Deezer из ответа на запрос не уходит.
+    albums_task = asyncio.create_task(home.liked_albums_loop(app.state.settings.db_path))
     try:
         yield
     finally:
         tags_task.cancel()
         charts_task.cancel()
         genres_task.cancel()
-        for task in (tags_task, charts_task, genres_task):
+        albums_task.cancel()
+        for task in (tags_task, charts_task, genres_task, albums_task):
             try:
                 await task
             except asyncio.CancelledError:
                 pass
         await player.aclose_client()
+        await catalog.aclose()
         await covers.aclose()
 
 

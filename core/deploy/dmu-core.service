@@ -12,8 +12,11 @@ EnvironmentFile=/home/demer/dmu/.env
 ExecStart=/home/demer/dmu/.venv/bin/python -m uvicorn app.main:app --host ${DMU_HOST} --port ${DMU_PORT} --workers 1 --log-level warning
 Restart=always
 RestartSec=3
-# Страховка: сервис не должен выесть RAM слабого VPS.
-MemoryMax=200M
+# Страховка: сервис не должен выесть RAM слабого VPS. 2026-12-20: 200M оказалось
+# мало — база 175 МБ плюс сборка Главной уходили в swap и вешали весь сервис;
+# 400M — мягкий порог (reclaim), 600M — жёсткий потолок (2 ГБ RAM + 2 ГБ swap).
+MemoryHigh=400M
+MemoryMax=600M
 
 [Install]
 WantedBy=multi-user.target

@@ -299,6 +299,167 @@ async def test_home_cache_six_hours_and_force_rebuild(db, monkeypatch):
     assert len(calls) > first_calls
 
 
+async def test_concurrent_home_requests_share_one_build(db, monkeypatch):
+    """Телефон и ПК открыли Главную разом — одна сборка, вторая получает кэш."""
+    import asyncio
+
+    seed_like(db, 555, 27, "Daft Punk", "Liked Song")
+    routes = await _routes_for_rotation()
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+    builds = 0
+    original = home._build_shelves
+
+    async def counting_build(*args, **kwargs):
+        nonlocal builds
+        builds += 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(home, "_build_shelves", counting_build)
+
+    first, second = await asyncio.gather(
+        home.home_shelves(db, user_id(db), force=False, now=NOW),
+        home.home_shelves(db, user_id(db), force=False, now=NOW),
+    )
+    assert first["shelves"] == second["shelves"]
+    assert builds == 1
+
+
+async def test_new_releases_fan_out_capped_to_freshest_liked_artists(db, monkeypatch):
+    """Сотни лайкнутых артистов не превращаются в сотни запросов к Deezer разом."""
+    total = home.NEW_RELEASES_ARTISTS_MAX + 20
+    for index in range(total):
+        seed_like(
+            db,
+            2000 + index,
+            100 + index,
+            f"Artist {index}",
+            "Song",
+            created=f"2025-01-01 00:00:{index:02d}",
+        )
+    calls: list[str] = []
+    routes = _all_genre_chart_routes()
+    for index in range(total):
+        routes[f"/artist/{100 + index}/albums"] = {"data": []}
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes, calls))
+
+    result = await home.home_shelves(db, user_id(db), force=True, now=NOW)
+    assert result["status"] == "ok"
+    asked = {
+        int(path.split("/")[2])
+        for path in calls
+        if path.startswith("/artist/") and path.endswith("/albums")
+    }
+    # Только свежие лайки (index=20..59 → artist id 120..159); самые старые
+    # (index=0..19 → 100..119) не спрашивались вовсе.
+    assert len(asked) == home.NEW_RELEASES_ARTISTS_MAX
+    assert asked == set(range(100 + 20, 100 + total))
+
+
+async def test_new_releases_take_cached_albums_of_old_liked_artists(db, monkeypatch):
+    """Старый любимый артист со свежим кэшем альбомов даёт новинки без запроса."""
+    today = NOW.astimezone(charts.MSK).date()
+    # Свежие лайки — их списки альбомов сервер спрашивает в сети, а они пустые.
+    for index in range(home.NEW_RELEASES_ARTISTS_MAX):
+        seed_like(
+            db,
+            3000 + index,
+            700 + index,
+            f"Fresh {index}",
+            "Song",
+            created=f"2025-02-01 00:00:{index:02d}",
+        )
+    # Старый любимый артист: лайк самый старый, но список альбомов уже в кэше.
+    seed_like(
+        db, 3041, 41, "Old Favorite", "Song", created="2025-01-01 00:00:00"
+    )
+    catalog.cache_put(
+        db,
+        home._albums_cache_key("41"),
+        {"data": [{"id": 910, "title": "Fresh Old", "release_date": today.isoformat()}]},
+    )
+    routes = _all_genre_chart_routes()
+    routes["/album/910/tracks"] = {
+        "data": [raw_track(901, 41, "Old Favorite", "New Song", 1)]
+    }
+    for index in range(home.NEW_RELEASES_ARTISTS_MAX):
+        routes[f"/artist/{700 + index}/albums"] = {"data": []}
+    calls: list[str] = []
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes, calls))
+
+    result = await home.home_shelves(db, user_id(db), force=True, now=NOW)
+    shelf = next(s for s in result["shelves"] if s["key"] == "new_releases")
+    assert [song["id"] for song in shelf["songs"]] == ["tr_901"]
+    assert "/artist/41/albums" not in calls
+
+
+def _caching_deezer(routes: dict, calls: list):
+    """Как настоящий `catalog.deezer`, но на фикстурах: успех пишется в кэш."""
+    base = fake_deezer(routes, calls)
+
+    async def deezer(path, params, db_path, *, ttl=catalog.CACHE_TTL_SECONDS):
+        payload = await base(path, params, db_path, ttl=ttl)
+        catalog.cache_put(db_path, catalog._cache_key(path, params), payload)
+        return payload
+
+    return deezer
+
+
+async def test_refresh_liked_albums_warms_each_artist_once(db, monkeypatch):
+    """Фоновый догрев обходит любимых артистов по одному и не повторяет свежих."""
+    seed_like(db, 555, 27, "Daft Punk", "Liked Song")
+    seed_like(db, 556, 28, "AC/DC", "Back In Black")
+    routes = {
+        "/artist/27/albums": {"data": []},
+        "/artist/28/albums": {"data": []},
+    }
+    calls: list[str] = []
+    monkeypatch.setattr(catalog, "deezer", _caching_deezer(routes, calls))
+
+    assert await home.refresh_liked_albums(db) == 1
+    assert await home.refresh_liked_albums(db) == 1
+    assert await home.refresh_liked_albums(db) == 0
+    assert sorted(calls) == ["/artist/27/albums", "/artist/28/albums"]
+
+
+async def test_refresh_liked_albums_renews_stale_cache(db, monkeypatch):
+    """Протухший за 12 часов список альбомов обновляется заново."""
+    seed_like(db, 555, 27, "Daft Punk", "Liked Song")
+    key = home._albums_cache_key("27")
+    catalog.cache_put(db, key, {"data": [{"id": 1, "release_date": "2020-01-01"}]})
+    with connect(db) as conn:
+        conn.execute(
+            "UPDATE catalog_cache SET fetched_at = datetime('now', '-13 hours') "
+            "WHERE key = ?",
+            (key,),
+        )
+    routes = {
+        "/artist/27/albums": {
+            "data": [{"id": 2, "title": "Fresh", "release_date": "2026-12-19"}]
+        }
+    }
+    calls: list[str] = []
+    monkeypatch.setattr(catalog, "deezer", _caching_deezer(routes, calls))
+
+    assert await home.refresh_liked_albums(db) == 1
+    assert calls == ["/artist/27/albums"]
+    assert await home.refresh_liked_albums(db) == 0
+
+
+async def test_refresh_liked_albums_skips_cooled_artist(db, monkeypatch):
+    """Битый артист в паузе не блокирует догрев остальных."""
+    seed_like(db, 555, 27, "Daft Punk", "Liked Song")
+    seed_like(db, 556, 28, "AC/DC", "Back In Black")
+    routes = {
+        "/artist/27/albums": {"data": []},
+        "/artist/28/albums": {"data": []},
+    }
+    calls: list[str] = []
+    monkeypatch.setattr(catalog, "deezer", _caching_deezer(routes, calls))
+
+    assert await home.refresh_liked_albums(db, skip={"27"}) == 1
+    assert calls == ["/artist/28/albums"]
+
+
 async def test_home_endpoint_shape_and_persist(client, db, monkeypatch):
     seed_like(db, 555, 27, "Daft Punk", "Liked Song")
     monkeypatch.setattr(catalog, "deezer", fake_deezer(await _routes_for_rotation()))

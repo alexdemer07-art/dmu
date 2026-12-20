@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -23,13 +24,42 @@ log = logging.getLogger("dmu.home")
 HOME_CACHE_TTL = 6 * 3600
 # Списки альбомов артиста меняются медленно; 12 часов экономят запросы к Deezer.
 ARTIST_ALBUMS_TTL = 12 * 3600
+ARTIST_ALBUMS_LIMIT = 10
 ALBUM_TRACKS_TTL = 12 * 3600
+# Сколько любимых артистов проверяем в сети за одну сборку. У активного
+# пользователя лайкнутых артистов сотни, и веер «по одному запросу на каждого»
+# 2026-12-20 положил сервис: ~600 запросов к Deezer разом, 429-шторм и гигабайт
+# памяти. В ответе на запрос в сеть идём только за свежими лайками; остальных
+# догревает фоновый `liked_albums_loop`, а полки читают их из кэша.
+NEW_RELEASES_ARTISTS_MAX = 40
+# Фоновый догрев списков альбомов: один запрос в секунду, как у жанров.
+LIKED_ALBUMS_FIRST_DELAY = 15.0
+LIKED_ALBUMS_INTERVAL = 1.0
+LIKED_ALBUMS_IDLE = 600.0
+# Артист, на котором Deezer споткнулся, пропускается на 10 минут: иначе один
+# битый id блокировал бы очередь остальных.
+LIKED_ALBUMS_BACKOFF = 600.0
 RELEASE_WINDOW_DAYS = 7
 TRACKS_PER_RELEASE = 3
 NEW_RELEASES_MAX = 50
 GENRE_SHELF_MAX = 12
 CHART_MAX = 30
 DEFAULT_GENRES = ("Pop", "Hip-Hop & R&B", "Rock & Alternative", "Electronic")
+
+# Сборка Главной — одна на пользователя в момент времени: телефон и ПК,
+# открывшие Главную разом, раньше запускали две параллельные сборки. Ключ —
+# event loop: тесты создают свой на каждый тест.
+_build_locks: dict[object, dict[str, asyncio.Lock]] = {}
+
+
+def _build_lock(user_id: str) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    locks = _build_locks.setdefault(loop, {})
+    lock = locks.get(user_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[user_id] = lock
+    return lock
 
 
 # --- чистые функции --------------------------------------------------------
@@ -126,13 +156,11 @@ def liked_artist_ids(db_path: Path, user_id: str) -> list[str]:
 # --- сеть ------------------------------------------------------------------
 
 
-async def _artist_albums(db_path: Path, artist_id: str, limit: int = 10) -> list[dict]:
-    payload = await catalog.deezer(
-        f"/artist/{artist_id}/albums",
-        {"limit": limit},
-        db_path,
-        ttl=ARTIST_ALBUMS_TTL,
-    )
+def _albums_cache_key(artist_id: str, limit: int = ARTIST_ALBUMS_LIMIT) -> str:
+    return catalog._cache_key(f"/artist/{artist_id}/albums", {"limit": limit})
+
+
+def _album_rows(payload: dict) -> list[dict]:
     rows = [
         item
         for item in payload.get("data") or []
@@ -140,6 +168,104 @@ async def _artist_albums(db_path: Path, artist_id: str, limit: int = 10) -> list
     ]
     rows.sort(key=lambda item: str(item.get("release_date")), reverse=True)
     return rows
+
+
+def _cached_artist_albums(db_path: Path, artist_id: str) -> list[dict] | None:
+    """Свежий список альбомов из кэша; протух или пуст — None (нужен запрос)."""
+    payload = catalog.cache_get(
+        db_path, _albums_cache_key(artist_id), ttl=ARTIST_ALBUMS_TTL
+    )
+    return _album_rows(payload) if isinstance(payload, dict) else None
+
+
+async def _artist_albums(
+    db_path: Path, artist_id: str, limit: int = ARTIST_ALBUMS_LIMIT
+) -> list[dict]:
+    payload = await catalog.deezer(
+        f"/artist/{artist_id}/albums",
+        {"limit": limit},
+        db_path,
+        ttl=ARTIST_ALBUMS_TTL,
+    )
+    return _album_rows(payload)
+
+
+def _stale_album_artist(
+    db_path: Path, *, skip: set[str] | frozenset[str] = frozenset()
+) -> str | None:
+    """Любимый артист (любого пользователя), чей список альбомов протух или пуст.
+
+    Свежие лайки — первыми: если фоновый догрев не успел за всеми, к моменту
+    открытия Главной обновлены самые нужные.
+    """
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT t.artist_id AS artist_id
+              FROM likes l
+              JOIN tracks t ON t.id = l.track_id
+             WHERE t.artist_id IS NOT NULL
+             GROUP BY t.artist_id
+             ORDER BY MAX(l.created_at) DESC, t.artist_id
+            """
+        ).fetchall()
+        fresh = {
+            row["key"]
+            for row in conn.execute(
+                "SELECT key FROM catalog_cache "
+                "WHERE key LIKE '/artist/%/albums?%' AND fetched_at > datetime('now', ?)",
+                (f"-{ARTIST_ALBUMS_TTL} seconds",),
+            )
+        }
+    for row in rows:
+        raw = str(row["artist_id"] or "")
+        if raw.startswith("ar_"):
+            raw = raw[3:]
+        if raw.isdigit() and raw not in skip and _albums_cache_key(raw) not in fresh:
+            return raw
+    return None
+
+
+async def refresh_liked_albums(
+    db_path: Path, *, skip: set[str] | frozenset[str] = frozenset()
+) -> int:
+    """Один шаг фонового догрева: обновляет альбомы одного артиста."""
+    artist_id = _stale_album_artist(db_path, skip=skip)
+    if artist_id is None:
+        return 0
+    await _artist_albums(db_path, artist_id)
+    return 1
+
+
+async def liked_albums_loop(
+    db_path: Path,
+    *,
+    first_delay: float = LIKED_ALBUMS_FIRST_DELAY,
+    interval: float = LIKED_ALBUMS_INTERVAL,
+    idle: float = LIKED_ALBUMS_IDLE,
+    backoff: float = LIKED_ALBUMS_BACKOFF,
+) -> None:
+    """Фоновый догрев списков альбомов любимых артистов; штатно отменяется."""
+    await asyncio.sleep(first_delay)
+    cooled: dict[str, float] = {}
+    while True:
+        artist_id: str | None = None
+        try:
+            moment = time.monotonic()
+            for key in [aid for aid, until in cooled.items() if until <= moment]:
+                cooled.pop(key, None)
+            artist_id = _stale_album_artist(db_path, skip=frozenset(cooled))
+            if artist_id is not None:
+                await _artist_albums(db_path, artist_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — фон не должен падать
+            log.warning("альбомы артиста не обновлены: %s", type(exc).__name__)
+            if artist_id is not None:
+                cooled[artist_id] = time.monotonic() + backoff
+            await asyncio.sleep(interval)
+            continue
+        await asyncio.sleep(interval if artist_id is not None else idle)
 
 
 async def _album_track_cards(db_path: Path, album: dict) -> list[dict]:
@@ -194,15 +320,30 @@ async def _new_releases_shelf(
     artist_ids = liked_artist_ids(db_path, user_id)
     if not artist_ids:
         return None
-    today = msk_now(now).date()
-    albums_by_artist, album_errors = await _gather(
-        [_artist_albums(db_path, artist_id) for artist_id in artist_ids]
-    )
+    # Кэш альбомов читаем у всех любимых артистов (это локальная база), а в сеть
+    # идём только за свежими лайками: остальных догревает `liked_albums_loop`,
+    # и их новинки тоже попадают на полку.
+    albums_map: dict[str, list[dict]] = {}
+    fetch_ids: list[str] = []
+    for index, artist_id in enumerate(artist_ids):
+        cached = _cached_artist_albums(db_path, artist_id)
+        if cached is not None:
+            albums_map[artist_id] = cached
+        elif index < NEW_RELEASES_ARTISTS_MAX:
+            fetch_ids.append(artist_id)
+    album_errors: list[Exception] = []
+    if fetch_ids:
+        fetched, album_errors = await _gather(
+            [_artist_albums(db_path, artist_id) for artist_id in fetch_ids]
+        )
+        for artist_id, albums in zip(fetch_ids, fetched):
+            albums_map[artist_id] = albums or []
     errors += album_errors
 
+    today = msk_now(now).date()
     releases: list[tuple[str, str, dict]] = []
-    for artist_id, albums in zip(artist_ids, albums_by_artist):
-        for album in albums or []:
+    for artist_id in artist_ids:
+        for album in albums_map.get(artist_id) or []:
             release_date = str(album.get("release_date") or "")
             if not is_fresh_release(release_date, today):
                 continue
@@ -624,19 +765,19 @@ def _resolve_cached_shelves(db_path: Path, shelves: list[dict]) -> list[dict]:
     return shelves
 
 
-async def home_shelves(
-    db_path: Path, user_id: str, *, force: bool = False, now: datetime | None = None
-) -> dict:
-    """Полки Главной для пользователя; кэш 6 часов, `force` пересобирает."""
-    cache_key = f"home:{user_id}"
-    if not force:
-        cached = catalog.cache_get(db_path, cache_key, ttl=HOME_CACHE_TTL)
-        if isinstance(cached, dict) and isinstance(cached.get("shelves"), list):
-            return {
-                "status": "ok",
-                "shelves": _resolve_cached_shelves(db_path, cached["shelves"]),
-            }
+def _cached_home(db_path: Path, cache_key: str) -> dict | None:
+    cached = catalog.cache_get(db_path, cache_key, ttl=HOME_CACHE_TTL)
+    if isinstance(cached, dict) and isinstance(cached.get("shelves"), list):
+        return {
+            "status": "ok",
+            "shelves": _resolve_cached_shelves(db_path, cached["shelves"]),
+        }
+    return None
 
+
+async def _build_and_cache_home(
+    db_path: Path, user_id: str, now: datetime | None
+) -> dict:
     moment = now or datetime.now(timezone.utc)
     shelves, errors = await _build_shelves(db_path, user_id, moment)
     all_tracks = [track for shelf in shelves for track in shelf.get("tracks", [])]
@@ -674,5 +815,28 @@ async def home_shelves(
                 "songs": songs,
             }
         )
-    catalog.cache_put(db_path, cache_key, {"shelves": payload_shelves})
+    catalog.cache_put(db_path, f"home:{user_id}", {"shelves": payload_shelves})
     return {"status": "ok", "shelves": payload_shelves}
+
+
+async def home_shelves(
+    db_path: Path, user_id: str, *, force: bool = False, now: datetime | None = None
+) -> dict:
+    """Полки Главной для пользователя; кэш 6 часов, `force` пересобирает.
+
+    Сборка идёт под замком пользователя: пока телефон собирает полки, второй
+    запрос (ПК или повтор после таймаута) ждёт и получает уже готовый кэш,
+    а не запускает вторую сборку поверх первой.
+    """
+    cache_key = f"home:{user_id}"
+    if not force:
+        cached = _cached_home(db_path, cache_key)
+        if cached is not None:
+            return cached
+    async with _build_lock(user_id):
+        if not force:
+            # Пока ждали чужую сборку, кэш уже мог наполниться.
+            cached = _cached_home(db_path, cache_key)
+            if cached is not None:
+                return cached
+        return await _build_and_cache_home(db_path, user_id, now)

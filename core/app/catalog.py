@@ -23,6 +23,42 @@ from .tracks import ensure_album, ensure_artist
 DEEZER_API = "https://api.deezer.com"
 CACHE_TTL_SECONDS = 600
 TIMEOUT_SECONDS = 10
+# Сколько запросов к Deezer уходит одновременно. Лимит там считается по IP, а
+# «Главная» 2026-12-20 подняла веером сотни клиентов на одного пользователя:
+# 429-шторм, ~1 ГБ памяти и обмен в swap на 2 ГБ VPS. Очередь в памяти почти
+# бесплатна, сокет и TLS-клиент на каждый запрос — нет.
+MAX_CONCURRENT_REQUESTS = 8
+
+# Клиент и семафор привязаны к event loop: тесты создают свой на каждый тест.
+_clients: dict[object, httpx.AsyncClient] = {}
+_semaphores: dict[object, asyncio.Semaphore] = {}
+
+
+def _shared_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=TIMEOUT_SECONDS)
+        _clients[loop] = client
+    return client
+
+
+def _semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    semaphore = _semaphores.get(loop)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+        _semaphores[loop] = semaphore
+    return semaphore
+
+
+async def aclose() -> None:
+    """Закрыть общий клиент этого event loop (остановка приложения)."""
+    loop = asyncio.get_running_loop()
+    client = _clients.pop(loop, None)
+    _semaphores.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 class CatalogError(Exception):
@@ -74,8 +110,10 @@ async def deezer(path: str, params: dict[str, Any], db_path: Path, *, ttl: int =
     payload: dict | None = None
     for attempt in range(attempts):
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
-                response = await client.get(f"{DEEZER_API}{path}", params=params)
+            async with _semaphore():
+                response = await _shared_client().get(
+                    f"{DEEZER_API}{path}", params=params
+                )
             if response.status_code == 429 or response.status_code >= 500:
                 last_error = f"Deezer unavailable: HTTP {response.status_code}"
                 if attempt + 1 < attempts:
