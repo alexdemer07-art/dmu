@@ -154,6 +154,27 @@ def _cover(album: dict | None) -> str | None:
     return album.get("cover_medium") or album.get("cover") or album.get("cover_small")
 
 
+def release_year(raw: dict) -> int | None:
+    """Год выпуска из ответа Deezer: `release_date` трека/альбома или готовый `year`.
+
+    В выдаче `/search`, `/chart` и `/artist/top` даты нет — тогда `None`;
+    `/track/{id}`, `/album/{id}` и `/artist/{id}/albums` её отдают.
+    """
+    album = raw.get("album")
+    candidates = [
+        raw.get("release_date"),
+        album.get("release_date") if isinstance(album, dict) else None,
+        raw.get("year"),
+    ]
+    for value in candidates:
+        text = str(value or "").strip()
+        if len(text) >= 4 and text[:4].isdigit():
+            year = int(text[:4])
+            if year > 0:
+                return year
+    return None
+
+
 def track_item(raw: dict) -> dict:
     return {
         "id": str(raw.get("id")),
@@ -167,6 +188,7 @@ def track_item(raw: dict) -> dict:
         "explicit": bool(raw.get("explicit_lyrics")),
         "preview": raw.get("preview"),
         "cover": _cover(raw.get("album")),
+        "year": release_year(raw),
         "source": "deezer",
     }
 

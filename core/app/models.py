@@ -26,6 +26,9 @@ def content_type_for(suffix: str | None) -> str:
 
 def child(row: sqlite3.Row, liked: bool) -> dict:
     suffix = row["suffix"] or "mp3"
+    year = row["year"]
+    if year is None and "album_year" in row.keys():
+        year = row["album_year"]
     return {
         "id": row["id"],
         "parent": row["album_id"],
@@ -34,7 +37,7 @@ def child(row: sqlite3.Row, liked: bool) -> dict:
         "album": row["album_name"] if "album_name" in row.keys() else None,
         "artist": row["artist_name"] if "artist_name" in row.keys() else None,
         "track": row["track_no"],
-        "year": row["year"],
+        "year": year,
         "duration": row["duration"],
         "size": row["size"],
         "suffix": suffix,

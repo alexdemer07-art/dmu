@@ -42,6 +42,11 @@ def _persist_album_detail(db_path, album_id: str, detail: dict) -> dict[str, str
             "WHERE id = ?",
             (year, cover, album_id),
         )
+        if year:
+            conn.execute(
+                "UPDATE tracks SET year = COALESCE(year, ?) WHERE album_id = ?",
+                (year, album_id),
+            )
         for index, raw in enumerate(tracks, start=1):
             artist = raw.get("artist") or {}
             raw_id = str(raw.get("id") or "")
@@ -58,6 +63,7 @@ def _persist_album_detail(db_path, album_id: str, detail: dict) -> dict[str, str
                     explicit=bool(raw.get("explicit_lyrics")),
                     cover=cover,
                     preview=raw.get("preview"),
+                    year=year,
                     source="deezer",
                     track_no=raw.get("track_position") or index,
                     disc_no=raw.get("disk_number") or 1,
@@ -251,7 +257,7 @@ async def get_album(
             marks = ",".join("?" for _ in ordered_ids)
             rows = conn.execute(
                 """
-                SELECT t.*, al.name AS album_name, ar.name AS artist_name
+                SELECT t.*, al.name AS album_name, ar.name AS artist_name, al.year AS album_year
                 FROM tracks t
                 LEFT JOIN albums al ON al.id = t.album_id
                 LEFT JOIN artists ar ON ar.id = t.artist_id
@@ -267,7 +273,7 @@ async def get_album(
         else:
             track_rows = conn.execute(
                 """
-                SELECT t.*, al.name AS album_name, ar.name AS artist_name
+                SELECT t.*, al.name AS album_name, ar.name AS artist_name, al.year AS album_year
                 FROM tracks t
                 LEFT JOIN albums al ON al.id = t.album_id
                 LEFT JOIN artists ar ON ar.id = t.artist_id
@@ -289,7 +295,7 @@ def get_song(request: Request, id: str, user: Principal = Depends(current_user))
         canonical = resolve_track_id(conn, id)
         row = conn.execute(
             """
-            SELECT t.*, al.name AS album_name, ar.name AS artist_name
+            SELECT t.*, al.name AS album_name, ar.name AS artist_name, al.year AS album_year
             FROM tracks t
             LEFT JOIN albums al ON al.id = t.album_id
             LEFT JOIN artists ar ON ar.id = t.artist_id
@@ -432,6 +438,7 @@ async def _wave_result(
         for track in result["tracks"]
     ]
     liked = wave.liked_track_ids(db_path, user.user_id, canonical_ids)
+    years = wave.years_for(db_path, canonical_ids)
     songs: list[dict] = []
     seen_ids: set[str] = set()
     for track, canonical_id in zip(result["tracks"], canonical_ids):
@@ -445,6 +452,7 @@ async def _wave_result(
                 track,
                 starred=canonical_id in liked,
                 canonical_id=canonical_id,
+                year=years.get(canonical_id),
             )
         )
     return {

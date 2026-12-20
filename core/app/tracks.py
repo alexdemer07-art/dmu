@@ -41,6 +41,9 @@ class TrackCard(BaseModel):
     # источник правильного номера (в `/album` отдельного поля нет).
     track_no: int | None = None
     disc_no: int | None = None
+    # Год выпуска, если карточка его знает (новинки с датой релиза, открытый
+    # альбом). В выдаче поиска Deezer даты нет — тогда пусто, догрузится лениво.
+    year: int | None = None
 
 
 def prefixed(prefix: str, raw: str) -> str:
@@ -193,18 +196,20 @@ def ensure_track(conn: sqlite3.Connection, card: TrackCard) -> str:
             (artist_id, card.artist or "Unknown artist"),
         )
         conn.execute(
-            "INSERT INTO albums(id, artist_id, name, cover_art) VALUES(?, ?, ?, ?) "
+            "INSERT INTO albums(id, artist_id, name, cover_art, year) VALUES(?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
-            "cover_art = COALESCE(excluded.cover_art, albums.cover_art)",
-            (album_id, artist_id, card.album or "Unknown album", card.cover),
+            "cover_art = COALESCE(excluded.cover_art, albums.cover_art), "
+            "year = COALESCE(albums.year, excluded.year)",
+            (album_id, artist_id, card.album or "Unknown album", card.cover, card.year),
         )
         conn.execute(
-            "INSERT INTO tracks(id, album_id, artist_id, title, track_no, disc_no, duration, is_uncensored) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO tracks(id, album_id, artist_id, title, track_no, disc_no, duration, year, is_uncensored) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET title = excluded.title, "
             "track_no = COALESCE(excluded.track_no, tracks.track_no), "
             "disc_no = COALESCE(excluded.disc_no, tracks.disc_no), "
-            "duration = COALESCE(excluded.duration, tracks.duration)",
+            "duration = COALESCE(excluded.duration, tracks.duration), "
+            "year = COALESCE(tracks.year, excluded.year)",
             (
                 track,
                 album_id,
@@ -213,6 +218,7 @@ def ensure_track(conn: sqlite3.Connection, card: TrackCard) -> str:
                 card.track_no,
                 card.disc_no,
                 card.duration,
+                card.year,
                 1 if card.explicit else 0,
             ),
         )

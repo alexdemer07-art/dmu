@@ -30,6 +30,9 @@ router = APIRouter()
 MAX_JOB_ATTEMPTS = 3
 # Аренда задания: не отчитался за это время — задание возвращается в очередь.
 LEASE_SECONDS = 120
+# Год выпуска трека не меняется: если выяснили у Deezer, помним неделю в кэше,
+# а в базу пишем навсегда.
+TRACK_INFO_TTL = 7 * 24 * 3600
 
 
 def _error(message: str) -> JSONResponse:
@@ -108,6 +111,7 @@ def _wanted_from_dict(track: dict) -> WantItem:
         cover=track.get("cover"),
         preview=track.get("preview"),
         source=track.get("source") or "deezer",
+        year=track.get("year"),
     )
 
 
@@ -158,6 +162,55 @@ async def search(request: Request, q: str = "", limit: int = 25) -> object:
         )
     except catalog.CatalogError as exc:
         return _error(str(exc))
+
+
+@router.get("/track/{track_id}/info")
+async def track_info(
+    request: Request, track_id: str, user: Principal = Depends(current_user)
+) -> object:
+    """Год выпуска трека для листа «О треке».
+
+    Сначала смотрим базу (`tracks.year`, иначе `albums.year`). Если года нет, а id
+    каталога — Deezer-число, один раз спрашиваем `/track/{id}` и запоминаем год:
+    дальше он приходит в карточках поиска, волны и Главной. Недоступный Deezer
+    не ошибка: отдаём `year: null`, лист просто не рисует строку.
+    """
+    db_path = request.app.state.settings.db_path
+    with connect(db_path) as conn:
+        canonical = resolve_track_id(conn, track_id)
+        row = conn.execute(
+            """
+            SELECT COALESCE(t.year, al.year) AS year
+              FROM tracks t
+              LEFT JOIN albums al ON al.id = t.album_id
+             WHERE t.id = ?
+            """,
+            (canonical,),
+        ).fetchone()
+    if row is None:
+        return _error(f"Track not found: {track_id}")
+    year = int(row["year"]) if row["year"] else None
+    if year is None and canonical.startswith("tr_") and canonical[3:].isdigit():
+        try:
+            detail = await catalog.deezer(
+                f"/track/{canonical[3:]}", {}, db_path, ttl=TRACK_INFO_TTL
+            )
+        except catalog.CatalogError:
+            detail = None
+        if isinstance(detail, dict):
+            year = catalog.release_year(detail)
+        if year:
+            with connect(db_path) as conn:
+                conn.execute(
+                    "UPDATE tracks SET year = COALESCE(year, ?) WHERE id = ?",
+                    (year, canonical),
+                )
+                conn.execute(
+                    "UPDATE albums SET year = COALESCE(year, ?) "
+                    "WHERE id = (SELECT album_id FROM tracks WHERE id = ?)",
+                    (year, canonical),
+                )
+    return {"status": "ok", "track_id": canonical, "year": year}
 
 
 @router.get("/wave")

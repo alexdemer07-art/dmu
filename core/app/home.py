@@ -280,6 +280,7 @@ async def _album_track_cards(db_path: Path, album: dict) -> list[dict]:
         "cover_medium": album.get("cover_medium"),
         "cover_big": album.get("cover_big"),
         "cover_xl": album.get("cover_xl"),
+        "release_date": album.get("release_date"),
     }
     raw: list[dict] = []
     for item in payload.get("data") or []:
@@ -786,6 +787,7 @@ async def _build_and_cache_home(
         raise catalog.CatalogError(str(errors[0]))
 
     mapping = wave.persist_tracks(db_path, all_tracks)
+    years = wave.years_for(db_path, set(mapping.values()))
     with connect(db_path) as conn:
         disliked_canonical = {
             resolve_track_id(conn, str(row["track_id"]))
@@ -805,7 +807,13 @@ async def _build_and_cache_home(
             if canonical_id in seen_ids or canonical_id in disliked_canonical:
                 continue
             seen_ids.add(canonical_id)
-            songs.append(wave.to_song(track, canonical_id=canonical_id))
+            songs.append(
+                wave.to_song(
+                    track,
+                    canonical_id=canonical_id,
+                    year=years.get(canonical_id),
+                )
+            )
         payload_shelves.append(
             {
                 "key": shelf["key"],

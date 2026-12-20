@@ -15,7 +15,7 @@ from ..users import Principal
 router = APIRouter()
 
 _TRACK_SELECT = """
-    SELECT t.*, al.name AS album_name, ar.name AS artist_name
+    SELECT t.*, al.name AS album_name, ar.name AS artist_name, al.year AS album_year
     FROM tracks t
     LEFT JOIN albums al ON al.id = t.album_id
     LEFT JOIN artists ar ON ar.id = t.artist_id
@@ -157,6 +157,7 @@ async def search3(
                         source=item.get("source") or "deezer",
                         track_no=item.get("track_no"),
                         disc_no=item.get("disc_no"),
+                        year=item.get("year"),
                     )
                     canonical_id = ensure_track(conn, card)
                     # Разные издания из выдачи Deezer могут свестись к одному

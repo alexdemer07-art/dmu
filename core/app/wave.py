@@ -383,14 +383,19 @@ def liked_track_ids(
 
 
 def to_song(
-    track: dict, *, starred: bool = False, canonical_id: str | None = None
+    track: dict,
+    *,
+    starred: bool = False,
+    canonical_id: str | None = None,
+    year: int | None = None,
 ) -> dict:
     """Карточка каталога → Subsonic `Child`.
 
     Идентификаторы с теми же префиксами, что пишет `api._save_wanted`
     (`tr_<deezer id>`): лайк из похожих треков попадёт в тот же трек библиотеки,
     а не создаст второй. `canonical_id` — готовый id канона из `persist_tracks`
-    (у карточки из другого издания он не совпадает с её Deezer-id).
+    (у карточки из другого издания он не совпадает с её Deezer-id). `year` —
+    год из каталога, если карточка Deezer его не несла (выдача поиска/чарта).
     """
     album_id = track.get("album_id") or ""
     artist_id = track.get("artist_id") or ""
@@ -401,6 +406,7 @@ def to_song(
         "title": track.get("title"),
         "album": track.get("album"),
         "artist": track.get("artist"),
+        "year": year if year is not None else track.get("year"),
         "duration": track.get("duration"),
         "suffix": "mp3",
         "contentType": "audio/mpeg",
@@ -412,6 +418,27 @@ def to_song(
         # Волна бывает и «забытым любимым» — сердечко должно отражать лайк.
         "starred": "1970-01-01T00:00:00Z" if starred else None,
     }
+
+
+def years_for(db_path, track_ids: Iterable[str]) -> dict[str, int]:
+    """Годы выпуска из каталога по id треков (`tracks.year`, иначе `albums.year`)."""
+    ids = [str(track_id) for track_id in track_ids if track_id]
+    if not ids:
+        return {}
+    found: dict[str, int] = {}
+    with connect(db_path) as conn:
+        for start in range(0, len(ids), 400):
+            chunk = ids[start : start + 400]
+            marks = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT t.id AS id, COALESCE(t.year, al.year) AS year "
+                f"FROM tracks t LEFT JOIN albums al ON al.id = t.album_id "
+                f"WHERE t.id IN ({marks})",
+                chunk,
+            ):
+                if row["year"]:
+                    found[str(row["id"])] = int(row["year"])
+    return found
 
 
 def parse_exclude(raw: Any, limit: int = EXCLUDE_LIMIT) -> set[str]:
@@ -550,6 +577,7 @@ def _card(track: dict) -> TrackCard | None:
         cover=track.get("cover"),
         preview=track.get("preview"),
         source=track.get("source") or "deezer",
+        year=track.get("year"),
     )
 
 
@@ -830,6 +858,7 @@ async def _album_tracks(db_path, album: dict) -> list[dict]:
         "cover_medium": album.get("cover_medium"),
         "cover_big": album.get("cover_big"),
         "cover_xl": album.get("cover_xl"),
+        "release_date": album.get("release_date"),
     }
     out: list[dict] = []
     for raw in payload.get("data") or []:
