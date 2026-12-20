@@ -65,7 +65,7 @@ class NowPlayingViewModel(
         _state.value = _state.value.copy(disliked = newValue)
         viewModelScope.launch { repo.setDisliked(song.id, newValue) }
         if (com.ozgen.navicloud.playback.shouldSkipAfterDislike(newValue)) {
-            player.skipNext()
+            player.excludeSong(song.id)
         }
     }
 

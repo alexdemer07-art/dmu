@@ -92,6 +92,10 @@ class SongMenuViewModel(
     fun download(song: Song) = downloads.enqueue(listOf(song))
     fun removeDownload(songId: String) = viewModelScope.launch { downloads.delete(songId) }
 
+    /** Год выпуска для листа «О треке»; сеть/офлайн-сбой → null (строка просто скрыта). */
+    suspend fun trackYear(songId: String): Int? =
+        runCatching { repo.trackYear(songId) }.getOrNull()
+
     /**
      * «Волна по треку»: свежий кусок с сервера вокруг сид-трека и запуск плеера
      * с контекстом, который переживёт все дозаправки (сид не подменяется).
@@ -292,6 +296,7 @@ fun SongMenuHost(
                 song = info,
                 quality = quality,
                 isLocal = info.id in downloadedIds,
+                resolveYear = { vm.trackYear(info.id) },
             )
         }
     }

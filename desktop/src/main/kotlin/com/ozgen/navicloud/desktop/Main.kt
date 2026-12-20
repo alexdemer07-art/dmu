@@ -105,6 +105,23 @@ private fun runApp() = application {
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            // Сервер считает устройство по User-Agent — без этого нативные
+            // запросы выглядят как «okhttp» и попадают в «другое».
+            .addInterceptor { chain ->
+                val request = chain.request()
+                if (request.header("User-Agent") == null) {
+                    chain.proceed(
+                        request.newBuilder()
+                            .header(
+                                "User-Agent",
+                                "DMU/${com.ozgen.navicloud.AppInfo.VERSION} (Windows)",
+                            )
+                            .build(),
+                    )
+                } else {
+                    chain.proceed(request)
+                }
+            }
             .build()
         val servers = DesktopServerSource(okHttp, json)
         val offline = DesktopOfflineSource()

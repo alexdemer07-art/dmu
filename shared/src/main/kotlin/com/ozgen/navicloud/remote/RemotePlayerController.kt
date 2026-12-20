@@ -157,6 +157,12 @@ class RemotePlayerController(
     override fun playNextByUid(uid: String) =
         send(Cmd(RcOp.MOVE_UID, seq.incrementAndGet(), uid = uid, target = _state.value.currentIndex + 1))
 
+    override fun excludeSong(songId: String) {
+        _state.value.queue
+            .filter { it.song.id == songId }
+            .forEach { send(Cmd(RcOp.REMOVE_UID, seq.incrementAndGet(), uid = it.uid)) }
+    }
+
     override fun toggleShuffle() = op(RcOp.SHUFFLE)
     override fun cycleRepeat() = op(RcOp.REPEAT)
     override fun toggleEndless() = op(RcOp.ENDLESS)

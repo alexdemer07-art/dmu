@@ -13,6 +13,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.ozgen.navicloud.data.MusicRepository
 import com.ozgen.navicloud.data.SettingsRepository
+import com.ozgen.navicloud.playback.ListenMeter
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -40,6 +42,8 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var audioEffectsEngine: AudioEffectsEngine? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var listenMeter: ListenMeter? = null
+    private var listenPollJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -68,6 +72,17 @@ class PlaybackService : MediaSessionService() {
         audioEffectsEngine = AudioEffectsEngine(audioSessionId, audioEffects, scope).also { it.start() }
         player.addListener(scrobbleListener(player))
         player.addListener(prefetchListener(player))
+        // Точные секунды прослушивания для дашборда и волны (порт listen.mjs).
+        val meter = ListenMeter(
+            send = { packet ->
+                scope.launch {
+                    musicRepository.reportListen(packet.trackId, packet.seconds, packet.completed)
+                }
+            },
+        )
+        listenMeter = meter
+        player.addListener(listenDiscontinuityListener(meter))
+        listenPollJob = startListenPoller(player, meter)
         // Ana ekran widget'ları: canlı player olaylarını dinle → widget'ları yeniden çiz
         widgetUpdater.attach(player)
         // Notification tap opens the app with the player expanded
@@ -160,6 +175,54 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** Естественный конец закрывает замер как `completed`, скип — как обычный остаток. */
+    private fun listenDiscontinuityListener(meter: ListenMeter) = object : Player.Listener {
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (oldPosition.mediaItemIndex == newPosition.mediaItemIndex) return
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                meter.end(true)
+            } else {
+                meter.pause()
+                meter.flush()
+            }
+        }
+    }
+
+    /** Раз в секунду читает позицию ExoPlayer (на main thread) как `timeupdate` в вебе. */
+    private fun startListenPoller(player: Player, meter: ListenMeter): Job =
+        scope.launch(Dispatchers.Main) {
+            var meterTrack: String? = null
+            var wasPlaying = false
+            while (isActive) {
+                delay(1000)
+                val id = player.currentMediaItem?.mediaId
+                    ?.takeIf { it.isNotBlank() }
+                val playing = player.isPlaying && id != null
+                val pos = player.currentPosition
+                if (id != meterTrack) {
+                    meter.switchTo(id)
+                    meterTrack = id
+                    wasPlaying = false
+                }
+                if (playing) {
+                    if (!wasPlaying) {
+                        meter.play(pos)
+                        wasPlaying = true
+                    } else {
+                        meter.tick(pos)
+                    }
+                } else if (wasPlaying) {
+                    meter.pause()
+                    meter.flush()
+                    wasPlaying = false
+                }
+            }
+        }
+
     /**
      * Navidrome scrobbling: "now playing" on every transition, submission when a
      * track finished naturally or was skipped after at least half (or 4 minutes).
@@ -202,6 +265,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        listenPollJob?.cancel()
+        listenMeter?.pause()
+        listenMeter?.flush()
         widgetUpdater.detach() // canlı bağı kes + idle/soğuk durum push et
         runCatching { remoteControlManager.stop() } // mDNS goodbye + hedefi lokale döndür
         runCatching { remoteControlServer.stop() }

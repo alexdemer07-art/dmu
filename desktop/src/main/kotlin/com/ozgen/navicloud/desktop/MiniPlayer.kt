@@ -334,12 +334,25 @@ fun MiniPlayerWindow(
                     // динамика в правом нижнем углу; не участвует в раскладке
                     // колонки, поэтому ничего не сдвигает и не обрезается.
                     if (showVolume) {
+                        // Клик мимо ползунка закрывает его. Прозрачная подложка
+                        // лежит поверх контента, но под самим поповером.
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTapGestures { showVolume = false }
+                                },
+                        )
                         Box(
                             Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(end = 14.dp, bottom = 64.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(Color(0xF024252C))
+                                .pointerInput(Unit) {
+                                    // Тап по рамке поповера не должен закрывать его.
+                                    detectTapGestures { }
+                                }
                                 .padding(horizontal = 8.dp, vertical = 10.dp),
                         ) {
                             VerticalVolumeSlider(

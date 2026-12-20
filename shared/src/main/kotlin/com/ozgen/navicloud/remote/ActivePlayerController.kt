@@ -89,6 +89,7 @@ class ActivePlayerController(
     override fun removeQueueItemByUid(uid: String) = delegateFlow.value.removeQueueItemByUid(uid)
     override fun moveQueueItemUidTo(uid: String, target: Int) = delegateFlow.value.moveQueueItemUidTo(uid, target)
     override fun playNextByUid(uid: String) = delegateFlow.value.playNextByUid(uid)
+    override fun excludeSong(songId: String) = delegateFlow.value.excludeSong(songId)
     override fun toggleShuffle() = delegateFlow.value.toggleShuffle()
     override fun cycleRepeat() = delegateFlow.value.cycleRepeat()
     override fun toggleEndless() = delegateFlow.value.toggleEndless()

@@ -79,6 +79,8 @@ interface SubsonicApi {
     suspend fun scrobble(
         @Query("id") id: String,
         @Query("submission") submission: Boolean,
+        /** Нативные клиенты сами шлют точные секунды — сервер не пишет оценку. */
+        @Query("reportsTime") reportsTime: Boolean = false,
     ): SubsonicEnvelope
 
     // DMU: «не нравится» — постоянный запрет трека, а не минус-лайк.

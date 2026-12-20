@@ -365,6 +365,51 @@ class Media3PlayerController @Inject constructor(
         indexOfUid(uid)?.let { _controller.value?.removeMediaItem(it) }
     }
 
+    override fun excludeSong(songId: String) {
+        excludedSongIds.add(songId)
+        scope.launch {
+            wavePolicy.purge(setOf(songId))
+            val c = _controller.value ?: return@launch
+            val matching = (c.mediaItemCount - 1 downTo 0).filter { c.getMediaItemAt(it).mediaId == songId }
+            if (matching.isEmpty()) return@launch
+            for (i in matching) c.removeMediaItem(i)
+            if (c.mediaItemCount == 0) {
+                val context = playbackContext
+                if (context is PlaybackContext.Wave && _endless.value) {
+                    refillWaveFromScratch(context)
+                } else {
+                    stop()
+                }
+            }
+        }
+    }
+
+    private fun refillWaveFromScratch(wave: PlaybackContext.Wave) {
+        wavePolicy.reset()
+        scope.launch {
+            val offline = runCatching { queueCore.isOffline() }.getOrDefault(false)
+            if (offline) {
+                stop()
+                return@launch
+            }
+            val blocked = excludedSongIds + runCatching { musicRepository.dislikedIds() }.getOrDefault(emptySet())
+            val fetched = runCatching {
+                queueCore.fetchContinuation(wave, 50, blocked)
+            }.getOrDefault(emptyList()).filterNot { it.id in blocked }
+            val c = _controller.value ?: return@launch
+            if (c.mediaItemCount > 0 || playbackContext != wave) return@launch
+            if (fetched.isEmpty()) {
+                stop()
+                return@launch
+            }
+            val items = fetched.map { it.toItem() }
+            c.setMediaItems(items, 0, 0L)
+            c.prepare()
+            c.play()
+            ensureWavePrefetch()
+        }
+    }
+
     override fun moveQueueItemUidTo(uid: String, target: Int) {
         val c = _controller.value ?: return
         val from = indexOfUid(uid) ?: return
@@ -397,6 +442,8 @@ class Media3PlayerController @Inject constructor(
     private var fetchingContinuation = false
     private val continuationChunk = 20
     private val wavePolicy = WaveQueuePolicy()
+    /** Запрещённые в этой сессии id — чтобы prefetch не успел вернуть трек до записи кэша. */
+    private val excludedSongIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /**
      * Endless: для волны — предзагрузка/подклейка кусков по 50 через [WaveQueuePolicy];
@@ -455,7 +502,10 @@ class Media3PlayerController @Inject constructor(
         scope.launch {
             val offline = runCatching { queueCore.isOffline() }.getOrDefault(false)
             val ready = wavePolicy.prefetchIfNeeded(wave, queueIds, offline) { ctx, exclude, chunk ->
-                queueCore.fetchContinuation(ctx, chunk, exclude)
+                val fetched = queueCore.fetchContinuation(ctx, chunk, exclude)
+                val blocked = excludedSongIds +
+                    runCatching { musicRepository.dislikedIds() }.getOrDefault(emptySet())
+                fetched.filterNot { it.id in blocked }
             }
             if (ready) {
                 _controller.value?.let { appendWaveBufferIfNeeded(it) }
@@ -475,8 +525,10 @@ class Media3PlayerController @Inject constructor(
             return
         }
         if (!wavePolicy.shouldAppend(count, player.currentMediaItemIndex)) return
+        val blocked = excludedSongIds.toSet()
+        wavePolicy.purge(blocked)
         val existingIds = buildSet { repeat(count) { add(player.getMediaItemAt(it).mediaId) } }
-        val songs = wavePolicy.takeBuffer(existingIds)
+        val songs = wavePolicy.takeBuffer(existingIds).filterNot { it.id in blocked }
         if (songs.isEmpty()) {
             ensureWavePrefetch()
             return

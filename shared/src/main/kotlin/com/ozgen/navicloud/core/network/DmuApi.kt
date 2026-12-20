@@ -6,11 +6,31 @@ import com.ozgen.navicloud.core.network.dto.ImportCommitRequest
 import com.ozgen.navicloud.core.network.dto.ImportCommitResponse
 import com.ozgen.navicloud.core.network.dto.ImportResolveResponse
 import com.ozgen.navicloud.core.network.dto.ImportTextRequest
+import com.ozgen.navicloud.core.network.dto.SubsonicEnvelope
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
+
+/** Пакет точного прослушанного времени для `POST /api/listens`. */
+@Serializable
+data class ListenRequest(
+    @SerialName("track_id") val trackId: String? = null,
+    val seconds: Int,
+    val completed: Boolean = false,
+    val source: String = "app",
+)
+
+/** Ответ `/api/track/{id}/info`: год выпуска, если сервер его знает или догрузил у Deezer. */
+@Serializable
+data class TrackInfoResponse(
+    val status: String? = null,
+    @SerialName("track_id") val trackId: String? = null,
+    val year: Int? = null,
+)
 
 /**
  * Наш `/api/…` (каталог, лайки, импорт) — не Subsonic. Авторизация та же:
@@ -26,9 +46,17 @@ interface DmuApi {
     @GET("artist/{id}")
     suspend fun artistPage(@Path("id") id: String): ArtistPageResponse
 
+    /** Год выпуска трека для «О треке»; при пустой базе сервер один раз спросит Deezer. */
+    @GET("track/{id}/info")
+    suspend fun trackInfo(@Path("id") id: String): TrackInfoResponse
+
     @POST("import/resolve")
     suspend fun importResolve(@Body body: ImportTextRequest): ImportResolveResponse
 
     @POST("import/commit")
     suspend fun importCommit(@Body body: ImportCommitRequest): ImportCommitResponse
+
+    /** Точные секунды прослушивания с нативного клиента (дашборд и волна). */
+    @POST("listens")
+    suspend fun submitListen(@Body body: ListenRequest): SubsonicEnvelope
 }

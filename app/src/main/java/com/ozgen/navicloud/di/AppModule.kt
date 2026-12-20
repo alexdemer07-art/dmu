@@ -45,6 +45,22 @@ object AppModule {
         .connectTimeout(15, TimeUnit.SECONDS)
         // Холодная сборка волны/главной может занять десятки секунд — не рвём на 30-й.
         .readTimeout(60, TimeUnit.SECONDS)
+        // Сервер считает устройство по User-Agent — иначе Android попадёт в «другое».
+        .addInterceptor { chain ->
+            val request = chain.request()
+            if (request.header("User-Agent") == null) {
+                chain.proceed(
+                    request.newBuilder()
+                        .header(
+                            "User-Agent",
+                            "DMU/${com.ozgen.navicloud.AppInfo.VERSION} (Android)",
+                        )
+                        .build(),
+                )
+            } else {
+                chain.proceed(request)
+            }
+        }
         .build()
 
     @Provides

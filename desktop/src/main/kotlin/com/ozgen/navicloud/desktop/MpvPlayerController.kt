@@ -4,6 +4,8 @@ import com.ozgen.navicloud.audio.SleepTimerPreset
 import com.ozgen.navicloud.audio.SleepTimerState
 import com.ozgen.navicloud.core.model.Song
 import com.ozgen.navicloud.data.StreamQuality
+import com.ozgen.navicloud.playback.ListenMeter
+import com.ozgen.navicloud.playback.ListenPacket
 import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlaybackMedia
 import com.ozgen.navicloud.playback.PlaybackQueue
@@ -11,6 +13,7 @@ import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.playback.PlayerUiState
 import com.ozgen.navicloud.playback.QueueTrack
 import com.ozgen.navicloud.playback.RepeatMode
+import com.ozgen.navicloud.playback.ShuffleCycle
 import com.ozgen.navicloud.playback.WaveQueuePolicy
 import com.ozgen.navicloud.playback.continuationFor
 import com.ozgen.navicloud.playback.endlessAfterPlay
@@ -65,6 +68,39 @@ class MpvPlayerController(
     private var currentSkipAttempts = 0
     private var playbackGeneration = 0L
 
+    // Точные секунды прослушивания для дашборда и волны (как listen.mjs в вебе).
+    private val listenMeter = ListenMeter(
+        send = { packet: ListenPacket ->
+            scope.launch { musicRepository.reportListen(packet.trackId, packet.seconds, packet.completed) }
+        },
+        now = nowMs,
+    )
+    private var meterTrackId: String? = null
+    private var meterPlaying = false
+
+    private fun trackListenMeter(idle: Boolean, posSec: Double) {
+        val trackId = queue.getOrNull(index)?.song?.id
+        val playing = trackActive && !engine.isPaused && !idle && trackId != null
+        if (trackId != meterTrackId) {
+            listenMeter.switchTo(trackId)
+            meterTrackId = trackId
+            meterPlaying = false
+        }
+        val posMs = (posSec * 1000).toLong()
+        if (playing) {
+            if (!meterPlaying) {
+                listenMeter.play(posMs)
+                meterPlaying = true
+            } else {
+                listenMeter.tick(posMs)
+            }
+        } else if (meterPlaying) {
+            listenMeter.pause()
+            listenMeter.flush()
+            meterPlaying = false
+        }
+    }
+
     private val _state = MutableStateFlow(PlayerUiState())
     override val state: StateFlow<PlayerUiState> = _state
 
@@ -88,6 +124,9 @@ class MpvPlayerController(
     private var playbackContext: PlaybackContext? = null
     private var fetchingContinuation = false
     private val wavePolicy = WaveQueuePolicy()
+    private val shuffleCycle = ShuffleCycle()
+    /** Запрещённые в этой сессии id — чтобы prefetch не успел вернуть трек до записи кэша. */
+    private val excludedSongIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     // --- Uyku zamanlayıcı (Android Media3PlayerController ile birebir eş sözleşme) ---
     private val _sleepTimer = MutableStateFlow(SleepTimerState())
@@ -150,6 +189,9 @@ class MpvPlayerController(
                 val pos = engine.positionSec
                 if (trackActive && idle && now - loadedAtMs > 3000) {
                     trackActive = false
+                    listenMeter.end(true)
+                    meterPlaying = false
+                    meterTrackId = null
                     // Doğal bitiş = scrobble submission (Navidrome kuralı)
                     submitScrobbleIfDue(naturalEnd = true)
                     // "Parça bitince dur": doğal bitişte tetikle, ilerletme
@@ -169,6 +211,7 @@ class MpvPlayerController(
                 } else if (!idle && pos > 0.5) {
                     trackActive = true
                 }
+                trackListenMeter(idle, pos)
                 syncState()
                 maybeContinueEndless()
                 if (queue.isNotEmpty() && now - lastSaveMs > 10_000) saveQueue()
@@ -229,6 +272,7 @@ class MpvPlayerController(
             val track = queue.getOrNull(i) ?: return@launch
             val gen = ++playbackGeneration
             index = i
+            if (shuffle) shuffleCycle.noteStarted(track.uid)
             currentSkipAttempts = skipAttempts
             awaitingStart = false
             trackActive = false
@@ -314,9 +358,8 @@ class MpvPlayerController(
     private fun nextIndexAfterFailure(failedIndex: Int): Int? {
         if (queue.size <= 1) return null
         if (shuffle) {
-            var r: Int
-            do { r = queue.indices.random() } while (r == failedIndex)
-            return r
+            val currentUid = queue.getOrNull(failedIndex)?.uid
+            return shuffleCycle.nextIndex(queue.map { it.uid }, currentUid)
         }
         if (failedIndex + 1 < queue.size) return failedIndex + 1
         if (repeat == RepeatMode.ALL || _endless.value) return 0
@@ -326,13 +369,10 @@ class MpvPlayerController(
     /** Parça bitti: repeat/shuffle kurallarına göre sıradakini seç. */
     private fun advance() {
         if (queue.isEmpty()) return
-        val next = when {
+        val next: Int? = when {
             repeat == RepeatMode.ONE -> index
-            shuffle && queue.size > 1 -> {
-                var r: Int
-                do { r = queue.indices.random() } while (r == index)
-                r
-            }
+            shuffle && queue.size > 1 ->
+                shuffleCycle.nextIndex(queue.map { it.uid }, queue.getOrNull(index)?.uid)
             index + 1 < queue.size -> index + 1
             repeat == RepeatMode.ALL -> 0
             else -> {
@@ -342,6 +382,10 @@ class MpvPlayerController(
                 syncState()
                 return // kuyruk bitti
             }
+        }
+        if (next == null) {
+            syncState()
+            return
         }
         playAt(next)
     }
@@ -404,7 +448,10 @@ class MpvPlayerController(
         scope.launch {
             val offline = runCatching { queueCore.isOffline() }.getOrDefault(false)
             val ready = wavePolicy.prefetchIfNeeded(wave, queueIds, offline) { ctx, exclude, chunk ->
-                queueCore.fetchContinuation(ctx, chunk, exclude)
+                val fetched = queueCore.fetchContinuation(ctx, chunk, exclude)
+                val blocked = excludedSongIds +
+                    runCatching { musicRepository.dislikedIds() }.getOrDefault(emptySet())
+                fetched.filterNot { it.id in blocked }
             }
             if (ready) appendWaveBufferIfNeeded()
         }
@@ -421,8 +468,10 @@ class MpvPlayerController(
             return
         }
         if (!wavePolicy.shouldAppend(queue.size, index)) return
+        val blocked = excludedSongIds.toSet()
+        wavePolicy.purge(blocked)
         val existing = queue.map { it.song.id }.toSet()
-        val songs = wavePolicy.takeBuffer(existing)
+        val songs = wavePolicy.takeBuffer(existing).filterNot { it.id in blocked }
         if (songs.isEmpty()) {
             ensureWavePrefetch()
             return
@@ -445,6 +494,7 @@ class MpvPlayerController(
     override fun play(songs: List<Song>, startIndex: Int, context: PlaybackContext?, contextLabel: String?, startPositionMs: Long) {
         scope.launch {
             wavePolicy.reset()
+            shuffleCycle.reset()
             playbackContext = context
             _currentContext.value = context
             _contextLabel.value = contextLabel
@@ -536,6 +586,98 @@ class MpvPlayerController(
         }
     }
 
+    override fun excludeSong(songId: String) {
+        excludedSongIds.add(songId)
+        scope.launch {
+            wavePolicy.purge(setOf(songId))
+            val removedUids = queue.filter { it.song.id == songId }.map { it.uid }.toSet()
+            if (removedUids.isEmpty()) {
+                syncState()
+                return@launch
+            }
+            val currentUid = queue.getOrNull(index)?.uid
+            val wasCurrent = currentUid != null && currentUid in removedUids
+            if (wasCurrent) submitScrobbleIfDue(naturalEnd = false)
+
+            val oldIndex = index
+            val remaining = queue.withIndex().filterNot { it.value.uid in removedUids }
+            queue.clear()
+            queue.addAll(remaining.map { it.value })
+
+            if (!wasCurrent) {
+                val keptCurrent = queue.indexOfFirst { it.uid == currentUid }
+                index = if (keptCurrent >= 0) keptCurrent else oldIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+                syncState()
+                saveQueue()
+                return@launch
+            }
+
+            engine.command("stop")
+            playbackGeneration++
+            trackActive = false
+            awaitingStart = false
+
+            val shufflePosition = if (shuffle && queue.isNotEmpty()) {
+                shuffleCycle.nextIndex(queue.map { it.uid }, null)
+            } else null
+            val nextPosition = shufflePosition
+                ?: remaining.indexOfFirst { (original, _) -> original > oldIndex }
+                    .takeIf { it >= 0 }
+                ?: if (repeat == RepeatMode.ALL) {
+                    remaining.indexOfFirst { (original, _) -> original < oldIndex }.takeIf { it >= 0 }
+                } else null
+            if (nextPosition != null) {
+                playAt(nextPosition)
+                return@launch
+            }
+
+            val buffered = wavePolicy.takeBuffer(emptySet())
+                .filterNot { it.id in excludedSongIds }
+            if (buffered.isNotEmpty()) {
+                queue.addAll(buffered.map { it.toQueueTrack() })
+                playAt(0)
+                ensureWavePrefetch()
+                return@launch
+            }
+            if (queue.isEmpty() && playbackContext is PlaybackContext.Wave && _endless.value) {
+                refillWaveFromScratch()
+                return@launch
+            }
+            if (queue.isEmpty()) {
+                stopInternal()
+                return@launch
+            }
+            index = queue.lastIndex
+            syncState()
+            saveQueue()
+        }
+    }
+
+    /** Очередь волны опустела после дизлайка: одним запросом берём свежий кусок. */
+    private fun refillWaveFromScratch() {
+        val wave = playbackContext as? PlaybackContext.Wave ?: return
+        wavePolicy.reset()
+        scope.launch {
+            val offline = runCatching { queueCore.isOffline() }.getOrDefault(false)
+            if (offline) {
+                stopInternal()
+                return@launch
+            }
+            val blocked = excludedSongIds + runCatching { musicRepository.dislikedIds() }.getOrDefault(emptySet())
+            val fetched = runCatching {
+                queueCore.fetchContinuation(wave, 50, blocked)
+            }.getOrDefault(emptyList()).filterNot { it.id in blocked }
+            if (!queue.isEmpty() || playbackContext != wave) return@launch
+            if (fetched.isEmpty()) {
+                stopInternal()
+                return@launch
+            }
+            queue.addAll(fetched.map { it.toQueueTrack() })
+            playAt(0)
+            ensureWavePrefetch()
+        }
+    }
+
     override fun moveQueueItemUidTo(uid: String, target: Int) {
         scope.launch { moveUidInternal(uid, target) }
     }
@@ -567,6 +709,8 @@ class MpvPlayerController(
     override fun toggleShuffle() {
         scope.launch {
             shuffle = !shuffle
+            shuffleCycle.reset()
+            if (shuffle) shuffleCycle.noteStarted(queue.getOrNull(index)?.uid)
             syncState()
         }
     }

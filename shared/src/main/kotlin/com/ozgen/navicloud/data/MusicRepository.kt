@@ -16,6 +16,7 @@ import com.ozgen.navicloud.core.network.dto.ArtistDto
 import com.ozgen.navicloud.core.network.dto.PlaylistDto
 import com.ozgen.navicloud.core.network.dto.SongDto
 import com.ozgen.navicloud.core.network.dto.WaveSeedDto
+import com.ozgen.navicloud.core.network.ListenRequest
 import com.ozgen.navicloud.core.network.SubsonicException
 import com.ozgen.navicloud.core.network.unwrap
 import kotlinx.coroutines.async
@@ -279,6 +280,15 @@ class MusicRepository @Inject constructor(
         }
     }
 
+    /**
+     * Год выпуска для «О треке». В карточках Deezer даты релиза нет, поэтому
+     * сервер догружает её один раз при первом открытии и запоминает.
+     */
+    suspend fun trackYear(songId: String): Int? {
+        if (offline.offlineMode.first()) return null
+        return servers.activeClient().dmu.trackInfo(songId).year?.takeIf { it > 0 }
+    }
+
     suspend fun albumList(type: HomeSectionType, size: Int = 50, offset: Int = 0, force: Boolean = false): List<Album> =
         cached("albums:${type.name}:$size:$offset", TTL_LISTS, force) {
             api().getAlbumList2(type.subsonicType, size, offset)
@@ -393,15 +403,27 @@ class MusicRepository @Inject constructor(
     suspend fun setStarred(starred: Boolean, songId: String? = null, albumId: String? = null, artistId: String? = null) {
         if (starred) api().star(songId, albumId, artistId).unwrap()
         else api().unstar(songId, albumId, artistId).unwrap()
-        // Favori değişikliği görünen listeleri etkiler — ilgili cache'ler düşer
-        invalidate("starred", "home", "foryou:rediscover")
+        // Favori değişikliği görünen listeleri etkiler — ilgili cache'ler düşer.
+        // Волну тоже сбрасываем: лайкнутый трек больше не должен всплывать в ней
+        // как «новый», а «забытое любимое» — приходить со старым сердечком.
+        invalidate("starred", "home", "foryou:rediscover", "foryou:wave")
         albumId?.let { invalidate("album:$it") }
         artistId?.let { invalidate("artist:$it") }
         _starredVersion.update { it + 1 }
     }
 
     override suspend fun scrobble(songId: String, submission: Boolean) {
-        runCatching { api().scrobble(songId, submission).unwrap() }
+        // Приложение само шлёт точные секунды в /api/listens: говорим серверу
+        // не писать приблизительную оценку по длительности трека.
+        runCatching { api().scrobble(songId, submission, reportsTime = true).unwrap() }
+    }
+
+    override suspend fun reportListen(trackId: String?, seconds: Int, completed: Boolean) {
+        runCatching {
+            servers.activeClient().dmu.submitListen(
+                ListenRequest(trackId = trackId, seconds = seconds, completed = completed, source = "app")
+            ).unwrap()
+        }
     }
 
     // --- «Не нравится» ---
@@ -431,6 +453,9 @@ class MusicRepository @Inject constructor(
         flushPendingDislikes()
         return songId in dislikeState().ids
     }
+
+    /** Локальный снимок запретов без похода в сеть — для очереди, буфера и restore. */
+    override suspend fun dislikedIds(): Set<String> = dislikeState().ids.toSet()
 
     /** Ставит или снимает запрет сразу локально; отправка — best effort. */
     suspend fun setDisliked(songId: String, disliked: Boolean) {

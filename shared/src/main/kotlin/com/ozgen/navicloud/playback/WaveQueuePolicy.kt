@@ -78,6 +78,12 @@ class WaveQueuePolicy(
         return ready
     }
 
+    /** Убрать из буфера треки, которые человек дизлайкнул, пока они ждали очереди. */
+    fun purge(blockedIds: Set<String>) {
+        if (buffer.isEmpty() || blockedIds.isEmpty()) return
+        buffer = buffer.filterNot { it.id in blockedIds }
+    }
+
     /** Забыть буфер, если владелец сам отказался его подклеивать (например, ручной стоп). */
     fun dropBuffer() {
         buffer = emptyList()

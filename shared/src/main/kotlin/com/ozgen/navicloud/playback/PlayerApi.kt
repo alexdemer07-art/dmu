@@ -111,6 +111,13 @@ interface PlayerController {
     /** Girdiyi çalanın hemen arkasına TAŞIR (kuyruk içi işlem). */
     fun playNextByUid(uid: String)
 
+    /**
+     * Дизлайк: убрать из очереди все копии трека [songId], почистить буфер волны
+     * и, если удалена текущая позиция, перейти к следующему треку (или добора
+     * волны, если очередь опустела). Воспроизведение не текущего трека не меняется.
+     */
+    fun excludeSong(songId: String)
+
     fun toggleShuffle()
 
     /** Идемпотентно включает/выключает shuffle (для «Перемешать» радио артиста). */

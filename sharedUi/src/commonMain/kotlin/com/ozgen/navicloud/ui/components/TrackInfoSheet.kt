@@ -15,7 +15,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -31,9 +35,20 @@ import com.ozgen.navicloud.ui.i18n.LocalStrings
  * "Akış" satırı transcode varsa "kaynak → çıkış" gösterir. Boş alanlar atlanır.
  */
 @Composable
-fun TrackInfoSheet(song: Song, quality: StreamQuality, isLocal: Boolean) {
+fun TrackInfoSheet(
+    song: Song,
+    quality: StreamQuality,
+    isLocal: Boolean,
+    /** Догрузка года, когда в карточке его нет (сервер один раз спросит Deezer). */
+    resolveYear: (suspend () -> Int?)? = null,
+) {
     val strings = LocalStrings.current
     val info = remember(song.id, quality, isLocal) { buildTrackInfo(song, quality, isLocal) }
+    var fetchedYear by remember(song.id) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(song.id, info.year) {
+        fetchedYear = if (info.year == null && resolveYear != null) resolveYear() else null
+    }
+    val year = info.year ?: fetchedYear
     val navBarPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = navBarPad + 16.dp)) {
@@ -58,7 +73,7 @@ fun TrackInfoSheet(song: Song, quality: StreamQuality, isLocal: Boolean) {
         InfoRow(strings.trackInfoBitDepth, info.bitDepth?.let { "$it bit" })
         InfoRow(strings.trackInfoChannels, info.channels?.let { channelLabel(it, strings) })
         InfoRow(strings.trackInfoDuration, formatDuration(info.durationSec))
-        InfoRow(strings.trackInfoYear, info.year?.toString())
+        InfoRow(strings.trackInfoYear, year?.toString())
         InfoRow(strings.trackInfoSize, info.sizeBytes?.let { formatBytes(it) })
 
         Spacer(Modifier.height(4.dp))

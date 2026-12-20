@@ -179,7 +179,7 @@ class QueueCore(
         val encoded = store.load() ?: return null
         val saved = json.decodeFromString(PersistedQueueState.serializer(), encoded)
         if (saved.tracks.isEmpty()) return null
-        RestoredQueue(
+        val restored = RestoredQueue(
             songs = saved.tracks.map { t ->
                 Song(
                     id = t.id, title = t.title, album = t.album, albumId = t.albumId,
@@ -193,6 +193,12 @@ class QueueCore(
             positionMs = saved.positionMs,
             contextLabel = saved.contextLabel,
         )
+        val filtered = filterRestoredQueue(restored, music.dislikedIds())
+        if (filtered == null) {
+            runCatching { store.clear() }
+            return null
+        }
+        filtered
     }.getOrNull()
 
     override suspend fun clearPersisted() {

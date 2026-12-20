@@ -107,6 +107,23 @@ class WaveQueuePolicyTest {
     }
 
     @Test
+    fun `purge drops only blocked buffered ids`() = runBlocking {
+        val policy = WaveQueuePolicy(chunkSize = 5)
+        policy.prefetchIfNeeded(PlaybackContext.Wave(), ids(1..3), offline = false) { _, _, _ ->
+            listOf(song("tr_4"), song("tr_5"), song("tr_6"))
+        }
+
+        policy.purge(setOf("tr_5"))
+
+        assertEquals(listOf("tr_4", "tr_6"), policy.buffered().map { it.id })
+        assertTrue(policy.hasBuffer())
+
+        policy.purge(setOf("tr_4", "tr_6"))
+        assertFalse(policy.hasBuffer())
+        assertTrue(policy.buffered().isEmpty())
+    }
+
+    @Test
     fun `stale response after reset is discarded`() = runBlocking {
         val policy = WaveQueuePolicy()
         val gate = CompletableDeferred<List<Song>>()

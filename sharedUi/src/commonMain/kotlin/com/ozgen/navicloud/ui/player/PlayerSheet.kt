@@ -1203,8 +1203,15 @@ private fun QueuePanel(
                             .background(Color(0x4DFFFFFF)),
                     )
                     Spacer(Modifier.height(8.dp))
+                    val nextSong = nextItem?.song
+                    val nextArtist = nextSong?.artist?.takeIf { it.isNotBlank() }
+                    val upNextText = when {
+                        nextSong == null -> strings.playerQueue
+                        nextArtist != null -> strings.playerUpNext(nextArtist, nextSong.title)
+                        else -> strings.playerUpNextTitle(nextSong.title)
+                    }
                     Text(
-                        if (nextItem != null) strings.playerUpNext(nextItem.song.title) else strings.playerQueue,
+                        upNextText,
                         style = MaterialTheme.typography.labelLarge,
                         color = Color(0x99FFFFFF),
                         maxLines = 1,

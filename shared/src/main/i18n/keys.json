@@ -148,6 +148,12 @@
   "playerUnmute": {},
   "playerUpNext": {
     "params": [
+      "artist:String",
+      "title:String"
+    ]
+  },
+  "playerUpNextTitle": {
+    "params": [
       "title:String"
     ]
   },

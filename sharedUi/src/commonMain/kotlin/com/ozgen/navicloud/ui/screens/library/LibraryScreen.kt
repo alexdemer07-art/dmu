@@ -342,6 +342,13 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                 )
             }
         }
+        // Поиск сверху, вкладки-области под ним: вместе читается «Поиск по: [Артисты]».
+        PillSearchField(
+            value = state.query,
+            onValueChange = vm::onQueryChange,
+            placeholder = strings.librarySearchHint,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -357,12 +364,6 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                 )
             }
         }
-        PillSearchField(
-            value = state.query,
-            onValueChange = vm::onQueryChange,
-            placeholder = strings.librarySearchHint,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-        )
 
         NaviRefreshBox(
             isRefreshing = state.loading,
