@@ -749,7 +749,7 @@ def test_persist_tracks_skips_non_numeric_ids(tmp_path):
         ],
     )
 
-    assert saved == 1
+    assert saved == {"7": "tr_7"}
     with connect(db_path) as conn:
         ids = [row["id"] for row in conn.execute("SELECT id FROM tracks")]
     assert ids == ["tr_7"]

@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from app import catalog
+from app import catalog, tracks
 from app.catalog import CatalogError
 from app.config import Settings
 from app.db import connect
 from app.main import create_app
+from app.users import OWNER_ID
 
 USER = "tester"
 PASSWORD = "secret-pass"
@@ -75,6 +76,76 @@ def test_search3_uses_deezer_and_persists_track(tmp_path, secret_key, monkeypatc
         ).fetchone()
     assert row is not None, "трек должен быть заведён, иначе stream его не найдёт"
     assert row["title"] == "Billie Jean"
+
+
+def test_search3_shows_liked_canonical_for_another_deezer_id(tmp_path, secret_key, monkeypatch):
+    """Импортированный лайкнутый трек находится по другому изданию Deezer: одно
+    сердце, один результат, ни одной новой строки в `tracks`."""
+    client, settings = make_client(tmp_path, secret_key)
+    with connect(settings.db_path) as conn:
+        canonical = tracks.ensure_track(
+            conn,
+            tracks.TrackCard(
+                id="72079871",
+                title="Три полоски",
+                artist="Animal ДжаZ",
+                artist_id="1",
+                album="Альбом",
+                album_id="10",
+                duration=263,
+                cover="https://cover/canonical.jpg",
+                preview="https://prev/canonical.mp3",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO likes(user_id, track_id) VALUES(?, ?)", (OWNER_ID, canonical)
+        )
+
+    async def fake_search(_db_path, _query, limit=25):
+        return {
+            "query": "три полоски",
+            "tracks": [
+                {
+                    "id": "1578279702",
+                    "title": "Три полоски (Remastered)",
+                    "artist": "Animal ДжаZ",
+                    "artist_id": "1",
+                    "album": "Переиздание",
+                    "album_id": "20",
+                    "duration": 231,
+                    "preview": "https://prev/clone.mp3",
+                    "source": "deezer",
+                },
+                {
+                    "id": "429694692",
+                    "title": "Три полоски - Radio Edit",
+                    "artist": "Animal ДжаZ",
+                    "artist_id": "1",
+                    "album": "Сингл",
+                    "album_id": "30",
+                    "duration": 263,
+                    "source": "deezer",
+                },
+            ],
+            "albums": [],
+            "artists": [],
+        }
+
+    monkeypatch.setattr(catalog, "search", fake_search)
+
+    body = client.get(
+        "/rest/search3.view", params={**auth(), "query": "три полоски"}
+    ).json()
+    songs = body["subsonic-response"]["searchResult3"]["song"]
+
+    assert len(songs) == 1
+    assert songs[0]["id"] == canonical == "tr_72079871"
+    assert songs[0]["title"] == "Три полоски"
+    assert songs[0]["album"] == "Альбом"
+    assert songs[0]["starred"], "сердечко должно быть заполнено"
+    with connect(settings.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 1
 
 
 def test_search3_with_empty_query_returns_the_library(tmp_path, secret_key):

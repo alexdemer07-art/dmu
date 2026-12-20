@@ -29,7 +29,7 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 from .. import sources
 from ..db import connect
 from ..subsonic import SubsonicError, current_user
-from ..tracks import TrackCard, ensure_track
+from ..tracks import TrackCard, ensure_track, resolve_track_id
 from ..users import Principal
 from . import media
 
@@ -218,6 +218,7 @@ def warm_ids(settings, track_ids, limit: int = WARM_LIMIT) -> int:
     """
     ready = 0
     epoch = sources.warm_epoch()
+    seen: set[str] = set()
     with connect(settings.db_path) as conn:
         for track_id in [str(item) for item in track_ids or []][:limit]:
             # Человек нажал «играть» — его поиск важнее остатка нашей очереди.
@@ -225,10 +226,14 @@ def warm_ids(settings, track_ids, limit: int = WARM_LIMIT) -> int:
                 break
             if sources.is_resolving():
                 break
+            canonical = resolve_track_id(conn, track_id)
+            if canonical in seen:
+                continue
+            seen.add(canonical)
             row = conn.execute(
                 "SELECT t.id, t.title, COALESCE(a.name, '') AS artist, t.duration "
                 "FROM tracks t LEFT JOIN artists a ON a.id = t.artist_id WHERE t.id = ?",
-                (track_id,),
+                (canonical,),
             ).fetchone()
             if row is None:
                 continue
@@ -259,6 +264,7 @@ async def _resolve_source(settings, track: str) -> sources.Stream:
     в поток: иначе один поиск останавливает все запросы, включая `/healthz`.
     """
     with connect(settings.db_path) as conn:
+        track = resolve_track_id(conn, track)
         row = conn.execute(
             "SELECT t.title, COALESCE(a.name, '') AS artist, t.duration FROM tracks t "
             "LEFT JOIN artists a ON a.id = t.artist_id WHERE t.id = ?",
@@ -393,6 +399,8 @@ async def _probe(url: str, headers: dict[str, str], settings) -> tuple[str, str 
 
 async def _play_from_source(request: Request, track: str, *, redirect: bool = False) -> object:
     settings = request.app.state.settings
+    with connect(settings.db_path) as conn:
+        track = resolve_track_id(conn, track)
     headers: dict[str, str] = {}
     if range_header := request.headers.get("range"):
         headers["range"] = range_header
@@ -476,10 +484,11 @@ async def source(
     """
     settings = request.app.state.settings
     with connect(settings.db_path) as conn:
+        canonical = resolve_track_id(conn, track_id)
         row = conn.execute(
             "SELECT t.title, COALESCE(a.name, '') AS artist, t.duration FROM tracks t "
             "LEFT JOIN artists a ON a.id = t.artist_id WHERE t.id = ?",
-            (track_id,),
+            (canonical,),
         ).fetchone()
     if row is None:
         # Клиент обязан сначала завести карточку через `/api/play`.
@@ -489,7 +498,7 @@ async def source(
         found = await asyncio.to_thread(
             sources.resolve,
             settings.db_path,
-            track_id,
+            canonical,
             row["artist"],
             row["title"],
             row["duration"],

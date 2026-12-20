@@ -16,6 +16,7 @@ from . import artist_prefs, catalog, mix, recommend, wave
 from .charts import msk_now, read_chart
 from .db import connect
 from .genres import UMBRELLA_DEEZER_GENRES
+from .tracks import resolve_track_id
 
 log = logging.getLogger("dmu.home")
 
@@ -552,6 +553,77 @@ async def _build_shelves(
     return shelves, errors
 
 
+def _resolve_cached_shelves(db_path: Path, shelves: list[dict]) -> list[dict]:
+    """Старые id кэша полок → канон: после миграции дубль мог стать alias'ом.
+
+    Кэш живёт 6 часов и переживает миграцию, поэтому отдавать из него id
+    удалённого клона нельзя: клиент получил бы «Song not found» при клике.
+    Заодно подставляем актуальные метаданные канона.
+    """
+    ids = {
+        str(song.get("id"))
+        for shelf in shelves
+        if isinstance(shelf, dict)
+        for song in shelf.get("songs") or []
+        if isinstance(song, dict) and song.get("id")
+    }
+    if not ids:
+        return shelves
+
+    resolved: dict[str, str] = {}
+    rows: dict[str, object] = {}
+    with connect(db_path) as conn:
+        for track_id in ids:
+            canonical = resolve_track_id(conn, track_id)
+            if canonical != track_id:
+                resolved[track_id] = canonical
+        if resolved:
+            canonical_ids = sorted(set(resolved.values()))
+            marks = ",".join("?" for _ in canonical_ids)
+            for row in conn.execute(
+                f"""
+                SELECT t.id, t.title, t.album_id, t.artist_id, t.track_no, t.year,
+                       t.duration, al.name AS album_name, ar.name AS artist_name
+                FROM tracks t
+                LEFT JOIN albums al ON al.id = t.album_id
+                LEFT JOIN artists ar ON ar.id = t.artist_id
+                WHERE t.id IN ({marks})
+                """,
+                canonical_ids,
+            ):
+                rows[row["id"]] = row
+
+    if not resolved:
+        return shelves
+    for shelf in shelves:
+        if not isinstance(shelf, dict):
+            continue
+        for song in shelf.get("songs") or []:
+            if not isinstance(song, dict):
+                continue
+            canonical = resolved.get(str(song.get("id")))
+            if canonical is None:
+                continue
+            song["id"] = canonical
+            row = rows.get(canonical)
+            if row is not None:
+                song.update(
+                    {
+                        "parent": row["album_id"],
+                        "title": row["title"],
+                        "album": row["album_name"],
+                        "artist": row["artist_name"],
+                        "track": row["track_no"],
+                        "year": row["year"],
+                        "duration": row["duration"],
+                        "coverArt": row["album_id"] or canonical,
+                        "albumId": row["album_id"],
+                        "artistId": row["artist_id"],
+                    }
+                )
+    return shelves
+
+
 async def home_shelves(
     db_path: Path, user_id: str, *, force: bool = False, now: datetime | None = None
 ) -> dict:
@@ -560,7 +632,10 @@ async def home_shelves(
     if not force:
         cached = catalog.cache_get(db_path, cache_key, ttl=HOME_CACHE_TTL)
         if isinstance(cached, dict) and isinstance(cached.get("shelves"), list):
-            return {"status": "ok", "shelves": cached["shelves"]}
+            return {
+                "status": "ok",
+                "shelves": _resolve_cached_shelves(db_path, cached["shelves"]),
+            }
 
     moment = now or datetime.now(timezone.utc)
     shelves, errors = await _build_shelves(db_path, user_id, moment)
@@ -569,16 +644,35 @@ async def home_shelves(
         # Честная ошибка вместо пустой Главной: «Deezer недоступен» — не «музыки нет».
         raise catalog.CatalogError(str(errors[0]))
 
-    wave.persist_tracks(db_path, all_tracks)
-    payload_shelves = [
-        {
-            "key": shelf["key"],
-            "kind": shelf["kind"],
-            "genre": shelf.get("genre"),
-            "title": shelf.get("title") or "",
-            "songs": [wave.to_song(track) for track in shelf.get("tracks", [])],
+    mapping = wave.persist_tracks(db_path, all_tracks)
+    with connect(db_path) as conn:
+        disliked_canonical = {
+            resolve_track_id(conn, str(row["track_id"]))
+            for row in conn.execute(
+                "SELECT track_id FROM dislikes WHERE user_id = ?", (user_id,)
+            )
         }
-        for shelf in shelves
-    ]
+    payload_shelves = []
+    for shelf in shelves:
+        songs: list[dict] = []
+        seen_ids: set[str] = set()
+        for track in shelf.get("tracks", []):
+            raw_id = str(track.get("id"))
+            canonical_id = mapping.get(raw_id, f"tr_{raw_id}")
+            # Другое издание запрещённой песни сводится к тому же канону —
+            # в полке оно не должно всплывать снова.
+            if canonical_id in seen_ids or canonical_id in disliked_canonical:
+                continue
+            seen_ids.add(canonical_id)
+            songs.append(wave.to_song(track, canonical_id=canonical_id))
+        payload_shelves.append(
+            {
+                "key": shelf["key"],
+                "kind": shelf["kind"],
+                "genre": shelf.get("genre"),
+                "title": shelf.get("title") or "",
+                "songs": songs,
+            }
+        )
     catalog.cache_put(db_path, cache_key, {"shelves": payload_shelves})
     return {"status": "ok", "shelves": payload_shelves}

@@ -10,7 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from .. import catalog, library, models, wave
 from ..db import connect
 from ..subsonic import SubsonicError, current_user, ok
-from ..tracks import TrackCard, ensure_album, ensure_artist, ensure_track
+from ..tracks import TrackCard, ensure_album, ensure_artist, ensure_track, resolve_track_id
 from ..users import Principal
 
 router = APIRouter()
@@ -20,19 +20,21 @@ def _db(request: Request) -> sqlite3.Connection:
     return connect(request.app.state.settings.db_path)
 
 
-def _persist_album_detail(db_path, album_id: str, detail: dict) -> None:
+def _persist_album_detail(db_path, album_id: str, detail: dict) -> dict[str, str]:
     """Досоздаёт в каталоге все треки альбома из ответа Deezer.
 
-    Поиск заводит лишь те треки, что попали в выдачу, а на экране альбома
-    нужен весь треклист. Позиции берём из порядка ответа: отдельного поля в
-    `/album` нет, но массив уже отсортирован. Существующие строки не теряют
-    флаг «без цензуры» — `ensure_track` его не перезаписывает.
+    Возвращает отображение «сырой id трека Deezer → id канона»: если песня уже
+    есть в другом издании, строка не дублируется, а страница альбома подставит
+    канонический id и метаданные канона. Позиции берём из порядка ответа:
+    отдельного поля в `/album` нет, но массив уже отсортирован. Существующие
+    строки не теряют флаг «без цензуры» — `ensure_track` его не перезаписывает.
     """
     raw_date = str(detail.get("release_date") or "")
     year = int(raw_date[:4]) if raw_date[:4].isdigit() else None
     album_title = detail.get("title")
     cover = detail.get("cover_medium") or detail.get("cover")
     tracks = (detail.get("tracks") or {}).get("data") or []
+    mapping: dict[str, str] = {}
 
     with connect(db_path) as conn:
         conn.execute(
@@ -42,10 +44,11 @@ def _persist_album_detail(db_path, album_id: str, detail: dict) -> None:
         )
         for index, raw in enumerate(tracks, start=1):
             artist = raw.get("artist") or {}
-            ensure_track(
+            raw_id = str(raw.get("id") or "")
+            canonical = ensure_track(
                 conn,
                 TrackCard(
-                    id=str(raw.get("id") or ""),
+                    id=raw_id,
                     title=raw.get("title_short") or raw.get("title") or "",
                     artist=artist.get("name"),
                     artist_id=str(artist.get("id") or ""),
@@ -60,10 +63,13 @@ def _persist_album_detail(db_path, album_id: str, detail: dict) -> None:
                     disc_no=raw.get("disk_number") or 1,
                 ),
             )
+            if raw_id:
+                mapping[raw_id] = canonical
         if year:
             conn.execute(
                 "UPDATE tracks SET year = COALESCE(year, ?) WHERE album_id = ?", (year, album_id)
             )
+    return mapping
 
 
 def _liked_ids(conn: sqlite3.Connection, user_id: str) -> set[str]:
@@ -191,8 +197,9 @@ async def get_album(
     # детали альбома из Deezer (кэш 10 мин) и досоздаём строки/треки; настоящую
     # библиотеку это не ломает: `ensure_track` только дополняет.
     raw_id = id[3:] if id.startswith("al_") and id[3:].isdigit() else ""
+    detail = None
+    detail_map: dict[str, str] = {}
     if raw_id:
-        detail = None
         if album_row is None:
             try:
                 detail = await catalog.deezer(f"/album/{raw_id}", {}, settings.db_path)
@@ -224,24 +231,51 @@ async def get_album(
             except catalog.CatalogError:
                 detail = None
         if detail is not None:
-            _persist_album_detail(settings.db_path, id, detail)
+            detail_map = _persist_album_detail(settings.db_path, id, detail)
 
     if album_row is None:
         raise SubsonicError(70, f"Album not found: {id}")
 
     with _db(request) as conn:
         album_row = conn.execute(album_sql, (id,)).fetchone()
-        track_rows = conn.execute(
-            """
-            SELECT t.*, al.name AS album_name, ar.name AS artist_name
-            FROM tracks t
-            LEFT JOIN albums al ON al.id = t.album_id
-            LEFT JOIN artists ar ON ar.id = t.artist_id
-            WHERE t.album_id = ?
-            ORDER BY t.disc_no, t.track_no, t.title COLLATE NOCASE
-            """,
-            (id,),
-        ).fetchall()
+        ordered_ids: list[str] = []
+        if detail is not None and detail_map:
+            seen_canonical: set[str] = set()
+            for raw in (detail.get("tracks") or {}).get("data") or []:
+                canonical = detail_map.get(str(raw.get("id") or ""))
+                if canonical is None or canonical in seen_canonical:
+                    continue
+                seen_canonical.add(canonical)
+                ordered_ids.append(canonical)
+        if ordered_ids:
+            marks = ",".join("?" for _ in ordered_ids)
+            rows = conn.execute(
+                """
+                SELECT t.*, al.name AS album_name, ar.name AS artist_name
+                FROM tracks t
+                LEFT JOIN albums al ON al.id = t.album_id
+                LEFT JOIN artists ar ON ar.id = t.artist_id
+                WHERE t.id IN (%s)
+                """
+                % marks,
+                ordered_ids,
+            ).fetchall()
+            by_id = {row["id"]: row for row in rows}
+            # Порядок открытого издания — из ответа Deezer, метаданные и id —
+            # канона (вариант «а»): чужое издание не показывает клон.
+            track_rows = [by_id[track_id] for track_id in ordered_ids if track_id in by_id]
+        else:
+            track_rows = conn.execute(
+                """
+                SELECT t.*, al.name AS album_name, ar.name AS artist_name
+                FROM tracks t
+                LEFT JOIN albums al ON al.id = t.album_id
+                LEFT JOIN artists ar ON ar.id = t.artist_id
+                WHERE t.album_id = ?
+                ORDER BY t.disc_no, t.track_no, t.title COLLATE NOCASE
+                """,
+                (id,),
+            ).fetchall()
         liked = _liked_ids(conn, user.user_id)
 
     songs = [models.child(row, row["id"] in liked) for row in track_rows]
@@ -252,6 +286,7 @@ async def get_album(
 @router.get("/getSong")
 def get_song(request: Request, id: str, user: Principal = Depends(current_user)) -> object:
     with _db(request) as conn:
+        canonical = resolve_track_id(conn, id)
         row = conn.execute(
             """
             SELECT t.*, al.name AS album_name, ar.name AS artist_name
@@ -260,7 +295,7 @@ def get_song(request: Request, id: str, user: Principal = Depends(current_user))
             LEFT JOIN artists ar ON ar.id = t.artist_id
             WHERE t.id = ?
             """,
-            (id,),
+            (canonical,),
         ).fetchone()
         if row is None:
             raise SubsonicError(70, f"Song not found: {id}")
@@ -391,17 +426,29 @@ async def _wave_result(
     except catalog.CatalogError as exc:
         raise SubsonicError(0, str(exc)) from None
 
-    wave.persist_tracks(db_path, result["tracks"])
-    liked = wave.liked_track_ids(
-        db_path,
-        user.user_id,
-        [f"tr_{track.get('id')}" for track in result["tracks"]],
-    )
+    mapping = wave.persist_tracks(db_path, result["tracks"])
+    canonical_ids = [
+        mapping.get(str(track.get("id")), f"tr_{track.get('id')}")
+        for track in result["tracks"]
+    ]
+    liked = wave.liked_track_ids(db_path, user.user_id, canonical_ids)
+    songs: list[dict] = []
+    seen_ids: set[str] = set()
+    for track, canonical_id in zip(result["tracks"], canonical_ids):
+        # Разные карточки Deezer могут свестись к одному канону: песня в волне
+        # должна встретиться один раз.
+        if canonical_id in seen_ids:
+            continue
+        seen_ids.add(canonical_id)
+        songs.append(
+            wave.to_song(
+                track,
+                starred=canonical_id in liked,
+                canonical_id=canonical_id,
+            )
+        )
     return {
-        "songs": [
-            wave.to_song(track, starred=f"tr_{track.get('id')}" in liked)
-            for track in result["tracks"]
-        ],
+        "songs": songs,
         "seed": result.get("seed") or {},
     }
 

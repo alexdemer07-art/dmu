@@ -527,8 +527,14 @@ async def artist_page(db_path: Path, artist_id: str) -> dict:
             entry for entry in top_raw.get("data") or [] if isinstance(entry, dict)
         ]
         cards = wave._tracks(raw_tracks, "top")
-        wave.persist_tracks(db_path, cards)
-        top_cards = [wave.to_song(card) for card in cards]
+        mapping = wave.persist_tracks(db_path, cards)
+        seen_ids: set[str] = set()
+        for card in cards:
+            canonical_id = mapping.get(str(card.get("id")), f"tr_{card.get('id')}")
+            if canonical_id in seen_ids:
+                continue
+            seen_ids.add(canonical_id)
+            top_cards.append(wave.to_song(card, canonical_id=canonical_id))
 
     similar: list[dict] = []
     if isinstance(related_raw, dict):

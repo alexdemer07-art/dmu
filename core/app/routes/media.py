@@ -28,6 +28,7 @@ from .. import covers
 from ..db import connect
 from ..sharing import visible_peer_condition
 from ..subsonic import SubsonicError, current_user, fail
+from ..tracks import resolve_track_id
 from ..users import Principal
 
 router = APIRouter()
@@ -107,6 +108,7 @@ def _resolve_route(conn, settings, track_id: str, user_id: str) -> MediaRoute:
     Файл бывает не один (качества, версии): берём любой, который держит
     разрешённый узел, а внутри — самое свежее «я тут».
     """
+    track_id = resolve_track_id(conn, track_id)
     track = conn.execute("SELECT id FROM tracks WHERE id = ?", (track_id,)).fetchone()
     if track is None:
         raise SubsonicError(70, f"Song not found: {track_id}")
@@ -209,6 +211,9 @@ async def _open_upstream(tunnel_url: str, url_path: str, headers: dict[str, str]
 
 
 async def _proxy(request: Request, track_id: str, endpoint: str, user: Principal):
+    settings = request.app.state.settings
+    with connect(settings.db_path) as conn:
+        track_id = resolve_track_id(conn, track_id)
     route = _track_route(request, track_id, user.user_id)
 
     headers: dict[str, str] = {}
@@ -253,6 +258,9 @@ async def _serve(request: Request, track_id: str, endpoint: str, user: Principal
     Порядок тот же, что у `/api/stream`, иначе сервер вёл бы себя по-разному с
     браузером и с приложением.
     """
+    settings = request.app.state.settings
+    with connect(settings.db_path) as conn:
+        track_id = resolve_track_id(conn, track_id)
     try:
         return await asyncio.wait_for(
             _proxy(request, track_id, endpoint, user), timeout=PEER_TIMEOUT

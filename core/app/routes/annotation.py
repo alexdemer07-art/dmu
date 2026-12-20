@@ -10,9 +10,10 @@ import datetime as dt
 
 from fastapi import APIRouter, Depends, Request
 
-from .. import listens
+from .. import listens, reactions
 from ..db import connect
 from ..subsonic import SubsonicError, current_user, ok
+from ..tracks import resolve_track_id
 from ..users import Principal
 
 router = APIRouter()
@@ -33,12 +34,11 @@ def star(
         raise SubsonicError(10, "Required parameter is missing: id")
 
     with connect(request.app.state.settings.db_path) as conn:
-        exists = conn.execute("SELECT 1 FROM tracks WHERE id = ?", (id,)).fetchone()
+        canonical = resolve_track_id(conn, id)
+        exists = conn.execute("SELECT 1 FROM tracks WHERE id = ?", (canonical,)).fetchone()
         if exists is None:
             raise SubsonicError(70, f"Song not found: {id}")
-        conn.execute(
-            "INSERT OR IGNORE INTO likes(user_id, track_id) VALUES(?, ?)", (user.user_id, id)
-        )
+        reactions.set_like(conn, user.user_id, canonical)
 
     return ok()
 
@@ -57,18 +57,21 @@ def unstar(
         raise SubsonicError(10, "Required parameter is missing: id")
 
     with connect(request.app.state.settings.db_path) as conn:
-        conn.execute("DELETE FROM likes WHERE user_id = ? AND track_id = ?", (user.user_id, id))
+        reactions.clear_like(conn, user.user_id, id)
 
     return ok()
 
 
-def _require_track(conn, track_id: str) -> None:
-    """Неизвестный трек — это ошибка 70, как у скроббла и потока.
+def _require_track(conn, track_id: str) -> str:
+    """Канонический id существующего трека; иначе — ошибка 70, как у скроббла.
 
-    Иначе клиент не отличит «сервер забыл про трек» от «сервер принял запрет».
+    Старый id удалённого дубля разворачивается через `track_aliases`: клиент с
+    кэшем выдачи продолжает работать, а запрет/лайк ложится на канон.
     """
-    if conn.execute("SELECT 1 FROM tracks WHERE id = ?", (track_id,)).fetchone() is None:
+    canonical = resolve_track_id(conn, track_id)
+    if conn.execute("SELECT 1 FROM tracks WHERE id = ?", (canonical,)).fetchone() is None:
         raise SubsonicError(70, f"Song not found: {track_id}")
+    return canonical
 
 
 @router.get("/dislike.view")
@@ -87,11 +90,8 @@ def dislike(
         raise SubsonicError(10, "Required parameter is missing: id")
 
     with connect(request.app.state.settings.db_path) as conn:
-        _require_track(conn, id)
-        conn.execute(
-            "INSERT INTO dislikes(user_id, track_id) VALUES(?, ?) ON CONFLICT DO NOTHING",
-            (user.user_id, id),
-        )
+        canonical = _require_track(conn, id)
+        reactions.set_dislike(conn, user.user_id, canonical)
 
     return ok()
 
@@ -108,11 +108,8 @@ def undislike(
         raise SubsonicError(10, "Required parameter is missing: id")
 
     with connect(request.app.state.settings.db_path) as conn:
-        _require_track(conn, id)
-        conn.execute(
-            "DELETE FROM dislikes WHERE user_id = ? AND track_id = ?",
-            (user.user_id, id),
-        )
+        canonical = _require_track(conn, id)
+        reactions.clear_dislike(conn, user.user_id, canonical)
 
     return ok()
 
@@ -209,18 +206,19 @@ def scrobble(
         raise SubsonicError(10, "Required parameter is missing: id")
 
     with connect(request.app.state.settings.db_path) as conn:
+        canonical = resolve_track_id(conn, id)
         found = conn.execute(
-            "SELECT duration FROM tracks WHERE id = ?", (id,)
+            "SELECT duration FROM tracks WHERE id = ?", (canonical,)
         ).fetchone()
         if found is None:
             raise SubsonicError(70, f"Song not found: {id}")
         # Сначала закрываем предыдущий трек — до вставки текущего, иначе
         # «предыдущей» окажется та же самая строка.
         if not submission:
-            _close_previous_phone_play(conn, request, user, id)
+            _close_previous_phone_play(conn, request, user, canonical)
         conn.execute(
             "INSERT INTO plays(user_id, track_id, completed) VALUES(?, ?, ?)",
-            (user.user_id, id, 1 if submission else 0),
+            (user.user_id, canonical, 1 if submission else 0),
         )
         # Subsonic не передаёт, сколько человек слушал, а без этого дашборд
         # считал бы только веб. `submission=true` — «трек доигран», поэтому
@@ -233,7 +231,7 @@ def scrobble(
             listens.record(
                 conn,
                 user.user_id,
-                track_id=id,
+                track_id=canonical,
                 seconds=found["duration"],
                 completed=True,
                 source=listens.SOURCE_PHONE,

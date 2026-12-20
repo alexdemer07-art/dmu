@@ -18,7 +18,8 @@ from .. import artist_prefs, catalog, home, importer, wave, yandex
 from ..db import connect
 from ..sharing import visible_peer_condition
 from ..subsonic import SubsonicError, current_user
-from ..tracks import TrackCard, ensure_track
+from .. import reactions
+from ..tracks import TrackCard, ensure_track, has_file, resolve_track_id
 from ..users import Principal
 from . import player
 
@@ -117,10 +118,7 @@ def _save_wanted(conn, item: WantItem, user_id: str) -> str:
     два побочных действия «хочу сохранить»: лайк и задание на скачивание.
     """
     track_id = ensure_track(conn, item)
-
-    conn.execute(
-        "INSERT OR IGNORE INTO likes(user_id, track_id) VALUES(?, ?)", (user_id, track_id)
-    )
+    track_id = reactions.set_like(conn, user_id, track_id)
 
     # Задание для ПК-воркера: найти файл без цензуры и положить в библиотеку.
     payload = {
@@ -133,13 +131,14 @@ def _save_wanted(conn, item: WantItem, user_id: str) -> str:
     }
     # Дедупликация — в пределах очереди одного человека: у каждого свой ПК и свои
     # задания. Общая очередь означала бы, что лайк второго пользователя не создаёт
-    # задания: «кто-то уже качает» — но качает он на своём компьютере.
+    # задания: «кто-то уже качает» — но качает он на своём компьютере. Готовый
+    # файл у канона — тоже повод не ставить задание заново.
     pending = conn.execute(
         "SELECT 1 FROM jobs WHERE kind = 'download' AND state IN ('pending', 'running') "
         "AND user_id = ? AND json_extract(payload, '$.track_id') = ?",
         (user_id, track_id),
     ).fetchone()
-    if pending is None:
+    if pending is None and not has_file(conn, track_id):
         conn.execute(
             "INSERT INTO jobs(kind, payload, user_id) VALUES('download', ?, ?)",
             (json.dumps(payload, ensure_ascii=False), user_id),
@@ -275,6 +274,7 @@ def availability(
     visible, visible_params = visible_peer_condition(user.user_id)
 
     with connect(settings.db_path) as conn:
+        track_id = resolve_track_id(conn, track_id)
         track = conn.execute("SELECT id FROM tracks WHERE id = ?", (track_id,)).fetchone()
         if track is None:
             raise SubsonicError(70, f"Song not found: {track_id}")
@@ -493,10 +493,8 @@ async def import_yandex_all(
 @router.delete("/want/{track_id}")
 def unwant(request: Request, track_id: str, user: Principal = Depends(current_user)) -> object:
     with connect(request.app.state.settings.db_path) as conn:
-        conn.execute(
-            "DELETE FROM likes WHERE user_id = ? AND track_id = ?", (user.user_id, track_id)
-        )
-    return {"status": "ok", "track_id": track_id, "liked": False}
+        canonical = reactions.clear_like(conn, user.user_id, track_id)
+    return {"status": "ok", "track_id": canonical, "liked": False}
 
 
 @router.get("/jobs/next")

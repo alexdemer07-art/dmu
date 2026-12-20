@@ -27,7 +27,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
-from . import artist_prefs, catalog, genres, history, listenbrainz, mix, recommend
+from . import artist_prefs, catalog, genres, history, listenbrainz, matching, mix, recommend
 from .db import connect
 from .history import bare_artist
 from .tracks import TrackCard, ensure_track
@@ -226,34 +226,9 @@ def _norm(text: Any) -> str:
     return " ".join(str(text or "").casefold().split())
 
 
-# Пометки версий в скобках: для человека «Song» и «Song (Remastered 2011)» —
-# один трек, а волна с двумя версиями подряд выглядит сломанной.
-VERSION_MARKERS = re.compile(
-    r"[\(\[\{]\s*(?:"
-    r"remaster(?:ed)?(?:[^\)\]\}]*)|"
-    r"deluxe(?:[^\)\]\}]*)|"
-    r"radio\s*edit|radio\s*version|single\s*version|album\s*version|"
-    r"(?:explicit|clean)|(?:instrumental|inst\.)|"
-    r"live(?:\s+at[^\)\]\}]*)?|(?:acoustic|unplugged)(?:[^\)\]\}]*)|"
-    r"demo(?:[^\)\]\}]*)|mono|stereo|"
-    r"feat\.[^\)\]\}]*|ft\.[^\)\]\}]*|"
-    r"bonus\s*track|(?:from|из)\s+[^\)\]\}]*"
-    r")\s*[\)\]\}]",
-    re.IGNORECASE,
-)
-# То же самое, но дефисом в конце: «Song - Remastered 2011», «Song - Radio Edit».
-VERSION_SUFFIX = re.compile(
-    r"\s+[-–—]\s*(?:remaster(?:ed)?|deluxe|radio\s*edit|single\s*version|"
-    r"album\s*version|instrumental|live|acoustic|mono|stereo)\b.*$",
-    re.IGNORECASE,
-)
-
-
-def _norm_title(text: Any) -> str:
-    """Название без пометок версий, для дедупа волны."""
-    title = VERSION_MARKERS.sub(" ", str(text or ""))
-    title = VERSION_SUFFIX.sub("", title)
-    return _norm(title)
+# Правила идентичности живут в `matching`: здесь только словарь → ключ.
+VERSION_MARKERS = matching.VERSION_MARKERS
+VERSION_SUFFIX = matching.VERSION_SUFFIX
 
 
 def track_key(track: dict) -> TrackKey:
@@ -266,7 +241,7 @@ def track_key(track: dict) -> TrackKey:
     Название нормализуется: «Song», «Song (Remastered 2011)» и «Song - Radio Edit»
     для человека один трек, а волна с двумя его версиями подряд выглядит сломанной.
     """
-    return _norm(track.get("artist")), _norm_title(track.get("title"))
+    return matching.track_key(track.get("artist"), track.get("title"))
 
 
 def deezer_artist_id(value: Any) -> str | None:
@@ -407,17 +382,20 @@ def liked_track_ids(
     return found
 
 
-def to_song(track: dict, *, starred: bool = False) -> dict:
+def to_song(
+    track: dict, *, starred: bool = False, canonical_id: str | None = None
+) -> dict:
     """Карточка каталога → Subsonic `Child`.
 
     Идентификаторы с теми же префиксами, что пишет `api._save_wanted`
     (`tr_<deezer id>`): лайк из похожих треков попадёт в тот же трек библиотеки,
-    а не создаст второй.
+    а не создаст второй. `canonical_id` — готовый id канона из `persist_tracks`
+    (у карточки из другого издания он не совпадает с её Deezer-id).
     """
     album_id = track.get("album_id") or ""
     artist_id = track.get("artist_id") or ""
     return {
-        "id": f"tr_{track.get('id')}",
+        "id": canonical_id or f"tr_{track.get('id')}",
         "parent": f"al_{album_id}" if album_id else None,
         "isDir": False,
         "title": track.get("title"),
@@ -575,19 +553,21 @@ def _card(track: dict) -> TrackCard | None:
     )
 
 
-def persist_tracks(db_path, tracks: Iterable[dict]) -> int:
+def persist_tracks(db_path, tracks: Iterable[dict]) -> dict[str, str]:
     """Заводит треки волны в каталог — одной транзакцией на всю волну.
 
-    Без этого волна неиграбельна и ничему не учится: `/rest/stream` и
-    `scrobble` ищут трек в таблице `tracks`, а карточки Deezer туда попадали
-    только через поиск или лайк. Цена по отдельности — около 15 мс на трек
-    (коммит на медленном диске), поэтому все карточки идут в одном соединении
-    и одном коммите: у 30 треков это один fsync, а не тридцать.
+    Возвращает отображение «сырой id карточки → id канона»: карточка из другого
+    издания может свестись к уже существующему треку, и поверхности должны
+    отдавать именно его id. Без этого волна неиграбельна и ничему не учится:
+    `/rest/stream` и `scrobble` ищут трек в таблице `tracks`, а карточки Deezer
+    туда попадали только через поиск или лайк. Цена по отдельности — около 15 мс
+    на трек (коммит на медленном диске), поэтому все карточки идут в одном
+    соединении и одном коммите: у 30 треков это один fsync, а не тридцать.
 
-    Сбой базы не должен лишать человека музыки: возвращаем сколько завели, а
+    Сбой базы не должен лишать человека музыки: возвращаем то, что успели, а
     причину пишем в лог — клиент всё равно получит список песен.
     """
-    saved = 0
+    mapping: dict[str, str] = {}
     try:
         with connect(db_path) as conn:
             for track in tracks:
@@ -595,14 +575,14 @@ def persist_tracks(db_path, tracks: Iterable[dict]) -> int:
                 if card is None:
                     continue
                 try:
-                    ensure_track(conn, card)
+                    canonical = ensure_track(conn, card)
                 except sqlite3.Error as exc:  # один кривой трек не рушит волну
                     log.warning("волна: трек %s не заведён: %s", card.id, type(exc).__name__)
                     continue
-                saved += 1
+                mapping[str(track.get("id"))] = canonical
     except sqlite3.Error as exc:
         log.warning("волна: каталог не обновлён: %s", type(exc).__name__)
-    return saved
+    return mapping
 
 
 def prune_plays(db_path, keep_days: int = PLAYS_KEEP_DAYS) -> int:

@@ -141,6 +141,7 @@ async def search3(
         if found is not None:
             with connect(settings.db_path) as conn:
                 ids: list[str] = []
+                seen_ids: set[str] = set()
                 for item in (found.get("tracks") or [])[:limit]:
                     card = TrackCard(
                         id=str(item.get("id")),
@@ -157,7 +158,12 @@ async def search3(
                         track_no=item.get("track_no"),
                         disc_no=item.get("disc_no"),
                     )
-                    ids.append(ensure_track(conn, card))
+                    canonical_id = ensure_track(conn, card)
+                    # Разные издания из выдачи Deezer могут свестись к одному
+                    # канону: показываем песню один раз, на её месте в выдаче.
+                    if canonical_id not in seen_ids:
+                        seen_ids.add(canonical_id)
+                        ids.append(canonical_id)
                 if ids:
                     marks = ",".join("?" for _ in ids)
                     rows = conn.execute(

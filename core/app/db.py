@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
+
+from . import matching
 
 # Пользователи и сессии: таблицы общие для свежей схемы и для миграции v3→v4,
 # поэтому DDL живёт в одном месте, а не копией в двух. Храним списком готовых
@@ -379,7 +384,34 @@ _GENRE_TABLES = "".join(
 
 SCHEMA = SCHEMA + "\n" + _GENRE_TABLES
 
-SCHEMA_VERSION = 11
+# Идентичность трека: ключ «та же песня» и alias'ы удалённых дублей. Ключи
+# заполняет `tracks.ensure_track` и бэкфилл миграции v12; alias'ы остаются после
+# слияния, чтобы старые id из кэшей клиентов вели на канон, а не в ошибку 70.
+_IDENTITY_TABLE_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS track_keys (
+        track_id   TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+        artist_key TEXT NOT NULL,
+        title_key  TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_track_keys_lookup ON track_keys(artist_key, title_key)",
+    """
+    CREATE TABLE IF NOT EXISTS track_aliases (
+        alias_id TEXT PRIMARY KEY,
+        track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_track_aliases_track ON track_aliases(track_id)",
+)
+
+_IDENTITY_TABLES = "".join(
+    statement.strip() + ";\n" for statement in _IDENTITY_TABLE_STATEMENTS
+)
+
+SCHEMA = SCHEMA + "\n" + _IDENTITY_TABLES
+
+SCHEMA_VERSION = 12
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -779,6 +811,500 @@ def _migrate_v6(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
+# --- v12: дедупликация треков ------------------------------------------------
+
+
+def _db_file_path(conn: sqlite3.Connection) -> Path | None:
+    """Файл основной базы; у in-memory базы пути нет."""
+    for row in conn.execute("PRAGMA database_list"):
+        if row[1] == "main":
+            raw = row[2]
+            return Path(raw) if raw else None
+    return None
+
+
+def backup_before_v12(conn: sqlite3.Connection) -> Path | None:
+    """Копия базы до глобального слияния дублей: `dmu.db.pre-v12-<время>`.
+
+    Миграция удаляет строки у всех пользователей, поэтому без копии откатить
+    её нечем. Повторный запуск (после откатанного `user_version`) вторую копию
+    не плодит: годится уже лежащая рядом. Свежие базы сюда не попадают — их
+    создаёт `init_db` сразу по SCHEMA.
+    """
+    path = _db_file_path(conn)
+    if path is None or not path.exists():
+        return None
+    if any(path.parent.glob(f"{path.name}.pre-v12-*")):
+        return None
+    if conn.in_transaction:
+        conn.commit()
+    target = path.parent / f"{path.name}.pre-v12-{time.strftime('%Y%m%d-%H%M%S')}"
+    serial = 1
+    while target.exists():
+        target = path.parent / f"{path.name}.pre-v12-{time.strftime('%Y%m%d-%H%M%S')}-{serial}"
+        serial += 1
+
+    checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if checkpoint is not None and checkpoint[0]:
+        # Кто-то держит базу: снимаем консистентную копию средствами SQLite.
+        dest = sqlite3.connect(target)
+        try:
+            conn.backup(dest)
+        finally:
+            dest.close()
+    else:
+        shutil.copy2(path, target)
+    return target
+
+
+_TRACK_MERGE_FIELDS = (
+    "album_id",
+    "artist_id",
+    "track_no",
+    "disc_no",
+    "year",
+    "duration",
+    "size",
+    "suffix",
+    "content_type",
+    "bitrate",
+)
+
+
+def _track_artist_names(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute(
+        "SELECT t.id AS id, COALESCE(ar.name, '') AS artist_name "
+        "FROM tracks t LEFT JOIN artists ar ON ar.id = t.artist_id"
+    )
+    return {row["id"]: row["artist_name"] for row in rows}
+
+
+def _table_counts(conn: sqlite3.Connection, table: str) -> dict[str, int]:
+    rows = conn.execute(f"SELECT track_id, COUNT(*) AS n FROM {table} GROUP BY track_id")
+    return {row["track_id"]: int(row["n"]) for row in rows}
+
+
+def _load_jobs(conn: sqlite3.Connection) -> list[dict]:
+    """Разобранные задания: payload правится в JSON, ссылка на трек — внутри."""
+    jobs: list[dict] = []
+    for row in conn.execute("SELECT id, user_id, kind, state, payload FROM jobs ORDER BY id"):
+        try:
+            payload = json.loads(row["payload"])
+        except (TypeError, ValueError):
+            payload = None
+        track = payload.get("track_id") if isinstance(payload, dict) else None
+        jobs.append(
+            {
+                "id": row["id"],
+                "user_id": row["user_id"],
+                "kind": row["kind"],
+                "state": row["state"],
+                "payload": payload,
+                "track_id": track,
+            }
+        )
+    return jobs
+
+
+def _cluster_tracks(tracks: list[dict], artist_names: dict[str, str]) -> list[list[dict]]:
+    """Группы дублей: одинаковый ключ + связность по окну длительности."""
+    by_key: dict[tuple[str, str], list[dict]] = {}
+    for track in tracks:
+        key = matching.track_key(artist_names.get(track["id"], ""), track["title"])
+        if not key[0] or not key[1]:
+            continue
+        by_key.setdefault(key, []).append(track)
+
+    clusters: list[list[dict]] = []
+    for group in by_key.values():
+        if len(group) < 2:
+            continue
+        parent = {track["id"]: track["id"] for track in group}
+
+        def find(item: str) -> str:
+            while parent[item] != item:
+                parent[item] = parent[parent[item]]
+                item = parent[item]
+            return item
+
+        def union(left: str, right: str) -> None:
+            root_left, root_right = find(left), find(right)
+            if root_left != root_right:
+                parent[root_right] = root_left
+
+        for index, left in enumerate(group):
+            for right in group[index + 1 :]:
+                if matching.duration_match(left.get("duration"), right.get("duration")):
+                    union(left["id"], right["id"])
+        buckets: dict[str, list[dict]] = {}
+        for track in group:
+            buckets.setdefault(find(track["id"]), []).append(track)
+        clusters.extend(bucket for bucket in buckets.values() if len(bucket) > 1)
+    return clusters
+
+
+def _merge_reactions(
+    conn: sqlite3.Connection, cluster_ids: list[str], canonical_id: str
+) -> None:
+    """Лайки и дизлайки — тринарное состояние: побеждает более позднее действие.
+
+    При равенстве времени дизлайк сильнее: «не играть» безопаснее случайного
+    лайка. После слияния у пользователя остаётся не больше одной строки на канон.
+    """
+    marks = ",".join("?" for _ in cluster_ids)
+    chosen: dict[str, tuple[tuple[str, int], str, str]] = {}
+    for table, kind, priority in (("likes", "like", 0), ("dislikes", "dislike", 1)):
+        for row in conn.execute(
+            f"SELECT user_id, created_at FROM {table} WHERE track_id IN ({marks})",
+            cluster_ids,
+        ):
+            stamp = str(row["created_at"] or "")
+            rank = (stamp, priority)
+            current = chosen.get(row["user_id"])
+            if current is None or rank > current[0]:
+                chosen[row["user_id"]] = (rank, kind, stamp)
+
+    for table in ("likes", "dislikes"):
+        conn.execute(f"DELETE FROM {table} WHERE track_id IN ({marks})", cluster_ids)
+    for user_id, (_, kind, stamp) in chosen.items():
+        table = "likes" if kind == "like" else "dislikes"
+        conn.execute(
+            f"INSERT INTO {table}(user_id, track_id, created_at) VALUES(?, ?, ?)",
+            (user_id, canonical_id, stamp),
+        )
+
+
+def _merge_playlists(conn: sqlite3.Connection, cluster_ids: set[str], canonical_id: str) -> None:
+    marks = ",".join("?" for _ in cluster_ids)
+    playlist_ids = [
+        row["playlist_id"]
+        for row in conn.execute(
+            f"SELECT DISTINCT playlist_id FROM playlist_items WHERE track_id IN ({marks})",
+            list(cluster_ids),
+        )
+    ]
+    for playlist_id in playlist_ids:
+        rows = conn.execute(
+            "SELECT track_id, position FROM playlist_items "
+            "WHERE playlist_id = ? ORDER BY position, rowid",
+            (playlist_id,),
+        ).fetchall()
+        if not rows:
+            continue
+        start = min(int(row["position"]) for row in rows)
+        kept: list[str] = []
+        seen_cluster = False
+        for row in rows:
+            track_id = row["track_id"]
+            if track_id in cluster_ids:
+                if seen_cluster:
+                    # Вторая копия той же песни в плейлисте — лишняя.
+                    continue
+                seen_cluster = True
+                track_id = canonical_id
+            kept.append(track_id)
+        conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?", (playlist_id,))
+        for offset, track_id in enumerate(kept):
+            conn.execute(
+                "INSERT INTO playlist_items(playlist_id, track_id, position) VALUES(?, ?, ?)",
+                (playlist_id, track_id, start + offset),
+            )
+
+
+def _merge_jobs(
+    conn: sqlite3.Connection,
+    jobs: list[dict],
+    cluster_ids: set[str],
+    canonical_id: str,
+    *,
+    canonical_has_file: bool,
+) -> None:
+    """Переписывает track_id в payload; лишние задания клонов убирает."""
+    pending_downloads: list[dict] = []
+    for job in jobs:
+        track_id = job["track_id"]
+        if track_id not in cluster_ids:
+            continue
+        payload = job["payload"]
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            payload["track_id"] = canonical_id
+            conn.execute(
+                "UPDATE jobs SET payload = ? WHERE id = ?",
+                (json.dumps(payload, ensure_ascii=False), job["id"]),
+            )
+        if job["kind"] == "download" and job["state"] in ("pending", "running"):
+            pending_downloads.append(job)
+
+    survivors: list[dict] = []
+    for job in pending_downloads:
+        clone = job["track_id"] != canonical_id
+        if canonical_has_file and clone:
+            conn.execute("DELETE FROM jobs WHERE id = ?", (job["id"],))
+            continue
+        survivors.append(job)
+
+    # Несколько лайков на один канон не должны ставить несколько одинаковых
+    # заданий: у пользователя остаётся самое раннее из ещё не выполненных.
+    seen: set[str] = set()
+    for job in survivors:
+        if job["user_id"] in seen:
+            conn.execute("DELETE FROM jobs WHERE id = ?", (job["id"],))
+            continue
+        seen.add(job["user_id"])
+
+
+def _merge_sources(conn: sqlite3.Connection, dups: list[str], canonical_id: str) -> None:
+    marks = ",".join("?" for _ in dups)
+    for row in conn.execute(
+        f"SELECT id, provider, ref FROM sources WHERE track_id IN ({marks})", dups
+    ).fetchall():
+        twin = conn.execute(
+            "SELECT 1 FROM sources WHERE track_id = ? AND provider = ? AND ref = ?",
+            (canonical_id, row["provider"], row["ref"]),
+        ).fetchone()
+        if twin is not None:
+            conn.execute("DELETE FROM sources WHERE id = ?", (row["id"],))
+        else:
+            conn.execute(
+                "UPDATE sources SET track_id = ? WHERE id = ?", (canonical_id, row["id"])
+            )
+
+
+def _merge_streams(conn: sqlite3.Connection, dups: list[str], canonical_id: str) -> None:
+    marks = ",".join("?" for _ in dups)
+    for row in conn.execute(
+        f"SELECT track_id, provider, last_ok_at, expires_at FROM source_streams "
+        f"WHERE track_id IN ({marks})",
+        dups,
+    ).fetchall():
+        existing = conn.execute(
+            "SELECT rowid, last_ok_at, expires_at FROM source_streams "
+            "WHERE track_id = ? AND provider = ?",
+            (canonical_id, row["provider"]),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                "UPDATE source_streams SET track_id = ? WHERE track_id = ? AND provider = ?",
+                (canonical_id, row["track_id"], row["provider"]),
+            )
+            continue
+        fresh_dup = (str(row["last_ok_at"] or ""), str(row["expires_at"] or ""))
+        fresh_canonical = (
+            str(existing["last_ok_at"] or ""),
+            str(existing["expires_at"] or ""),
+        )
+        if fresh_dup > fresh_canonical:
+            conn.execute(
+                "DELETE FROM source_streams WHERE track_id = ? AND provider = ?",
+                (canonical_id, row["provider"]),
+            )
+            conn.execute(
+                "UPDATE source_streams SET track_id = ? WHERE track_id = ? AND provider = ?",
+                (canonical_id, row["track_id"], row["provider"]),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM source_streams WHERE track_id = ? AND provider = ?",
+                (row["track_id"], row["provider"]),
+            )
+
+
+def _merge_blobs(conn: sqlite3.Connection, dups: list[str], canonical_id: str) -> None:
+    marks = ",".join("?" for _ in dups)
+    for row in conn.execute(
+        f"SELECT track_id, hash, is_verified FROM track_blobs WHERE track_id IN ({marks})",
+        dups,
+    ).fetchall():
+        conn.execute(
+            "INSERT INTO track_blobs(track_id, hash, is_verified) VALUES(?, ?, ?) "
+            "ON CONFLICT(track_id, hash) DO UPDATE SET "
+            "is_verified = MAX(track_blobs.is_verified, excluded.is_verified)",
+            (canonical_id, row["hash"], row["is_verified"]),
+        )
+    conn.execute(f"DELETE FROM track_blobs WHERE track_id IN ({marks})", dups)
+
+
+def _fill_canonical_metadata(
+    conn: sqlite3.Connection, canonical: dict, dups: list[dict]
+) -> None:
+    """Канон был беднее на поля — добираем их с дублей, свои значения не трогаем."""
+    updates: dict[str, object] = {}
+    for field in _TRACK_MERGE_FIELDS:
+        if canonical.get(field) not in (None, 0, ""):
+            continue
+        for dup in dups:
+            value = dup.get(field)
+            if value not in (None, 0, ""):
+                updates[field] = value
+                break
+    if not canonical.get("is_uncensored") and any(dup.get("is_uncensored") for dup in dups):
+        updates["is_uncensored"] = 1
+    if not updates:
+        return
+    assignments = ", ".join(f"{field} = ?" for field in updates)
+    conn.execute(
+        f"UPDATE tracks SET {assignments} WHERE id = ?",
+        (*updates.values(), canonical["id"]),
+    )
+
+
+def _merge_cluster(
+    conn: sqlite3.Connection,
+    cluster: list[dict],
+    links: dict[str, int],
+    files: dict[str, bool],
+    jobs: list[dict],
+) -> None:
+    metas = [
+        {
+            "track_id": track["id"],
+            "links": links.get(track["id"], 0),
+            "has_file": files.get(track["id"], False),
+            "created_at": track["created_at"],
+        }
+        for track in cluster
+    ]
+    canonical_meta = matching.pick_canonical(metas)
+    assert canonical_meta is not None
+    canonical_id = str(canonical_meta["track_id"])
+    canonical = next(track for track in cluster if track["id"] == canonical_id)
+    dups_rows = [track for track in cluster if track["id"] != canonical_id]
+    dups = [str(track["id"]) for track in dups_rows]
+    cluster_ids = {str(track["id"]) for track in cluster}
+    cluster_list = sorted(cluster_ids)
+
+    _merge_reactions(conn, cluster_list, canonical_id)
+
+    marks = ",".join("?" for _ in dups)
+    conn.execute(f"UPDATE plays SET track_id = ? WHERE track_id IN ({marks})", (canonical_id, *dups))
+    conn.execute(f"UPDATE listens SET track_id = ? WHERE track_id IN ({marks})", (canonical_id, *dups))
+    _merge_playlists(conn, cluster_ids, canonical_id)
+    _merge_sources(conn, dups, canonical_id)
+    _merge_streams(conn, dups, canonical_id)
+    _merge_blobs(conn, dups, canonical_id)
+    _merge_jobs(
+        conn,
+        jobs,
+        cluster_ids,
+        canonical_id,
+        canonical_has_file=bool(files.get(canonical_id, False)),
+    )
+
+    _fill_canonical_metadata(conn, canonical, dups_rows)
+    for dup_id in dups:
+        conn.execute(
+            "INSERT INTO track_aliases(alias_id, track_id) VALUES(?, ?) "
+            "ON CONFLICT(alias_id) DO UPDATE SET track_id = excluded.track_id",
+            (dup_id, canonical_id),
+        )
+    conn.execute(
+        f"UPDATE track_aliases SET track_id = ? WHERE track_id IN ({marks})",
+        (canonical_id, *dups),
+    )
+    conn.execute(f"DELETE FROM track_keys WHERE track_id IN ({marks})", dups)
+    conn.execute(f"DELETE FROM tracks WHERE id IN ({marks})", dups)
+
+
+def _rebuild_track_keys(conn: sqlite3.Connection) -> None:
+    """Ключи для всех оставшихся треков; осиротевшие строки убираются."""
+    conn.execute("DELETE FROM track_keys WHERE track_id NOT IN (SELECT id FROM tracks)")
+    artist_names = _track_artist_names(conn)
+    rows = conn.execute("SELECT id, title FROM tracks").fetchall()
+    for row in rows:
+        artist_key, title_key = matching.track_key(
+            artist_names.get(row["id"], ""), row["title"]
+        )
+        conn.execute(
+            "INSERT INTO track_keys(track_id, artist_key, title_key) VALUES(?, ?, ?) "
+            "ON CONFLICT(track_id) DO UPDATE SET artist_key = excluded.artist_key, "
+            "title_key = excluded.title_key",
+            (row["id"], artist_key, title_key),
+        )
+
+
+def _merge_duplicate_tracks(conn: sqlite3.Connection) -> None:
+    if conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 0:
+        # Пустая база (в том числе синтетическая старая схема с одной колонкой):
+        # таблицы созданы, дублей нет, ключи заполнять нечего.
+        return
+    tracks = [
+        dict(row)
+        for row in conn.execute(
+            "SELECT id, album_id, artist_id, title, track_no, disc_no, year, duration, "
+            "size, suffix, content_type, bitrate, path, is_uncensored, created_at "
+            "FROM tracks ORDER BY id"
+        )
+    ]
+    artist_names = _track_artist_names(conn)
+
+    links: dict[str, int] = {track["id"]: 0 for track in tracks}
+    for table in (
+        "likes",
+        "dislikes",
+        "plays",
+        "listens",
+        "playlist_items",
+        "sources",
+        "source_streams",
+        "track_blobs",
+    ):
+        for track_id, count in _table_counts(conn, table).items():
+            if track_id in links:
+                links[track_id] += count
+    jobs = _load_jobs(conn)
+    for job in jobs:
+        track_id = job["track_id"]
+        if isinstance(track_id, str) and track_id in links:
+            links[track_id] += 1
+
+    blob_counts = _table_counts(conn, "track_blobs")
+    files = {
+        track["id"]: bool(
+            blob_counts.get(track["id"])
+            or track.get("size")
+            or track.get("suffix")
+            or track.get("content_type")
+        )
+        for track in tracks
+    }
+
+    clusters = _cluster_tracks(tracks, artist_names)
+    for cluster in clusters:
+        _merge_cluster(conn, cluster, links, files, jobs)
+
+    conn.execute("DELETE FROM track_aliases WHERE track_id NOT IN (SELECT id FROM tracks)")
+    _rebuild_track_keys(conn)
+
+
+def _migrate_v12(conn: sqlite3.Connection) -> None:
+    """Глобальное слияние дублей треков + ключи идентичности и alias'ы.
+
+    Всё под одним SAVEPOINT: ошибка откатывает и данные, и новые таблицы.
+    Копия базы снимается до первого изменения.
+    """
+    backup_before_v12(conn)
+    conn.execute("SAVEPOINT migrate_v12")
+    try:
+        for statement in _IDENTITY_TABLE_STATEMENTS:
+            conn.execute(statement)
+        _merge_duplicate_tracks(conn)
+        broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if broken:
+            tables = sorted({row[0] for row in broken})
+            raise RuntimeError(
+                f"миграция v12 оставила битые внешние ключи в таблицах {tables}: "
+                "восстанови базу из бэкапа dmu.db.pre-v12-* и разберись до повторного запуска"
+            )
+        conn.execute("RELEASE migrate_v12")
+        conn.commit()
+    except Exception:
+        conn.execute("ROLLBACK TO migrate_v12")
+        conn.execute("RELEASE migrate_v12")
+        conn.rollback()
+        raise
+
+
 # Миграции для уже существующих баз. Свежая база создаётся сразу по SCHEMA.
 # Шаг — либо готовый SQL, либо функция: пересборку таблицы строкой не выразить.
 MigrationStep = str | Callable[[sqlite3.Connection], None]
@@ -827,6 +1353,9 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     # v10 → v11: кэш жанров артистов для жанровой волны. Только новая таблица,
     # идемпотентно, старые данные не трогаем.
     11: list(_GENRE_TABLE_STATEMENTS),
+    # v11 → v12: идентичность трека — таблицы ключей и alias'ов плюс глобальное
+    # слияние дублей всех пользователей. Бэкап снимается внутри шага.
+    12: [_migrate_v12],
 }
 
 
