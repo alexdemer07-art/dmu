@@ -70,6 +70,7 @@ import com.ozgen.navicloud.data.DownloadsPort
 import com.ozgen.navicloud.data.MusicRepository
 import com.ozgen.navicloud.data.ServerSource
 import com.ozgen.navicloud.data.OfflineModeSource
+import com.ozgen.navicloud.data.favoritesForDisplay
 import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.ui.components.AlbumCard
@@ -230,8 +231,9 @@ class LibraryViewModel(
             }
             tab == LibraryTab.FAVORITES -> {
                 viewModelScope.launch {
-                    val favs = _state.value.starred?.songs
-                        ?: runCatching { repo.starred().songs }.getOrDefault(emptyList())
+                    // Серверный список мог не загрузиться без сети — тогда играем
+                    // скачанное, а не пустоту.
+                    val favs = favoritesForDisplay(_state.value.starred?.songs, downloads.value, offline = false)
                     if (favs.isNotEmpty()) {
                         // Порядок перемешивает штатный shuffleMode плеера, а не список:
                         // очередь остаётся списком избранного, и дозаправка идёт по нему же.
@@ -301,6 +303,7 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
     val state by vm.state.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val activeDownload by vm.activeDownload.collectAsStateWithLifecycle()
+    val offlineMode by vm.offlineMode.collectAsStateWithLifecycle()
     val q = state.query.trim()
     val fabExpanded = remember { mutableStateOf(true) }
     val strings = LocalStrings.current
@@ -378,7 +381,7 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                     val listState = rememberLazyListState()
                     SyncFabExpansion(listState, fabExpanded)
                     var newPlaylistDialog by remember { mutableStateOf(false) }
-                    val offline by vm.offlineMode.collectAsStateWithLifecycle()
+                    val offline = offlineMode
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
                         // Sabit ilk satır: yeni liste oluştur (arama filtresinden bağımsız;
                         // liste boşken de CTA görevi görür). Offline'da devre dışı.
@@ -561,8 +564,10 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                     // Одна вкладка вместо «Любимое» + «Скачанное»: любимое и есть
                     // скачанное (лайк → загрузка), а расхождение видно зелёной
                     // галочкой на каждом треке. Группировка и прогресс переехали сюда.
-                    val items = remember(state.starred, q) {
-                        state.starred?.songs.orEmpty()
+                    val items = remember(state.starred, downloads, offlineMode, q) {
+                        // Без сети серверный список лайков может быть недоступен,
+                        // а скачанное на устройство есть — оно и есть «Любимое».
+                        favoritesForDisplay(state.starred?.songs, downloads, offlineMode)
                             .filter { q.isEmpty() || it.title.contains(q, true) || it.artist?.contains(q, true) == true }
                     }
                     val onDevice = remember(downloads) { downloads.map { it.id }.toHashSet() }
