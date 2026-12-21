@@ -14,6 +14,21 @@ import kotlin.test.assertTrue
 class PlaybackRulesTest {
 
     @Test
+    fun `proxy stream flag is appended once and only for real query param`() {
+        val direct = "https://music.demerdxbx.ru/rest/stream?u=u&t=t&s=s&id=tr_1"
+        val proxied = withProxyStreamFlag(direct)
+        assertEquals("$direct&proxy=1", proxied)
+        assertTrue(isProxiedStreamUrl(proxied))
+        assertFalse(isProxiedStreamUrl(direct))
+        assertEquals(proxied, withProxyStreamFlag(proxied))
+        assertEquals(
+            "https://music.demerdxbx.ru/rest/stream?proxy=1",
+            withProxyStreamFlag("https://music.demerdxbx.ru/rest/stream"),
+        )
+        assertFalse(isProxiedStreamUrl("https://music.demerdxbx.ru/rest/stream?xproxy=1"))
+    }
+
+    @Test
     fun `wave turns autoplay on even when it was off`() {
         assertTrue(endlessAfterPlay(false, PlaybackContext.Wave("1")))
         assertTrue(endlessAfterPlay(false, PlaybackContext.Wave(null)))

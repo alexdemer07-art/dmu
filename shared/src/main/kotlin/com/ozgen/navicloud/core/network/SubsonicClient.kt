@@ -82,10 +82,12 @@ class SubsonicClient(
             .addQueryParameter("c", CLIENT_NAME)
 
     fun streamUrl(songId: String, maxBitRateKbps: Int? = null, format: String? = null): String =
-        authedUrl("stream").addQueryParameter("id", songId).apply {
-            maxBitRateKbps?.let { addQueryParameter("maxBitRate", it.toString()) }
-            format?.let { addQueryParameter("format", it) }
-        }.build().toString()
+        authedUrl("stream").addQueryParameter("id", songId)
+            // Клиент умеет фолбэк `proxy=1`, значит по умолчанию можно 302 на CDN.
+            .addQueryParameter("fallback", "1").apply {
+                maxBitRateKbps?.let { addQueryParameter("maxBitRate", it.toString()) }
+                format?.let { addQueryParameter("format", it) }
+            }.build().toString()
 
     fun coverArtUrl(coverArtId: String, size: Int? = null): String =
         authedUrl("getCoverArt").addQueryParameter("id", coverArtId).apply {

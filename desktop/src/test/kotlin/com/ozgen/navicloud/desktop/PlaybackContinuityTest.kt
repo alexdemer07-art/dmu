@@ -33,7 +33,8 @@ class PlaybackContinuityTest {
         runCurrent()
         assertEquals("bad", controller.state.value.currentTrack?.song?.id)
 
-        advanceTimeBy(2_500)
+        // Direct timeout 2s + proxy retry timeout 2s.
+        advanceTimeBy(4_500)
         runCurrent()
 
         assertEquals("good", controller.state.value.currentTrack?.song?.id)
@@ -90,7 +91,8 @@ class PlaybackContinuityTest {
         runCurrent()
         assertEquals("bad", controller.state.value.currentTrack?.song?.id)
 
-        advanceTimeBy(800)
+        // Direct idle grace 500ms + proxy retry idle grace 500ms.
+        advanceTimeBy(1_200)
         runCurrent()
 
         assertEquals("good", controller.state.value.currentTrack?.song?.id)
@@ -113,13 +115,36 @@ class PlaybackContinuityTest {
         advanceTimeBy(5_000)
         runCurrent()
 
-        assertEquals(2, engine.playCalls)
-        assertEquals(url("bad2"), engine.playingUrl)
+        // Каждому битому треку — попытка direct + одна попытка proxy.
+        assertEquals(4, engine.playCalls)
+        assertEquals("bad2", controller.state.value.currentTrack?.song?.id)
+    }
+
+    @Test
+    fun `direct CDN failure retries the same track through proxy`() = runTest {
+        var proxyFallback = false
+        val engine = FakeEngine(rejected = setOf(url("bad")), rejectProxyToo = false)
+        val controller = controller(engine, proxyFallback = { proxyFallback }, markProxy = { proxyFallback = true })
+
+        controller.play(
+            songs = listOf(song("bad"), song("good")),
+            startIndex = 0,
+            context = PlaybackContext.Wave("ar1"),
+            contextLabel = "wave",
+        )
+        runCurrent()
+        runCurrent()
+
+        assertEquals("bad", controller.state.value.currentTrack?.song?.id)
+        assertEquals("${url("bad")}?proxy=1", engine.playingUrl)
+        assertEquals(true, proxyFallback)
     }
 
     private fun kotlinx.coroutines.test.TestScope.controller(
         engine: FakeEngine,
         music: FakeMusic = FakeMusic(),
+        proxyFallback: () -> Boolean = { false },
+        markProxy: () -> Unit = {},
     ) = MpvPlayerController(
         engine = engine,
         musicRepository = music,
@@ -128,6 +153,8 @@ class PlaybackContinuityTest {
         pollIntervalMs = 50,
         startupTimeoutMs = 2_000,
         idleGraceMs = 500,
+        proxyFallbackEnabled = proxyFallback,
+        markProxyFallback = markProxy,
         coroutineScope = backgroundScope,
     )
 }
@@ -157,6 +184,7 @@ private class FakeEngine(
     private val stalled: Set<String> = emptySet(),
     private val rejected: Set<String> = emptySet(),
     private val dropsToIdle: Set<String> = emptySet(),
+    private val rejectProxyToo: Boolean = true,
 ) : AudioEngine {
     var playingUrl: String? = null
     var playCalls: Int = 0
@@ -182,15 +210,18 @@ private class FakeEngine(
         playingUrl = url
         playCalls++
         paused = false
-        if (url in rejected) return false
-        if (url in dropsToIdle) {
+        val proxied = url.contains("?proxy=1")
+        val base = url.substringBefore("?proxy=1")
+        val matchUrl = if (rejectProxyToo || !proxied) base else url
+        if (matchUrl in rejected) return false
+        if (matchUrl in dropsToIdle) {
             // mpv принял loadfile, но сразу вернулся в idle: источник не открылся.
             active = false
             started = false
             return true
         }
         active = true
-        started = url !in stalled
+        started = matchUrl !in stalled
         return true
     }
 

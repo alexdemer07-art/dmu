@@ -19,6 +19,7 @@ import com.ozgen.navicloud.playback.continuationFor
 import com.ozgen.navicloud.playback.endlessAfterPlay
 import com.ozgen.navicloud.playback.shouldSubmitScrobble
 import com.ozgen.navicloud.playback.warmAheadIds
+import com.ozgen.navicloud.playback.withProxyStreamFlag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +49,8 @@ class MpvPlayerController(
     private val pollIntervalMs: Long = 500L,
     private val startupTimeoutMs: Long = 20_000L,
     private val idleGraceMs: Long = 3_000L,
+    private val proxyFallbackEnabled: () -> Boolean = { DesktopPrefs.streamProxyFallback },
+    private val markProxyFallback: () -> Unit = { DesktopPrefs.streamProxyFallback = true },
     coroutineScope: CoroutineScope? = null,
 ) : PlayerController {
     private var lastSaveMs = 0L
@@ -67,6 +70,9 @@ class MpvPlayerController(
     private var awaitingStart = false // loadfile verildi, ilk sesi/ilerlemeyi bekliyoruz
     private var currentSkipAttempts = 0
     private var playbackGeneration = 0L
+    private var currentUsedProxy = false
+    private var currentIsLocal = false
+    private var currentStartMs = 0L
 
     // Точные секунды прослушивания для дашборда и волны (как listen.mjs в вебе).
     private val listenMeter = ListenMeter(
@@ -204,9 +210,9 @@ class MpvPlayerController(
                         awaitingStart = false
                         trackActive = true
                     } else if (idle && elapsed >= idleGraceMs) {
-                        skipUnplayable("mpv вернулся в idle до старта")
+                        retryWithProxyOrSkip("mpv вернулся в idle до старта")
                     } else if (!idle && elapsed >= startupTimeoutMs) {
-                        skipUnplayable("трек не начал играть за ${elapsed / 1000} с")
+                        retryWithProxyOrSkip("трек не начал играть за ${elapsed / 1000} с")
                     }
                 } else if (!idle && pos > 0.5) {
                     trackActive = true
@@ -267,13 +273,14 @@ class MpvPlayerController(
         artworkUrl = runCatching { musicRepository.coverArtUrl(coverArt, 1200) }.getOrNull(),
     )
 
-    private fun playAt(i: Int, skipAttempts: Int = 0, startMs: Long = 0L) {
+    private fun playAt(i: Int, skipAttempts: Int = 0, startMs: Long = 0L, useProxy: Boolean = false) {
         scope.launch {
             val track = queue.getOrNull(i) ?: return@launch
             val gen = ++playbackGeneration
             index = i
             if (shuffle) shuffleCycle.noteStarted(track.uid)
             currentSkipAttempts = skipAttempts
+            currentStartMs = startMs
             awaitingStart = false
             trackActive = false
             warmAhead()
@@ -285,8 +292,12 @@ class MpvPlayerController(
                 return@launch
             }
             val q = quality.value
+            currentIsLocal = local != null
+            val proxy = local == null && (useProxy || proxyFallbackEnabled())
+            currentUsedProxy = proxy
             val url = try {
                 local ?: musicRepository.streamUrl(track.song.id, q.kbps, if (q.kbps != null) "mp3" else null)
+                    .let { if (proxy) withProxyStreamFlag(it) else it }
             } catch (e: Exception) {
                 if (gen == playbackGeneration) {
                     skipUnplayable("не удалось получить ссылку: ${e.message ?: e.javaClass.simpleName}")
@@ -304,13 +315,13 @@ class MpvPlayerController(
                 )
                 if (!engine.play(url)) {
                     awaitingStart = false
-                    skipUnplayable("mpv отклонил loadfile")
+                    retryWithProxyOrSkip("mpv отклонил loadfile")
                     return@launch
                 }
             } catch (e: Exception) {
                 if (gen == playbackGeneration) {
                     awaitingStart = false
-                    skipUnplayable("ошибка mpv: ${e.message ?: e.javaClass.simpleName}")
+                    retryWithProxyOrSkip("ошибка mpv: ${e.message ?: e.javaClass.simpleName}")
                 }
                 return@launch
             }
@@ -331,6 +342,27 @@ class MpvPlayerController(
             syncState()
             saveQueue()
         }
+    }
+
+    /**
+     * Прямой CDN не открылся — пробуем тот же трек через серверный proxy=1 один раз.
+     * После первого успешного фолбэка флаг запоминается, и следующие треки идут сразу
+     * через прокси, не тратя 20 секунд на таймаут.
+     */
+    private fun retryWithProxyOrSkip(reason: String) {
+        if (!currentIsLocal && !currentUsedProxy) {
+            markProxyFallback()
+            if (index in queue.indices) {
+                playAt(
+                    index,
+                    skipAttempts = currentSkipAttempts,
+                    startMs = currentStartMs,
+                    useProxy = true,
+                )
+                return
+            }
+        }
+        skipUnplayable(reason)
     }
 
     /**

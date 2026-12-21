@@ -25,6 +25,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.TreeSet
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -41,6 +42,12 @@ class StreamCache @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val evictor = AdjustableLruEvictor(DEFAULT_MAX_BYTES)
+    // Прямой стрим с CDN должен падать быстро, чтобы ExoPlayer успел
+    // переключиться на серверный proxy=1, а не висеть в буферизации минуту.
+    private val streamOkHttp: OkHttpClient = baseOkHttp.newBuilder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
 
     val cache: SimpleCache = SimpleCache(
         File(context.cacheDir, "stream"),
@@ -80,7 +87,7 @@ class StreamCache @Inject constructor(
     fun cacheDataSourceFactory(): CacheDataSource.Factory =
         CacheDataSource.Factory()
             .setCache(cache)
-            .setUpstreamDataSourceFactory(OkHttpDataSource.Factory(baseOkHttp))
+            .setUpstreamDataSourceFactory(OkHttpDataSource.Factory(streamOkHttp))
             .setCacheKeyFactory(cacheKeyFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 

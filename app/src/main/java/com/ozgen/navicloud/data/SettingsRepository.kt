@@ -19,6 +19,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private val KEY_STREAM_QUALITY = stringPreferencesKey("stream_quality")
+private val KEY_STREAM_PROXY_FALLBACK = booleanPreferencesKey("stream_proxy_fallback")
 private val KEY_OFFLINE_MODE = booleanPreferencesKey("offline_mode")
 private val KEY_STREAM_CACHE_MAX_MB = intPreferencesKey("stream_cache_max_mb")
 private val KEY_DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
@@ -50,6 +51,17 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setStreamQuality(quality: StreamQuality) {
         dataStore.edit { it[KEY_STREAM_QUALITY] = quality.name }
+    }
+
+    /**
+     * Прямой CDN не сыграл хотя бы раз — дальше просим сервер проксировать
+     * `/rest/stream` (`proxy=1`), чтобы не ждать таймаут на каждом треке.
+     */
+    val streamProxyFallback: Flow<Boolean> =
+        dataStore.data.map { it[KEY_STREAM_PROXY_FALLBACK] ?: false }
+
+    suspend fun setStreamProxyFallback(enabled: Boolean) {
+        dataStore.edit { it[KEY_STREAM_PROXY_FALLBACK] = enabled }
     }
 
     override val offlineMode: Flow<Boolean> = dataStore.data.map { it[KEY_OFFLINE_MODE] ?: false }

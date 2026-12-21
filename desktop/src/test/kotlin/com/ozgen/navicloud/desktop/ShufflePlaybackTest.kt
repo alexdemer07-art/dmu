@@ -77,6 +77,8 @@ class ShufflePlaybackTest {
         pollIntervalMs = 50,
         startupTimeoutMs = 2_000,
         idleGraceMs = 500,
+        proxyFallbackEnabled = { false },
+        markProxyFallback = {},
         coroutineScope = backgroundScope,
     )
 }

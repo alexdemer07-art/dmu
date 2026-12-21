@@ -81,3 +81,13 @@ fun warmAheadIds(
         .filter { it.isNotBlank() }
         .distinct()
 }
+
+/** Фолбэк-флаг `/rest/stream`: просить сервер проксировать звук, если прямой CDN не играет. */
+fun withProxyStreamFlag(url: String): String {
+    if (isProxiedStreamUrl(url)) return url
+    val separator = if (url.contains('?')) '&' else '?'
+    return "$url${separator}proxy=1"
+}
+
+fun isProxiedStreamUrl(url: String): Boolean =
+    Regex("""[?&]proxy=1(?:&|$)""").containsMatchIn(url)

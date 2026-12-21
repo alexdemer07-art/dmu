@@ -134,10 +134,40 @@ class Media3PlayerController @Inject constructor(
                     }
                 }
 
-                // A broken source must not kill the wave: skip to the next item.
-                // The streak is capped by queue size so a queue of bad tracks stops instead of looping.
+                // Direct CDN is unreachable (mobile network / CDN block): retry
+                // remote items through the server proxy once, then remember the
+                // mode so next tracks don't wait for a timeout again.
                 override fun onPlayerError(error: PlaybackException) {
                     val c = _controller.value ?: return
+                    val current = c.currentMediaItem
+                    val currentUri = current?.localConfiguration?.uri?.toString().orEmpty()
+                    if (current != null &&
+                        currentUri.startsWith("http") &&
+                        !isProxiedStreamUrl(currentUri)
+                    ) {
+                        // Сетевые/IO-ошибки прямого CDN — запоминаем режим прокси,
+                        // чтобы следующие треки не ждали таймаут снова.
+                        if (error.errorCode in 2000..2999) {
+                            scope.launch { settings.setStreamProxyFallback(true) }
+                        }
+                        for (i in 0 until c.mediaItemCount) {
+                            val item = c.getMediaItemAt(i)
+                            val uri = item.localConfiguration?.uri?.toString() ?: continue
+                            if (uri.startsWith("http") && !isProxiedStreamUrl(uri)) {
+                                c.replaceMediaItem(
+                                    i,
+                                    item.buildUpon()
+                                        .setUri(withProxyStreamFlag(uri).toUri())
+                                        .build(),
+                                )
+                            }
+                        }
+                        c.prepare()
+                        c.play()
+                        return
+                    }
+                    // A broken source must not kill the wave: skip to the next item.
+                    // The streak is capped by queue size so a queue of bad tracks stops instead of looping.
                     val count = c.mediaItemCount
                     if (count <= 1) return
                     if (errorStreak + 1 >= count) {
@@ -255,7 +285,8 @@ class Media3PlayerController @Inject constructor(
         val localUri = downloads.localFile(id)?.toUri()?.toString()
         val uri = localUri ?: run {
             val q = settings.streamQuality.first()
-            musicRepository.streamUrl(id, q.kbps, if (q.kbps != null) "mp3" else null)
+            val direct = musicRepository.streamUrl(id, q.kbps, if (q.kbps != null) "mp3" else null)
+            if (settings.streamProxyFallback.first()) withProxyStreamFlag(direct) else direct
         }
         // Full-width player art on 1080p screens — 600px looked soft
         val art = runCatching { musicRepository.coverArtUrl(coverArt, 1200) }.getOrNull()

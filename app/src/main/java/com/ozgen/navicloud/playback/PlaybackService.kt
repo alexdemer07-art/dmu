@@ -56,6 +56,8 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(
                 androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
                     streamCache.playerDataSourceFactory()
+                ).setLoadErrorHandlingPolicy(
+                    androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(0)
                 )
             )
             .setAudioAttributes(
