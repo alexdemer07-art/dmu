@@ -25,9 +25,11 @@
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
 - Тесты: **1022 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
   `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
-- Артефакты **0.1.45-dmu**: `build/DMU.apk` (code 59), `build/DMU-windows.zip` (code 1045);
+- Артефакты **0.1.46-dmu**: `build/DMU.apk` (code 60), `build/DMU-windows.zip` (code 1046);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
   `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v13`.
+- Фолбэк обложек: при отсутствии/ошибке загрузки cover art на Android и desktop
+  показывается `dance_01.png` (через общий `CoverArtImage` в sharedUi).
 - Per-track жанры: `track_sources`/`track_genres`/`track_enrich_queue`, воркер отдаёт
   `source_meta`, фон `enrich_loop` (Deezer-альбом + YouTube-метаданные), MusicBrainz —
   только fallback; волна: `track_genres=1|0`, `genre`, `subgenre`; Главная — чипы
