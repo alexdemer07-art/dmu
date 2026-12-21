@@ -7,14 +7,17 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 
 from fastapi import APIRouter, Depends, Request
 
-from .. import listens, reactions
+from .. import listens, reactions, stats
 from ..db import connect
 from ..subsonic import SubsonicError, current_user, ok
 from ..tracks import resolve_track_id
 from ..users import Principal
+
+log = logging.getLogger("dmu.annotation")
 
 router = APIRouter()
 
@@ -180,6 +183,7 @@ def _close_previous_phone_play(conn, request: Request, user: Principal, current_
         return
 
     stamp = dt.datetime.strptime(previous["played_at"][:19], "%Y-%m-%d %H:%M:%S")
+    moment = stamp.replace(tzinfo=dt.timezone.utc)
     listens.record(
         conn,
         user.user_id,
@@ -188,8 +192,19 @@ def _close_previous_phone_play(conn, request: Request, user: Principal, current_
         completed=completed,
         source=listens.SOURCE_PHONE,
         device=listens.device_label(request.headers.get("user-agent")),
-        now=stamp.replace(tzinfo=dt.timezone.utc),
+        now=moment,
     )
+    if listened >= stats.MIN_PLAY_SECONDS:
+        try:
+            stats.record_play(
+                conn,
+                user.user_id,
+                previous["track_id"],
+                moment=moment,
+                seconds_fallback=listened,
+            )
+        except Exception:  # noqa: BLE001 — статистика не должна ронять скроббл
+            log.exception("не удалось записать телефонное прослушивание в stats_daily")
 
 
 @router.get("/scrobble.view")
@@ -237,5 +252,14 @@ def scrobble(
                 source=listens.SOURCE_PHONE,
                 device=listens.device_label(request.headers.get("user-agent")),
             )
+            try:
+                stats.record_play(
+                    conn,
+                    user.user_id,
+                    canonical,
+                    seconds_fallback=found["duration"],
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("не удалось записать scrobble в stats_daily")
 
     return ok()

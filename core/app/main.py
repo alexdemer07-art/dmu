@@ -29,7 +29,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
 mimetypes.add_type("application/vnd.android.package-archive", ".apk", strict=True)
 
 from .config import Settings, load_settings
-from . import catalog, charts, covers, enrich, genres, home
+from . import catalog, charts, covers, enrich, genres, home, stats
 from .csrf import CsrfError
 from .db import connect, init_db, prune_legacy_mix_playlists
 from .listens import prune as prune_listens
@@ -93,6 +93,11 @@ async def _lifespan(app: FastAPI):
             logger.info("чистка listens: удалено %s старых записей", dropped)
     except Exception as exc:  # noqa: BLE001 — и это тоже не повод не подниматься
         logger.warning("чистка listens не удалась: %s", type(exc).__name__)
+    try:
+        with connect(app.state.settings.db_path) as conn:
+            stats.maybe_rollup(conn)
+    except Exception as exc:  # noqa: BLE001 — свёртка не повод не подниматься
+        logger.warning("свёртка статистики не удалась: %s", type(exc).__name__)
     try:
         # «Микс дня» удалён из клиента; его старый серверный плейлист (если успел
         # материализоваться) чистим идемпотентно, другие плейлисты не трогаем.

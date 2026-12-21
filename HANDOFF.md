@@ -1,8 +1,8 @@
 # HANDOFF — Dmu
 
-Обновлено: 2026-12-21 · сессии «Главная: станция lo-fi», «ревью UI 0.1.44», «техдолг»,
+Обновлено: 2026-12-22 · сессии «Главная: станция lo-fi», «ревью UI 0.1.44», «техдолг»,
 «per-track жанры, поджанры и discovery YouTube», «фикс фонового обогащения и подгрузки»,
-«удаление P2P/воркера и деплой БД v14».
+«удаление P2P/воркера и деплой БД v14», «статистика прослушивания в клиентах и БД v15».
 
 ## Цель
 
@@ -12,14 +12,12 @@
 
 ## Состояние (проверяемое)
 
-- `music.demerdxbx.ru`: `/` 200, `dmu-core` active; прод-файлы `app/` (включая
-  `track_genres.py`, `enrich.py`, `youtube_meta.py`, `discovery.py`) и `web/` совпадают с
-  репозиторием; схема БД **v14** применена на проде 2026-12-21 (удалены `jobs`, `peers`,
-  `peer_blobs`, `blobs`, `track_blobs`, `rtc_signals`; бэкап
-  `data/backups/dmu-20261221-1832.db`, код — `app.bak-20261221-p2p-removal`).
-  `/healthz` 200, `/` 200, `/rest` 200; данные (users/tracks/likes/plays/listens/
-  track_genres) совпали до и после. Ранее 2026-12-21 применена миграция v13
-  (`track_sources`/`track_genres`/`track_enrich_queue`).
+- `music.demerdxbx.ru`: `/` 200, `dmu-core` active; схема БД **v15** (2026-12-22):
+  `stats_daily`/`stats_monthly` и best-effort бэкфилл из `listens`/`plays`. Ранее
+  2026-12-21 применена v14 (удалены таблицы P2P/воркера; бэкап
+  `data/backups/dmu-20261221-1832.db`) и v13 (`track_sources`/`track_genres`/
+  `track_enrich_queue`). Новое: `GET /api/stats/me?period=week|month|year`, флаг
+  `qualified` в `/api/listens`, экран «Настройки → Статистика прослушивания» в KMP.
 - Сервер: `stations.py` + `home._work_music_shelf` — полка `mood:work` «Музыка для работы»
   (плейлист Deezer `6399372064` «Lofi Girl's favorites», фильтр explicit/вокала, до 20 треков,
   сдвиг окна по дням); `wave.wave_for_user(..., station="work")` — бесконечная станция,
@@ -34,15 +32,15 @@
   и постоянный `yt-dlp` каждые ~20 с); `enrich_loop` растит backoff до суток на повторных
   ошибках, `_enqueue_missing_genres` кладёт выбранные треки + хвост пула с лимитом 60.
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
-- Тесты: **786 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
+- Тесты: **799 pytest + 68 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
   `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
-- Артефакты **0.1.51-dmu**: `build/DMU.apk` (code 65), `build/DMU-windows.zip` (code 1051);
+- Артефакты **0.1.52-dmu**: `build/DMU.apk` (code 66), `build/DMU-windows.zip` (code 1052);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
-  `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v13`. В 0.1.48 у чипов поджанров на Главной
-  нижний отступ 4dp; в 0.1.49 ключ кэша потоков `stream:v2:`; в 0.1.50 гибридный стрим:
-  `fallback=1` → 302 на CDN, при ошибке direct клиент повторяет `proxy=1` и запоминает
-  proxy-режим (Android DataStore / desktop settings.json). В 0.1.51 вкладка «Любимое»
-  в офлайне и при несработавшем серверном списке показывает скачанные на устройство треки.
+  `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v14`. В 0.1.52: личная статистика
+  прослушивания (неделя/месяц/год, жанры, топы, сдвиги предпочтений), `qualified` ≥30 с в
+  `ListenMeter`/`listen.mjs`; в 0.1.51 вкладка «Любимое» в офлайне показывает скачанное;
+  в 0.1.50 гибридный стрим `fallback=1` → CDN с повтором `proxy=1`; в 0.1.49 ключ кэша
+  потоков `stream:v2:`.
 - `/rest/stream` и `/rest/download`: с `fallback=1` HitMo по умолчанию идёт 302-м на CDN
   (мимо VPS), с `proxy=1` — через VPS; старые клиенты без `fallback=1` проксируются для
   совместимости. `sources.pick_hitmo` выбирает оригинал без live/remix/cover и ближайший
@@ -80,9 +78,10 @@
 
 ## Открытые петли
 
-- **Приёмка 0.1.51 руками:** телефон/десктоп — обновление до 0.1.51, офлайн-вкладка
-  «Любимое» при недоступном сервере, гибридный стрим (`fallback=1` → CDN, при сбое
-  клиент повторяет `proxy=1`), чипы поджанров и пустой поджанр, обновление APK/десктопа.
+- **Приёмка 0.1.52 руками:** телефон/десктоп — обновление до 0.1.52, «Настройки →
+  Статистика прослушивания»: переключатель неделя/месяц/год, донат/топы/активность/сдвиги,
+  клик по артисту и запуск трека из топа; проверить, что после ≥30 с прослушивания счётчик
+  растёт. Ранее 0.1.51: офлайн-вкладка «Любимое», гибридный стрим, чипы поджанров.
 - **TECH_DEBT (осталось):** E3 клиентский резолв YouTube; `/api/download/{id}` из
   источника; owner-UI пользователей/инвайтов в `/admin`; вывоз бэкапов БД вне VPS.
 - **Документация:** STATUS/HANDOFF/TECH_DEBT актуальны на 2026-12-21; устаревшие

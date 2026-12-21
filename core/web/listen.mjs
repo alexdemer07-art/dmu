@@ -12,6 +12,8 @@
 
 export const CHUNK_SECONDS = 30; // размер пакета, чтобы не дёргать сервер каждую секунду
 export const MIN_SECONDS = 5; // меньше — не замер, а шум
+// Порог засчитанного прослушивания для постоянной статистики: трек играл ≥30 с.
+export const QUALIFY_SECONDS = 30;
 const MAX_COUNTED = 86400; // сервер не примет больше суток за один замер
 
 /**
@@ -32,6 +34,10 @@ export function createMeter({
   let lastWall = null;
   let pending = 0;
   let completed = false;
+  // Секунды всей сессии трека (не сбрасываются на паузе/пакете) и признак,
+  // что qualified уже отправлен: сервер считает прослушивание ровно один раз.
+  let sessionSeconds = 0;
+  let qualifiedSent = false;
 
   function resetClock() {
     lastPos = null;
@@ -49,11 +55,18 @@ export function createMeter({
       completed = false;
       return false;
     }
-    const packet = { track_id: trackId, seconds: Math.min(whole, MAX_COUNTED), completed };
+    const qualified = !qualifiedSent && sessionSeconds >= QUALIFY_SECONDS;
+    const packet = {
+      track_id: trackId,
+      seconds: Math.min(whole, MAX_COUNTED),
+      completed,
+      qualified,
+    };
     pending -= whole;
     completed = false;
     try {
       send(packet);
+      if (qualified) qualifiedSent = true;
     } catch {
       // Сеть — не повод останавливать музыку. Потеря пакета дешевле тишины.
     }
@@ -81,7 +94,9 @@ export function createMeter({
       lastPos = pos;
       lastWall = wall;
       if (!(media > 0) || !(real > 0)) return;
-      pending += Math.min(media, real);
+      const counted = Math.min(media, real);
+      pending += counted;
+      sessionSeconds += counted;
       if (pending >= chunkSeconds) flush();
     },
 
@@ -102,6 +117,8 @@ export function createMeter({
       flush();
       trackId = id ? String(id) : null;
       pending = 0;
+      sessionSeconds = 0;
+      qualifiedSent = false;
       completed = false;
       resetClock();
     },
@@ -121,7 +138,7 @@ export function createMeter({
 
     /** Для тестов и отладки: сколько накоплено и на каком треке. */
     state() {
-      return { trackId, pending, completed };
+      return { trackId, pending, completed, sessionSeconds, qualifiedSent };
     },
   };
 }

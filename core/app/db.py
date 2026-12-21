@@ -386,7 +386,40 @@ _TRACK_GENRE_TABLES = "".join(
 
 SCHEMA = SCHEMA + "\n" + _TRACK_GENRE_TABLES
 
-SCHEMA_VERSION = 14
+# Постоянный дневной агрегат статистики прослушивания: одна строка на
+# пользователя + день (МСК) + трек. Сырой `listens` живёт 30 дней, а здесь
+# копятся неделя/месяц/год; старше 400 дней сворачивается в `stats_monthly`.
+_STATS_TABLE_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS stats_daily (
+        user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        day      TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        plays    INTEGER NOT NULL DEFAULT 0,
+        seconds  INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, day, track_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_stats_daily_day ON stats_daily(day)",
+    """
+    CREATE TABLE IF NOT EXISTS stats_monthly (
+        user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        month    TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        plays    INTEGER NOT NULL DEFAULT 0,
+        seconds  INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, month, track_id)
+    )
+    """,
+)
+
+_STATS_TABLES = "".join(
+    statement.strip() + ";\n" for statement in _STATS_TABLE_STATEMENTS
+)
+
+SCHEMA = SCHEMA + "\n" + _STATS_TABLES
+
+SCHEMA_VERSION = 15
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -1432,7 +1465,18 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
         "DROP TABLE IF EXISTS track_blobs",
         "DROP TABLE IF EXISTS blobs",
     ],
+    # v14 → v15: персональная статистика прослушивания. Создаём постоянные
+    # агрегаты и best-effort заполняем историю из ещё живых listens/plays.
+    # Шаг идемпотентен: флаг бэкфилла лежит в meta.
+    15: list(_STATS_TABLE_STATEMENTS) + [lambda conn: _backfill_stats(conn)],
 }
+
+
+def _backfill_stats(conn: sqlite3.Connection) -> None:
+    """Миграционный шаг v15: делегирует бэкфилл модулю `stats` без цикла импорта."""
+    from . import stats as stats_module
+
+    stats_module.backfill(conn)
 
 
 # Имя старого «Микса дня», который клиент умел материализовать в плейлист.

@@ -14,17 +14,19 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from .. import listens
+from .. import listens, stats
 from ..db import connect
 from ..subsonic import SubsonicError, current_user, ok
 from ..users import Principal
 
 router = APIRouter()
+log = logging.getLogger("dmu.usage")
 
 
 class ListenBody(BaseModel):
@@ -39,6 +41,9 @@ class ListenBody(BaseModel):
     track_id: str | None = None
     completed: bool = False
     source: str | None = None
+    # Клиент выставляет один раз, когда трек реально проиграл ≥30 секунд:
+    # именно это событие попадает в постоянную статистику, а не каждый пакет.
+    qualified: bool = False
 
 
 @router.post("/listens")
@@ -65,9 +70,35 @@ def submit_listen(
             completed=body.completed,
             device=listens.device_label(request.headers.get("user-agent")),
         )
+        if recorded and body.qualified and body.track_id:
+            # Статистика — best-effort: её сбой не должен превращать уже
+            # записанный замер плеера в ошибку.
+            try:
+                stats.record_play(
+                    conn,
+                    user.user_id,
+                    body.track_id,
+                    seconds_fallback=body.seconds,
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("не удалось записать прослушивание в stats_daily")
     if not recorded:
         raise SubsonicError(10, "Некорректная длительность прослушивания")
     return ok({"recorded": True})
+
+
+@router.get("/stats/me")
+def my_stats(
+    request: Request,
+    period: str = "month",
+    user: Principal = Depends(current_user),
+) -> object:
+    """Личная статистика прослушивания: только для того, кто вошёл."""
+    try:
+        with connect(request.app.state.settings.db_path) as conn:
+            return stats.summary(conn, user.user_id, period)
+    except ValueError:
+        raise SubsonicError(10, "Неизвестный период статистики") from None
 
 
 @router.get("/admin/stats")

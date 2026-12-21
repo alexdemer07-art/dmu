@@ -37,8 +37,39 @@ test('обычное прослушивание копится и уезжает
   for (let second = 1; second <= 35; second += 1) h.at(1000, second);
 
   assert.equal(h.sent.length, 1, 'один пакет, а не 35 запросов');
-  assert.deepEqual(h.sent[0], { track_id: 'tr_1', seconds: 30, completed: false });
+  assert.deepEqual(h.sent[0], {
+    track_id: 'tr_1',
+    seconds: 30,
+    completed: false,
+    qualified: true,
+  });
   assert.equal(h.meter.state().pending.toFixed(0), '5', 'остаток остался в накопителе');
+});
+
+test('qualified выставляется один раз на трек после тридцати секунд', () => {
+  const h = harness();
+  h.meter.switchTo('tr_1');
+  h.play(0);
+  for (let second = 1; second <= 75; second += 1) h.at(1000, second);
+
+  assert.equal(h.sent.length, 2);
+  assert.equal(h.sent[0].qualified, true);
+  assert.equal(h.sent[1].qualified, false);
+});
+
+test('скип до тридцати секунд не засчитывается и сброс идёт на новом треке', () => {
+  const h = harness();
+  h.meter.switchTo('tr_1');
+  h.play(0);
+  for (let second = 1; second <= 20; second += 1) h.at(1000, second);
+  h.meter.switchTo('tr_2');
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].qualified, false);
+
+  h.play(0);
+  for (let second = 1; second <= 35; second += 1) h.at(1000, second);
+  assert.equal(h.sent[1].track_id, 'tr_2');
+  assert.equal(h.sent[1].qualified, true);
 });
 
 test('перемотка вперёд не накручивает минуты', () => {
@@ -80,7 +111,9 @@ test('конец трека отправляет остаток и помеча�
 
   h.meter.end(true);
 
-  assert.deepEqual(h.sent, [{ track_id: 'tr_1', seconds: 5, completed: true }]);
+  assert.deepEqual(h.sent, [
+    { track_id: 'tr_1', seconds: 5, completed: true, qualified: false },
+  ]);
   assert.equal(h.meter.state().pending, 0);
 });
 
@@ -119,7 +152,9 @@ test('смена трека закрывает остаток старым id и
   for (let second = 1; second <= 8; second += 1) h.at(1000, second);
 
   h.meter.switchTo('tr_2');
-  assert.deepEqual(h.sent, [{ track_id: 'tr_1', seconds: 8, completed: false }]);
+  assert.deepEqual(h.sent, [
+    { track_id: 'tr_1', seconds: 8, completed: false, qualified: false },
+  ]);
 
   h.play(0);
   for (let second = 1; second <= 6; second += 1) h.at(1000, second);

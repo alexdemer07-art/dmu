@@ -439,6 +439,81 @@ def renormalize(db_path: Path) -> int:
     return len(track_ids)
 
 
+def effective_primary_genres(
+    conn, track_ids: Iterable[str]
+) -> dict[str, str]:
+    """Пакетно: один primary-жанр трека для статистики.
+
+    Свои строки `track_genres` главнее (primary leaf, иначе первый leaf/umbrella),
+    если их нет — `artist_genres` артиста, иначе трека в ответе нет.
+    Работает по готовому соединению: вызывающий (например, `stats.summary`)
+    сам держит транзакцию и не должен открывать второе соединение.
+    """
+    requested = [str(item) for item in track_ids if str(item or "").strip()]
+    unique_ids = list(dict.fromkeys(requested))
+    if not unique_ids:
+        return {}
+
+    result: dict[str, str] = {}
+    own_rows: dict[str, list] = {}
+    for start in range(0, len(unique_ids), 400):
+        chunk = unique_ids[start : start + 400]
+        marks = ",".join("?" for _ in chunk)
+        for row in conn.execute(
+            "SELECT track_id, kind, name, source, weight, is_primary "
+            f"FROM track_genres WHERE track_id IN ({marks})",
+            chunk,
+        ).fetchall():
+            own_rows.setdefault(str(row["track_id"]), []).append(row)
+
+    missing: list[str] = []
+    for track_id in unique_ids:
+        rows = own_rows.get(track_id)
+        if rows:
+            data = _from_rows(rows)
+            name = data.get("primary_leaf") or data.get("primary_umbrella")
+            if name:
+                result[track_id] = str(name)
+                continue
+        missing.append(track_id)
+
+    if not missing:
+        return result
+
+    artists: dict[str, str] = {}
+    for start in range(0, len(missing), 400):
+        chunk = missing[start : start + 400]
+        marks = ",".join("?" for _ in chunk)
+        for row in conn.execute(
+            f"SELECT id, artist_id FROM tracks WHERE id IN ({marks})", chunk
+        ).fetchall():
+            artist = _bare_artist(row["artist_id"])
+            if artist:
+                artists[str(row["id"])] = artist
+
+    unique_artists = list(dict.fromkeys(artists.values()))
+    artist_genres: dict[str, str] = {}
+    for start in range(0, len(unique_artists), 400):
+        chunk = unique_artists[start : start + 400]
+        marks = ",".join("?" for _ in chunk)
+        for row in conn.execute(
+            f"SELECT artist_id, genres FROM artist_genres WHERE artist_id IN ({marks})",
+            chunk,
+        ).fetchall():
+            data = _decode_artist_genres(row["genres"])
+            if not data:
+                continue
+            name = data.get("primary_leaf") or data.get("primary_umbrella")
+            if name:
+                artist_genres[str(row["artist_id"])] = str(name)
+
+    for track_id, artist in artists.items():
+        name = artist_genres.get(artist)
+        if name:
+            result[track_id] = name
+    return result
+
+
 def own_genres_for_tracks(
     db_path: Path, track_ids: Iterable[str]
 ) -> dict[str, dict]:
@@ -531,6 +606,7 @@ __all__ = [
     "STORED_SOURCES",
     "TRACK_GENRE_KINDS",
     "available_leaves",
+    "effective_primary_genres",
     "evidence_from_meta",
     "genres_for_track",
     "merge_evidence",

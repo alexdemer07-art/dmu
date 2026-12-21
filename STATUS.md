@@ -1,25 +1,29 @@
 # Dmu — текущий статус
 
-Обновлено: 2026-12-21. Это короткая сводка; детали и история — в
+Обновлено: 2026-12-22. Это короткая сводка; детали и история — в
 [HANDOFF.md](HANDOFF.md), [TECH_DEBT.md](TECH_DEBT.md) и `docs/plans/2026-12-*.md`.
 
 ## Проверяемое состояние
 
 - Сервер: `https://music.demerdxbx.ru`, `dmu-core` active (systemd, без Docker,
-  MemoryHigh=800M / MemoryMax=1G). VPS: 2 vCPU / 1967 МиБ RAM / диск 19 ГБ (занято ~59%).
-  Схема БД **v14**: `track_sources`, `track_genres`, `track_enrich_queue`; миграция v14
-  удалила таблицы удалённых P2P/воркера (`jobs`, `peers`, `peer_blobs`, `blobs`,
-  `track_blobs`, `rtc_signals`). Фоновый `enrich_loop` наполняет per-track жанры.
-- Тесты репозитория: **786 pytest + 66 node** зелёные (`pwsh -File scripts/test.ps1`);
+  MemoryHigh=800M / MemoryMax=1G). VPS: 2 vCPU / 1967 МиБ RAM / диск 19 ГБ.
+  Схема БД **v15**: добавлены `stats_daily`/`stats_monthly` (личная статистика
+  прослушивания; миграция v15 заполняет историю из `listens`/`plays` best-effort).
+  Ранее v14 удалила таблицы P2P/воркера; `track_sources`/`track_genres`/
+  `track_enrich_queue` живут с v13. Фоновый `enrich_loop` наполняет per-track жанры.
+- Тесты репозитория: **799 pytest + 68 node** зелёные (`pwsh -File scripts/test.ps1`);
   клиент: `:shared:test`, `:desktop:test`, сборки Android и Windows зелёные.
-- Клиент: **0.1.51-dmu** (Android code 65, desktop code 1051). Опубликованы
-  `/DMU.apk`, `/version.json`, `/DMU-windows.zip`, `/desktop-version.json` в
-  `/home/demer/dmu/web`.
-- Веб: `/` 200, PWA оболочка `dmu-shell-v13` (кэшируется только оболочка, не данные).
+- Клиент: **0.1.52-dmu** (Android code 66, desktop code 1052); «Настройки → Статистика
+  прослушивания» на Android/Windows, сбор `qualified` ≥30 с. Опубликованы `/DMU.apk`,
+  `/version.json`, `/DMU-windows.zip`, `/desktop-version.json` в `/home/demer/dmu/web`.
+- Веб: `/` 200, PWA оболочка `dmu-shell-v14` (кэшируется только оболочка, не данные).
 - `subsonic.py` на проде совпадает с репозиторием (sha256 совпал); Bearer device-токен
   работает и на `/api/*`, и на `/rest/*` (покрыто тестом).
 - `/admin` — дашборд владельца: время прослушивания, онлайн, люди, дни/часы, устройство;
   журнал `listens` живёт 30 дней.
+- `GET /api/stats/me?period=week|month|year` — личная статистика (часы, уникальные треки/
+  артисты, топ жанров/артистов/треков, активность, сдвиги жанров и новые артисты);
+  постоянный дневной агрегат `stats_daily` 400 дней + `stats_monthly`.
 
 ## Что умеет сервис
 
