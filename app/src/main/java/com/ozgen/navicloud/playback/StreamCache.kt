@@ -66,7 +66,10 @@ class StreamCache @Inject constructor(
         val uri = dataSpec.uri
         val id = uri.getQueryParameter("id")
         if (id != null && uri.pathSegments.lastOrNull() == "stream") {
-            "stream:${uri.host}:${uri.port}:$id:" +
+            // v2: старые спаны могли быть записаны под редирект на CDN с другим
+            // файлом/недокачанным Range; после перехода /rest/stream на прокси
+            // начинаем с чистого ключа.
+            "stream:v2:${uri.host}:${uri.port}:$id:" +
                 "${uri.getQueryParameter("maxBitRate") ?: "raw"}:${uri.getQueryParameter("format") ?: ""}"
         } else {
             dataSpec.key ?: uri.toString()
