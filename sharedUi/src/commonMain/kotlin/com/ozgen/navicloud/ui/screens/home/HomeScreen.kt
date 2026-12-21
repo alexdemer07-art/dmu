@@ -340,6 +340,7 @@ fun HomeScreen(
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(bottom = 4.dp),
                             ) {
                                 items(
                                     shelf.subgenres.size,
