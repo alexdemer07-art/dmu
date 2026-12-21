@@ -24,9 +24,11 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +52,7 @@ import com.ozgen.navicloud.ui.components.GhostCard
 import com.ozgen.navicloud.ui.components.NaviRefreshBox
 import com.ozgen.navicloud.ui.containerViewModel
 import com.ozgen.navicloud.ui.i18n.LocalStrings
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -62,6 +65,7 @@ data class HomeUiState(
     val shelves: List<HomeShelf> = emptyList(),
     val error: String? = null,
     val notice: String? = null,
+    val subgenreLoading: String? = null,
 )
 
 class HomeViewModel(
@@ -127,14 +131,16 @@ class HomeViewModel(
 
     /** Чип поджанра: свежий кусок волны именно этого листа; пустой ответ не трогает плеер. */
     fun playSubgenre(subgenre: String, emptyMessage: String) {
+        if (_state.value.subgenreLoading != null) return
         viewModelScope.launch {
-            _state.update { it.copy(notice = null) }
+            _state.update { it.copy(notice = null, subgenreLoading = subgenre) }
             val wave = runCatching { repo.waveChunk(subgenre = subgenre) }.getOrNull()
             val songs = wave?.songs.orEmpty()
             if (songs.isEmpty()) {
-                _state.update { it.copy(notice = emptyMessage) }
+                _state.update { it.copy(subgenreLoading = null, notice = emptyMessage) }
                 return@launch
             }
+            _state.update { it.copy(subgenreLoading = null) }
             player.play(
                 songs,
                 startIndex = 0,
@@ -142,6 +148,10 @@ class HomeViewModel(
                 contextLabel = subgenre,
             )
         }
+    }
+
+    fun clearNotice() {
+        _state.update { it.copy(notice = null) }
     }
 }
 
@@ -219,6 +229,12 @@ fun HomeScreen(
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val strings = LocalStrings.current
+    LaunchedEffect(state.notice) {
+        if (state.notice != null) {
+            delay(5000)
+            vm.clearNotice()
+        }
+    }
 
     when {
         state.loading && state.shelves.isEmpty() -> HomeSkeleton()
@@ -231,15 +247,16 @@ fun HomeScreen(
                 TextButton(onClick = { vm.refresh() }) { Text(strings.commonRetry) }
             }
         }
-        else -> NaviRefreshBox(
-            isRefreshing = state.refreshing,
-            onRefresh = { vm.refresh() },
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            LazyColumn(
+        else -> Box(Modifier.fillMaxSize()) {
+            NaviRefreshBox(
+                isRefreshing = state.refreshing,
+                onRefresh = { vm.refresh() },
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp),
             ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
                 item(key = "greeting") {
                     Row(
                         modifier = Modifier
@@ -302,16 +319,6 @@ fun HomeScreen(
                         )
                     }
                 }
-                state.notice?.let { notice ->
-                    item(key = "notice") {
-                        Text(
-                            notice,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
-                    }
-                }
                 items(state.shelves.size, key = { state.shelves[it].key }) { i ->
                     val shelf = state.shelves[i]
                     val title = homeShelfTitle(shelf, strings)
@@ -339,13 +346,25 @@ fun HomeScreen(
                                     key = { "${shelf.key}-sub-${shelf.subgenres[it]}" },
                                 ) { k ->
                                     val subgenre = shelf.subgenres[k]
+                                    val loading = state.subgenreLoading == subgenre
                                     Text(
                                         subgenre,
                                         style = MaterialTheme.typography.labelLarge,
+                                        color = if (loading) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(16.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                            .clickable {
+                                            .background(
+                                                if (loading) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                                }
+                                            )
+                                            .clickable(enabled = state.subgenreLoading == null) {
                                                 vm.playSubgenre(subgenre, strings.homeSubgenreEmpty)
                                             }
                                             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -366,6 +385,24 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
+                }
+            }
+            state.notice?.let { notice ->
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 24.dp, vertical = 24.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    shadowElevation = 6.dp,
+                ) {
+                    Text(
+                        notice,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
                 }
             }
         }
