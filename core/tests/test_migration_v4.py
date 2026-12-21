@@ -120,10 +120,11 @@ def test_new_tables_and_columns_appear(v3_db):
         }
         assert {"users", "sessions"} <= tables
 
-        for table in ("likes", "plays", "playlists", "devices", "jobs", "peers"):
+        for table in ("likes", "plays", "playlists", "devices"):
             assert "user_id" in _columns(conn, table), table
-        assert {"share_scope", "tunnel_url", "tunnel_port"} <= _columns(conn, "peers")
-        assert "path" in _columns(conn, "peer_blobs")
+        # P2P/воркер удалены в v14: legacy-таблицы не должны остаться.
+        for table in ("jobs", "peers", "peer_blobs", "blobs", "track_blobs", "rtc_signals"):
+            assert table not in tables, table
 
         # Колонку tracks.path в этом этапе не удаляем: её уберут отдельно.
         assert "path" in _columns(conn, "tracks")
@@ -153,19 +154,16 @@ def test_old_rows_belong_to_owner(v3_db):
     with connect(v3_db) as conn:
         owners = {
             row["user_id"]
-            for table in ("likes", "plays", "playlists", "devices", "jobs", "peers")
+            for table in ("likes", "plays", "playlists", "devices")
             for row in conn.execute(f"SELECT user_id FROM {table}")
         }
         like_times = [
             row["created_at"]
             for row in conn.execute("SELECT created_at FROM likes ORDER BY track_id")
         ]
-        share_scope = conn.execute("SELECT share_scope FROM peers").fetchone()["share_scope"]
 
     assert owners == {OWNER_ID}, "все старые строки должны достаться владельцу"
     assert like_times == ["2026-11-01 10:00:00", "2026-11-02 11:00:00"], "даты лайков сохранились"
-    # Новый узел раздаёт файлы пользователям сервиса, а не всему интернету.
-    assert share_scope == "users"
 
 
 def test_likes_key_is_user_and_track(v3_db):

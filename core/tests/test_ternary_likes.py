@@ -1,14 +1,11 @@
 """Тринарные лайки: like / neutral / dislike, взаимно исключающие.
 
-Одна песня с разными Deezer-id не получает второй трек, второй лайк или второе
-задание; старые id удалённых дублей (alias'ы) ведут на канон во всех точках
-записи: `/api/want`, импорт, `/rest/star`, `/rest/unstar`, `/rest/dislike`,
-`/rest/undislike`, `/api/unwant`.
+Одна песня с разными Deezer-id не получает второй трек или второй лайк;
+старые id удалённых дублей (alias'ы) ведут на канон во всех точках записи:
+импорт, `/rest/star`, `/rest/unstar`, `/rest/dislike`, `/rest/undislike`.
 """
 
 from __future__ import annotations
-
-import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -108,43 +105,19 @@ def test_reactions_are_ternary_and_mutually_exclusive(reactions_db):
         assert reactions.state(conn, "u1", "tr_1") == "neutral"
 
 
-def test_want_with_clone_deezer_id_reuses_canonical_like_and_job(tmp_path, secret_key):
+def test_import_with_clone_deezer_id_reuses_canonical_like(tmp_path, secret_key):
     client, settings = make_client(tmp_path, secret_key)
 
-    first = client.post("/api/want", params=auth(), json=TRACK).json()
-    second = client.post("/api/want", params=auth(), json=TRACK_CLONE).json()
+    first = client.post("/api/import/commit", params=auth(), json={"tracks": [TRACK]}).json()
+    second = client.post("/api/import/commit", params=auth(), json={"tracks": [TRACK_CLONE]}).json()
 
-    assert first["track_id"] == second["track_id"] == "tr_72079871"
+    assert first["status"] == second["status"] == "ok"
     with connect(settings.db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM likes").fetchone()[0] == 1
         assert conn.execute(
             "SELECT user_id, track_id FROM likes"
         ).fetchone()[:] == (OWNER_ID, "tr_72079871")
-        jobs = [row["payload"] for row in conn.execute("SELECT payload FROM jobs")]
-        assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
-        assert json.loads(jobs[0])["track_id"] == "tr_72079871"
-
-
-def test_want_does_not_queue_download_when_canonical_already_has_file(tmp_path, secret_key):
-    client, settings = make_client(tmp_path, secret_key)
-    client.post("/api/want", params=auth(), json=TRACK)
-    with connect(settings.db_path) as conn:
-        conn.execute("UPDATE jobs SET state = 'done'")
-        conn.execute(
-            "UPDATE tracks SET size = 123456, suffix = 'mp3' "
-            "WHERE id = 'tr_72079871'"
-        )
-
-    third = client.post(
-        "/api/want", params=auth(), json={**TRACK, "id": "429694692"}
-    ).json()
-
-    assert third["track_id"] == "tr_72079871"
-    with connect(settings.db_path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
-        assert conn.execute("SELECT COUNT(*) FROM likes").fetchone()[0] == 1
-        assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
 
 
 def test_import_commit_reuses_canonical_for_clone_deezer_id(tmp_path, secret_key):
@@ -155,10 +128,10 @@ def test_import_commit_reuses_canonical_for_clone_deezer_id(tmp_path, secret_key
     ).json()
 
     assert first["status"] == second["status"] == "ok"
+    assert first["queued"] == second["queued"] == 0
     with connect(settings.db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM likes").fetchone()[0] == 1
-        assert conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
 
 
 def test_star_dislike_unstar_undislike_are_ternary_and_resolve_alias(tmp_path, secret_key):
@@ -207,20 +180,3 @@ def test_star_dislike_unstar_undislike_are_ternary_and_resolve_alias(tmp_path, s
     assert subsonic_call(client, "dislike", "tr_72079871")["status"] == "ok"
     assert subsonic_call(client, "undislike", "tr_old")["status"] == "ok"
     assert state() == ([], [])
-
-
-def test_api_unwant_resolves_alias_to_canonical(tmp_path, secret_key):
-    client, settings = make_client(tmp_path, secret_key)
-    client.post("/api/want", params=auth(), json=TRACK)
-    with connect(settings.db_path) as conn:
-        conn.execute(
-            "INSERT INTO track_aliases(alias_id, track_id) "
-            "VALUES('tr_old', 'tr_72079871')"
-        )
-
-    removed = client.delete("/api/want/tr_old", params=auth()).json()
-
-    assert removed["track_id"] == "tr_72079871"
-    assert removed["liked"] is False
-    with connect(settings.db_path) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM likes").fetchone()[0] == 0

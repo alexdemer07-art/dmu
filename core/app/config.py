@@ -18,8 +18,6 @@ class Settings:
     password: str
     host: str
     port: int
-    tunnel_url: str = "http://127.0.0.1:8090"
-    peer_ttl_seconds: int = 180
     api_token: str | None = None
     covers_max_mb: int = 300
     # 32 байта в hex или base64. Нужен, чтобы хранить пароль Subsonic обратимо:
@@ -87,8 +85,6 @@ def load_settings() -> Settings:
         password=os.environ.get("DMU_PASSWORD", "changeme"),
         host=os.environ.get("DMU_HOST", "127.0.0.1"),
         port=int(os.environ.get("DMU_PORT", "8080")),
-        tunnel_url=os.environ.get("DMU_TUNNEL_URL", "http://127.0.0.1:8090"),
-        peer_ttl_seconds=int(os.environ.get("DMU_PEER_TTL", "180")),
         api_token=os.environ.get("DMU_API_TOKEN") or None,
         secret_key=os.environ.get("DMU_SECRET_KEY") or None,
         public_url=os.environ.get("DMU_PUBLIC_URL", "https://music.demerdxbx.ru"),

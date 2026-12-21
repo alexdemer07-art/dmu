@@ -123,17 +123,17 @@ async def test_resolve_reports_not_found(tmp_path, monkeypatch):
     assert results[0]["matched"] is False
 
 
-# --- постановка в очередь через API --------------------------------------
+# --- импорт в библиотеку через API -----------------------------------------
 
 
-def test_commit_creates_tracks_and_single_job(client):
+def test_commit_creates_tracks_without_jobs(client):
     body = {"tracks": [TRACK]}
     first = client.post("/api/import/commit", params=auth(), json=body).json()
     assert first["added"] == 1
-    assert first["queued"] == 1
+    assert first["queued"] == 0
 
     second = client.post("/api/import/commit", params=auth(), json=body).json()
-    assert second["queued"] == 1, "повторный импорт не должен плодить задания"
+    assert second["queued"] == 0, "заданий на скачивание больше нет"
 
     likes = client.get("/api/likes", params=auth()).json()["tracks"]
     assert len(likes) == 1
@@ -286,7 +286,7 @@ def test_yandex_all_imports_in_one_call(client, monkeypatch):
         "lines": 2,
         "resolved": 2,
         "added": 2,
-        "queued": 2,
+        "queued": 0,
         "missed": 0,
     }
     likes = client.get("/api/likes", params=auth()).json()["tracks"]
@@ -331,7 +331,7 @@ def test_yandex_all_caps_at_sixty_tracks(client, monkeypatch):
     assert result["lines"] == 60, "больше 60 треков за вызов не берём"
     assert result["resolved"] == 60
     assert result["added"] == 60
-    assert result["queued"] == 60
+    assert result["queued"] == 0
 
 
 def test_yandex_all_honours_smaller_limit(client, monkeypatch):

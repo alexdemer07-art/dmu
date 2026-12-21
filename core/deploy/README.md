@@ -18,7 +18,6 @@
 
 Caddy работает в контейнере, поэтому `127.0.0.1` ему недоступен. Слушаем docker-мост
 `172.18.0.1:8080` — из интернета этот адрес не виден, снаружи открыт только Caddy на 443.
-Порт 8090 там же зарезервирован под обратный SSH-туннель из ПК.
 
 ## Управление
 
@@ -32,17 +31,19 @@ curl -s http://172.18.0.1:8080/healthz
 ## Обновление кода
 
 С ПК, из `02_Projects/Dmu`. Раскладка зафиксирована в [layout.py](layout.py) — её
-проверяет `core/tests/test_deploy_layout.py`, собирая временный «сервер». Без
-`worker/hitmo.py` сервис поднимется, но кириллица уедет на YouTube: в
-`journalctl` будет один `ERROR` про отсутствующий модуль.
+проверяет `core/tests/test_deploy_layout.py`, собирая временный «сервер». Разбор HitMo
+живёт в `core/app/hitmo.py` и приезжает вместе с `app/`; отдельного каталога `worker/`
+больше нет (P2P/воркер удалены в v14).
 
 ```powershell
 scp -r core\app core\web demer-ee:/home/demer/dmu/
 scp core\requirements.txt demer-ee:/home/demer/dmu/
-ssh demer-ee "mkdir -p /home/demer/dmu/worker"
-scp worker\__init__.py worker\hitmo.py demer-ee:/home/demer/dmu/worker/
 ssh demer-ee "sudo systemctl restart dmu-core"
 ```
+
+**Миграция v14 при первом рестарте:** удаляет таблицы `jobs`, `peers`, `peer_blobs`,
+`blobs`, `track_blobs`, `rtc_signals`. Перед деплоем сними бэкап БД (`scripts/backup_db.sh`
+или `ssh demer-ee ...`), старый `worker/` на сервере больше не нужен — можно удалить.
 
 ## Инцидент 2026-12-20: своп-шторм памяти
 

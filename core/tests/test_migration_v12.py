@@ -30,6 +30,32 @@ def build_v11(path: Path) -> Path:
         conn.execute("DROP TABLE track_keys")
         conn.execute("DROP TABLE track_aliases")
         conn.execute("PRAGMA user_version = 11")
+        # В v11 ещё были таблицы P2P/воркера: в схеме v14 их уже нет, поэтому
+        # для честной фикстуры v11 создаём их здесь в старом виде.
+        conn.executescript(
+            '''
+            CREATE TABLE blobs (
+                hash TEXT PRIMARY KEY, size INTEGER, suffix TEXT, duration INTEGER,
+                bitrate INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE TABLE track_blobs (
+                track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                hash TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
+                is_verified INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (track_id, hash)
+            );
+            CREATE TABLE jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, payload TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0, lease_until TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX idx_jobs_state ON jobs(state);
+            '''
+        )
 
         conn.executemany(
             "INSERT INTO users(id, username, display_name) VALUES(?, ?, ?)",
@@ -286,7 +312,7 @@ def test_reactions_become_ternary_latest_wins_tie_dislike(migrated_db):
     assert not (like_users & dislike_users)
 
 
-def test_history_sources_blobs_and_streams_move_to_canonical(migrated_db):
+def test_history_sources_and_streams_move_to_canonical(migrated_db):
     with connect(migrated_db) as conn:
         plays = dict(
             conn.execute("SELECT track_id, COUNT(*) FROM plays GROUP BY track_id").fetchall()
@@ -306,12 +332,6 @@ def test_history_sources_blobs_and_streams_move_to_canonical(migrated_db):
                 "SELECT track_id, provider FROM source_streams ORDER BY track_id, provider"
             )
         ]
-        blobs = [
-            (row["track_id"], row["hash"])
-            for row in conn.execute(
-                "SELECT track_id, hash FROM track_blobs ORDER BY track_id, hash"
-            )
-        ]
 
     assert plays == {"tr_263": 6, "tr_b2": 1}
     assert listens == {"tr_263": 4}
@@ -320,7 +340,6 @@ def test_history_sources_blobs_and_streams_move_to_canonical(migrated_db):
         ("tr_263", "hitmo", "https://hitmo/1"),
     ]
     assert streams == [("tr_263", "hitmo"), ("tr_263", "youtube")]
-    assert blobs == [("tr_263", BLOB_A), ("tr_263", BLOB_B)]
 
 
 def test_playlist_duplicates_collapse_and_positions_renumber(migrated_db):
@@ -340,15 +359,13 @@ def test_playlist_duplicates_collapse_and_positions_renumber(migrated_db):
     assert items["pl_2"] == [(0, "tr_b2"), (1, "tr_other")]
 
 
-def test_jobs_rewrite_payload_and_drop_redundant_clone_download(migrated_db):
+def test_legacy_network_and_job_tables_are_dropped(migrated_db):
     with connect(migrated_db) as conn:
-        rows = [
-            (row["id"], row["kind"], row["state"], row["payload"])
-            for row in conn.execute("SELECT id, kind, state, payload FROM jobs ORDER BY id")
-        ]
-    assert len(rows) == 2
-    assert rows[0][1:] == ("download", "done", '{"track_id": "tr_263", "title": "Три полоски"}')
-    assert rows[1][1:] == ("retag", "pending", '{"track_id": "tr_263"}')
+        names = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+    assert not ({"jobs", "peers", "peer_blobs", "blobs", "track_blobs", "rtc_signals"} & names)
 
 
 def test_canonical_metadata_filled_from_duplicates(migrated_db):
@@ -401,8 +418,6 @@ def test_migration_rerun_changes_nothing(migrated_db):
             "playlist_items",
             "sources",
             "source_streams",
-            "track_blobs",
-            "jobs",
             "track_keys",
             "track_aliases",
         )

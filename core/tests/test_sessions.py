@@ -156,11 +156,11 @@ def test_non_get_with_cookie_requires_csrf(client):
     login(client)
     payload = {"id": "42", "title": "Романс", "artist": "Сплин"}
 
-    without = client.post("/api/want", json=payload)
+    without = client.post("/api/play", json=payload)
     assert without.status_code == 403
     assert without.json()["status"] == "failed"
 
-    with_header = client.post("/api/want", json=payload, headers=CSRF)
+    with_header = client.post("/api/play", json=payload, headers=CSRF)
     assert with_header.status_code == 200
     assert with_header.json()["status"] == "ok"
 
@@ -174,13 +174,13 @@ def test_logout_without_csrf_is_403(client):
 
 def test_get_with_cookie_does_not_need_csrf(client):
     login(client)
-    assert client.get("/api/jobs").status_code == 200
+    assert client.get("/api/likes").status_code == 200
 
 
 def test_subsonic_credentials_do_not_need_csrf(client):
     """Клиенты с u/p не должны узнать о существовании CSRF-заголовка."""
     payload = {"id": "43", "title": "Выхода нет", "artist": "Сплин"}
-    response = client.post("/api/want", params=params(), json=payload)
+    response = client.post("/api/play", params=params(), json=payload)
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
 
@@ -191,7 +191,7 @@ def test_bearer_token_does_not_need_csrf(tmp_path, secret_key):
         base_url="https://testserver",
     )
     response = client.post(
-        "/api/want",
+        "/api/play",
         headers={"authorization": f"Bearer {API_TOKEN}"},
         json={"id": "44", "title": "Выхода нет"},
     )

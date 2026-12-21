@@ -56,10 +56,8 @@ from .routes import (
     invite_page,
     lists,
     media,
-    network,
     player,
     preview,
-    rtc,
     system,
     usage,
 )
@@ -103,9 +101,9 @@ async def _lifespan(app: FastAPI):
             logger.info("удалён старый плейлист «Микс дня»: %s", dropped_mix)
     except Exception as exc:  # noqa: BLE001 — чистка не повод не подниматься
         logger.warning("чистка старого микса не удалась: %s", type(exc).__name__)
-    # Per-track метаданные и жанры: воркер отдаёт то, что уже видит при
-    # скачивании, а фон добирает лайкнутое и кандидатов пула. Старый фоновый
-    # рост MusicBrainz-меток выключен: MB остаётся последним fallback'ом.
+    # Per-track метаданные и жанры: фон добирает лайкнутое и кандидатов пула.
+    # Старый фоновый рост MusicBrainz-меток выключен: MB остаётся последним
+    # fallback'ом.
     enrich_task = asyncio.create_task(enrich.enrich_loop(app.state.settings.db_path))
     # Дневные снимки чартов мира и РФ: на старте догоняют пропущенный день,
     # дальше обновляются в 00:00 МСК. Ошибки сети не роняют сервис.
@@ -213,15 +211,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for module in (system, browsing, lists, annotation, media):
         app.include_router(module.router, prefix="/rest", dependencies=protected)
 
-    # Наш API: каталог, лайки, очередь заданий, импорт, индекс сети.
+    # Наш API: каталог, лайки, импорт, настройки вкуса.
     app.include_router(api.router, prefix="/api", dependencies=protected)
-    # Полный трек: карточка в каталог и звук «ПК → серверный источник».
+    # Полный трек: карточка в каталог и звук из серверного источника.
     app.include_router(player.router, prefix="/api", dependencies=protected)
-    app.include_router(network.router, prefix="/api", dependencies=protected)
     # Превью: сервер сам берёт свежий токен Deezer и отдаёт аудио транзитом.
     app.include_router(preview.router, prefix="/api", dependencies=protected)
-    # Сигналинг WebRTC: медиа не проходит через сервер, но SDP/ICE — да.
-    app.include_router(rtc.router, prefix="/api", dependencies=protected)
     # Замеры прослушивания (любой вошедший) и сводка дашборда (только владелец).
     app.include_router(usage.router, prefix="/api", dependencies=protected)
     # Вход, выход и регистрация — единственные открытые роуты `/api`:

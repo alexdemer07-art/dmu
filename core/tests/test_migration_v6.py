@@ -5,10 +5,9 @@
 индексов и внешние ключи. Иначе следующая миграция будет опираться на форму,
 которой на проде нет.
 
-Вторая, менее очевидная часть — пересборка `peers`. На неё ссылаются
-`peer_blobs` и `rtc_signals` с `ON DELETE CASCADE`, поэтому `DROP TABLE peers`
-при включённых внешних ключах молча уносит расшаренные файлы и сигналы.
-Тест держит именно это: данные детей должны пережить пересборку родителя.
+P2P/воркер удалены в v14: после полной миграции legacy-таблицы `peers`,
+`jobs` и `blobs` исчезают, поэтому проверяются только оставшиеся таблицы
+(`plays`, `playlists`, `devices`) и чистота внешних ключей на пути v3 → v14.
 """
 
 from __future__ import annotations
@@ -22,7 +21,8 @@ from app.db import MIGRATIONS, SCHEMA_VERSION, connect, init_db
 from app.users import OWNER_ID
 from test_migration_v4 import BLOB_A, BLOB_B, build_v3
 
-REBUILT = ("plays", "playlists", "devices", "jobs", "peers", "peer_blobs")
+REBUILT = ("plays", "playlists", "devices")
+LEGACY_TABLES = ("jobs", "peers", "peer_blobs", "blobs", "track_blobs", "rtc_signals")
 
 # Сигнал живёт секунды, но миграция не имеет права его потерять: `rtc_signals`
 # ссылается на `peers` ровно так же, как `peer_blobs`.
@@ -108,7 +108,7 @@ def test_migrated_schema_matches_fresh_one(migrated_db, fresh_db):
 
 def test_user_id_is_not_null_in_rebuilt_tables(migrated_db):
     with connect(migrated_db) as conn:
-        for table in ("plays", "playlists", "devices", "jobs", "peers"):
+        for table in REBUILT:
             column = [
                 row for row in conn.execute(f"PRAGMA table_info({table})") if row[1] == "user_id"
             ]
@@ -116,7 +116,7 @@ def test_user_id_is_not_null_in_rebuilt_tables(migrated_db):
             assert column[0][3] == 1, f"{table}.user_id должен быть NOT NULL"
 
         # Внешний ключ на users с каскадом: удаление пользователя убирает его данные.
-        for table in ("plays", "playlists", "devices", "jobs", "peers"):
+        for table in REBUILT:
             assert ("users", "user_id", "id", "CASCADE") in foreign_keys(conn, table), table
 
 
@@ -125,7 +125,7 @@ def test_null_user_id_is_rejected(migrated_db):
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("INSERT INTO playlists(id, user_id, name) VALUES('pl_x', NULL, 'нет')")
         with pytest.raises(sqlite3.IntegrityError):
-            conn.execute("INSERT INTO jobs(user_id, kind, payload) VALUES(NULL, 'download', '{}')")
+            conn.execute("INSERT INTO plays(user_id, track_id) VALUES(NULL, 'tr_1')")
 
 
 def test_rebuild_keeps_indexes(migrated_db, fresh_db):
@@ -144,7 +144,8 @@ def test_rebuild_keeps_indexes(migrated_db, fresh_db):
             )
         }
     assert names == expected
-    assert {"idx_plays_user", "idx_jobs_state", "idx_peer_blobs_hash"} <= names
+    assert "idx_plays_user" in names
+    assert not {"idx_jobs_state", "idx_peer_blobs_hash"} & names
 
 
 # --- данные ---------------------------------------------------------------
@@ -158,13 +159,13 @@ def test_rows_survive_and_still_belong_to_owner(migrated_db):
         }
         owners = {
             row["user_id"]
-            for table in ("plays", "playlists", "devices", "jobs", "peers")
+            for table in REBUILT
             for row in conn.execute(f"SELECT user_id FROM {table}")
         }
         plays = conn.execute("SELECT track_id, seconds, completed FROM plays ORDER BY id").fetchall()
 
-    # plays=2, playlists=1, devices=1, jobs=1, peers=2, peer_blobs=2 — как в v3.
-    assert counts == {"plays": 2, "playlists": 1, "devices": 1, "jobs": 1, "peers": 2, "peer_blobs": 2}
+    # plays=2, playlists=1, devices=1 — как в v3; legacy-таблицы удалены.
+    assert counts == {"plays": 2, "playlists": 1, "devices": 1}
     assert owners == {OWNER_ID}
     assert [(row["track_id"], row["seconds"], row["completed"]) for row in plays] == [
         ("tr_1", 240, 1),
@@ -172,34 +173,12 @@ def test_rows_survive_and_still_belong_to_owner(migrated_db):
     ]
 
 
-def test_peer_children_survive_parent_rebuild(migrated_db):
-    """`DROP TABLE peers` с включёнными ключами унёс бы это каскадом."""
+def test_legacy_tables_are_dropped_and_foreign_keys_clean(migrated_db):
+    """v14 убирает таблицы сети и очереди; битых внешних ключей не остаётся."""
     with connect(migrated_db) as conn:
-        shares = conn.execute("SELECT peer_id, hash FROM peer_blobs ORDER BY hash").fetchall()
-        signals = conn.execute("SELECT from_peer, to_peer, kind FROM rtc_signals").fetchall()
-        missing = conn.execute("PRAGMA foreign_key_check").fetchall()
-
-    assert [(row["peer_id"], row["hash"]) for row in shares] == [
-        ("pr_0000000000000001", BLOB_A),
-        ("pr_0000000000000002", BLOB_B),
-    ]
-    assert [(row["from_peer"], row["to_peer"], row["kind"]) for row in signals] == [
-        ("pr_0000000000000001", "pr_0000000000000002", "offer")
-    ]
-    assert missing == []
-
-
-def test_children_still_point_at_peers_table(migrated_db):
-    """После RENAME внешние ключи должны смотреть на `peers`, а не на `peers_v6`."""
-    with connect(migrated_db) as conn:
-        for table in ("peer_blobs", "rtc_signals"):
-            targets = {row[2] for row in conn.execute(f"PRAGMA foreign_key_list({table})")}
-            assert "peers" in targets, table
-
-        # Ни одна таблица не должна остаться со ссылкой на временное имя.
-        for table in tables(conn):
-            for row in conn.execute(f"PRAGMA foreign_key_list({table})"):
-                assert not row[2].endswith("_v6"), f"{table} ссылается на {row[2]}"
+        names = set(tables(conn))
+        assert not (set(LEGACY_TABLES) & names)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_cascade_from_users_now_works(migrated_db):
@@ -208,22 +187,22 @@ def test_cascade_from_users_now_works(migrated_db):
         conn.execute("DELETE FROM users WHERE id = ?", (OWNER_ID,))
         left = {
             table: conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
-            for table in ("plays", "playlists", "devices", "jobs", "peers")
+            for table in REBUILT
         }
 
-    assert left == {"plays": 0, "playlists": 0, "devices": 0, "jobs": 0, "peers": 0}
+    assert left == {"plays": 0, "playlists": 0, "devices": 0}
 
 
 def test_migration_is_idempotent(migrated_db):
     with connect(migrated_db) as conn:
-        before = conn.execute("SELECT COUNT(*) AS n FROM peer_blobs").fetchone()["n"]
+        before = conn.execute("SELECT COUNT(*) AS n FROM playlists").fetchone()["n"]
 
     init_db(migrated_db)
     init_db(migrated_db)
 
     with connect(migrated_db) as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        after = conn.execute("SELECT COUNT(*) AS n FROM peer_blobs").fetchone()["n"]
+        after = conn.execute("SELECT COUNT(*) AS n FROM playlists").fetchone()["n"]
 
     assert version == SCHEMA_VERSION
     assert after == before
@@ -238,19 +217,21 @@ def test_v6_reruns_after_manual_version_rollback(migrated_db, fresh_db):
 
     with connect(migrated_db) as conn, connect(fresh_db) as new:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert tables(conn) == tables(new)
         for table in REBUILT:
             assert shape(conn, table) == shape(new, table), table
-        assert conn.execute("SELECT COUNT(*) AS n FROM peers").fetchone()["n"] == 2
 
 
-def test_v3_database_reaches_v6_without_losing_children(tmp_path):
-    """Полный путь v3 → v6: транзакция v4 оставляет её открытой, и PRAGMA молчит."""
+def test_v3_database_reaches_current_without_legacy_tables(tmp_path):
+    """Полный путь v3 → текущая схема: legacy-таблицы удалены, FK чистые."""
     path = build_v3(tmp_path / "v3.db", extra=V5_EXTRA)
 
     init_db(path)
 
     with connect(path) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        assert conn.execute("SELECT COUNT(*) AS n FROM peer_blobs").fetchone()["n"] == 2
-        assert conn.execute("SELECT COUNT(*) AS n FROM rtc_signals").fetchone()["n"] == 1
+        names = set(tables(conn))
+        assert not (set(LEGACY_TABLES) & names)
+        assert conn.execute("SELECT COUNT(*) AS n FROM playlists").fetchone()["n"] == 1
+        assert conn.execute("SELECT COUNT(*) AS n FROM devices").fetchone()["n"] == 1
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

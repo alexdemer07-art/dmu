@@ -5,7 +5,7 @@ allowlist хостов, срок годности ссылки, отбор на 
 и поведение кэша (живая ссылка, сохранение, кэш неудачи, сериализация поиска).
 
 Сеть здесь не трогается вообще: `_resolve_hitmo` и `_resolve_youtube`
-подменяются, `worker.hitmo.search` — тоже. Живой прогон — отдельным smoke.
+подменяются, `app.hitmo.search` — тоже. Живой прогон — отдельным smoke.
 """
 
 from __future__ import annotations
@@ -459,7 +459,7 @@ def test_cache_is_rechecked_inside_lock(db, monkeypatch):
 
 
 def _hitmo_track(track_id: str, artist: str, title: str, **kwargs):
-    from worker.hitmo import HitmoTrack
+    from app.hitmo import HitmoTrack
 
     return HitmoTrack(id=track_id, artist=artist, title=title, **kwargs)
 
@@ -1033,7 +1033,7 @@ def test_youtube_resolver_uses_subprocess_output(monkeypatch):
 
 def test_hitmo_resolver_maps_search_result(monkeypatch):
     """HitMo отдаёт mp3: провайдер, mime и битрейт выставляются здесь, не в воркере."""
-    from worker import hitmo as hitmo_module
+    from app import hitmo as hitmo_module
 
     track = _hitmo_track(
         "1", "Сплин", "Романс", url=HITMO_URL, duration=205, date=20150101, bitrate=320
@@ -1073,39 +1073,9 @@ def test_provider_error_does_not_log_secret_url(db, monkeypatch, caplog):
     assert "SECRET" not in caplog.text
 
 
-# --- D2: отсутствие worker/hitmo на сервере должно быть громким ---------------
-
-
-def test_missing_worker_hitmo_is_reported_once(monkeypatch, caplog):
-    """Нет `worker/hitmo.py` — ERROR в journalctl, ровно один на процесс.
-
-    Иначе деградация тихая: кириллица просто уезжает на YouTube с радиоверсией
-    вместо мата, и в логе нет ни строчки.
-    """
-    import builtins
-
-    real_import = builtins.__import__
-
-    def no_worker(name, *args, **kwargs):
-        if name == "worker" or name.startswith("worker."):
-            raise ImportError("No module named 'worker'")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", no_worker)
-    monkeypatch.setattr(sources, "_MISSING_HITMO_REPORTED", False, raising=False)
-
-    with caplog.at_level("ERROR", logger="dmu.core.sources"):
-        assert sources._resolve_hitmo("Сплин", "Романс", 205, mirrors=()) is None
-        assert sources._resolve_hitmo("Сплин", "Романс", 205, mirrors=()) is None
-
-    errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
-    assert len(errors) == 1, "ERROR должен быть один, а не на каждый трек"
-    assert "worker" in errors[0].getMessage()
-
-
 def test_hitmo_error_does_not_log_secret_url(monkeypatch, caplog):
     """Ошибку HitMo ловит сам добытчик источника — и тоже не пересказывает URL."""
-    from worker import hitmo as hitmo_module
+    from app import hitmo as hitmo_module
 
     leaked = "https://ru.hitmoz.org/get/music/20250812/x.mp3?sig=SECRET"
 

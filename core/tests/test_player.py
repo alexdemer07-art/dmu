@@ -1,10 +1,9 @@
 """Полный трек: `/api/play` заводит карточку, `/api/stream` отдаёт звук.
 
-Порядок, который проверяется здесь: узел-держатель файла (ПК) → серверный
-источник → код 70. Аудио везде транзитное: на диск не оседает ни байта.
+Источник → код 70. Аудио транзитное: на диск не оседает ни байта.
 
-Сеть в тестах не трогается: `media._open_upstream` (ПК) и `player._open_source`
-(интернет) подменяются, `sources.resolve` — тоже.
+Сеть в тестах не трогается: `player._open_source` (интернет) подменяется,
+`sources.resolve` — тоже.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ from app import sources
 from app.config import Settings
 from app.db import connect
 from app.main import create_app
-from app.routes import media, player
+from app.routes import player
 from app.subsonic import SubsonicError
 
 USER = "tester"
@@ -51,7 +50,6 @@ def settings(tmp_path, secret_key) -> Settings:
         host="127.0.0.1",
         port=8080,
         secret_key=secret_key,
-        tunnel_url="http://127.0.0.1:8090",
     )
 
 
@@ -85,11 +83,11 @@ def login(client: TestClient) -> None:
     assert response.status_code == 200, response.text
 
 
-# --- 11. карточка трека без лайка и задания -----------------------------------
+# --- 11. карточка трека без лайка ---------------------------------------------
 
 
 def test_play_does_not_like_or_queue(client, settings):
-    """«Играть» — не «лайкнуть»: карточка в каталоге есть, лайка и задания нет."""
+    """«Играть» — не «лайкнуть»: карточка в каталоге есть, лайка нет."""
     body = client.post("/api/play", params=auth(), json=CARD).json()
 
     assert body["stream"] == "/api/stream/tr_3135553"
@@ -99,12 +97,10 @@ def test_play_does_not_like_or_queue(client, settings):
             "SELECT id, title, duration FROM tracks WHERE id = 'tr_3135553'"
         ).fetchone()
         likes = conn.execute("SELECT COUNT(*) AS n FROM likes").fetchone()["n"]
-        jobs = conn.execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"]
 
     assert track is not None, "карточка должна попасть в каталог"
     assert (track["title"], track["duration"]) == ("Романс", 205)
     assert likes == 0, "прослушивание не ставит лайк"
-    assert jobs == 0, "прослушивание не создаёт задание на скачивание"
 
 
 # --- 12. вход: без сессии — код 10, с cookie — играет -------------------------
@@ -173,52 +169,11 @@ def test_stream_plays_with_cookie(client, source):
     assert source["opened"] == [(SOURCE_URL, {})]
 
 
-# --- 13. держатель файла выигрывает у серверного поиска -----------------------
-
-
-def _give_peer_a_file(settings, blob_hash: str = "a" * 64) -> None:
-    """Узел владельца держит файл трека и имеет свой туннель."""
-    with connect(settings.db_path) as conn:
-        conn.execute(
-            "INSERT INTO blobs(hash, size, suffix) VALUES(?, 100, 'mp3')", (blob_hash,)
-        )
-        conn.execute(
-            "INSERT INTO track_blobs(track_id, hash, is_verified) VALUES('tr_1', ?, 1)",
-            (blob_hash,),
-        )
-        conn.execute(
-            "INSERT INTO peers(id, user_id, name, tunnel_url, last_seen) "
-            "VALUES('pr_1', 'u_owner', 'pc', 'http://127.0.0.1:8181', datetime('now'))"
-        )
-        conn.execute(
-            "INSERT INTO peer_blobs(peer_id, hash) VALUES('pr_1', ?)", (blob_hash,)
-        )
-
-
-def test_peer_wins_over_server_source(client, settings, source, monkeypatch):
-    """Есть файл на ПК — сервер не ищет источник вообще."""
-    _give_peer_a_file(settings)
-    tunnels: list[tuple[str, str]] = []
-
-    async def fake_open(tunnel_url: str, url_path: str, headers: dict[str, str]):
-        tunnels.append((tunnel_url, url_path))
-        return FakeClient(), FakeUpstream(chunks=(b"PEER",))
-
-    monkeypatch.setattr(media, "_open_upstream", fake_open)
-
-    response = client.get("/api/stream/tr_1", params=auth())
-
-    assert response.content == b"PEER"
-    assert tunnels == [("http://127.0.0.1:8181", "/stream/tr_1")]
-    assert source["resolved"] == [], "серверный поиск не должен запускаться"
-    assert source["opened"] == []
-
-
-# --- 14. ПК не держит файл — сервер достаёт ссылку сам ------------------------
+# --- 14. сервер достаёт ссылку и отдаёт звук -----------------------------------
 
 
 def test_server_source_is_proxied(client, source):
-    """Ни одного blob — сервер идёт в источник и отдаёт байты транзитом."""
+    """Сервер идёт в источник и отдаёт байты транзитом."""
     response = client.get("/api/stream/tr_1", params=auth())
 
     assert response.status_code == 200
@@ -672,73 +627,6 @@ def test_configured_mirror_is_used(tmp_path, secret_key, monkeypatch):
     assert "mirrors" not in seen, "живая ссылка должна отдаваться из кэша"
 
 
-# --- лог не пухнет: промах ПК — это debug -------------------------------------
-
-
-def test_peer_miss_is_logged_at_debug(client, source, caplog):
-    """Каждый трек без ПК не должен писать INFO: на телефоне это мегабайты лога."""
-    with caplog.at_level(logging.DEBUG, logger="dmu.core.player"):
-        client.get("/api/stream/tr_1", params=auth())
-
-    records = [row for row in caplog.records if row.name == "dmu.core.player"]
-    assert records, "сообщение должно остаться, но ниже уровнем"
-    assert [row.levelname for row in records if row.levelno >= logging.INFO] == []
-
-
-# --- D1: мёртвый туннель не должен держать запрос -----------------------------
-
-
-def test_dead_peer_tunnel_falls_back_to_source(client, settings, source, monkeypatch):
-    """Пир висит — ждём не дольше лимита и уходим в серверный источник.
-
-    `_open_upstream` без таймаута держал мёртвый туннель 21 с на Windows и до
-    127 с на Linux: телефон всё это время висел на «ищу трек…».
-    """
-    _give_peer_a_file(settings)
-
-    async def hanging_open(tunnel_url: str, url_path: str, headers: dict[str, str]):
-        await asyncio.sleep(5)
-        return FakeClient(), FakeUpstream(chunks=(b"PEER",))
-
-    monkeypatch.setattr(media, "_open_upstream", hanging_open)
-    monkeypatch.setattr(player, "PEER_TIMEOUT", 0.05)
-
-    started = time.monotonic()
-    response = client.get("/api/stream/tr_1", params=auth())
-    elapsed = time.monotonic() - started
-
-    assert response.content == b"ID3", "после таймаута должен играть серверный источник"
-    assert elapsed < 1.0, f"запрос держался {elapsed:.1f} с"
-
-
-def test_rest_stream_gives_up_on_hanging_tunnel(client, settings, source, monkeypatch):
-    """Subsonic-клиент не ждёт мёртвый туннель: по таймауту идём в источник.
-
-    Раньше `/api/stream` уже так умел, а `/rest` нет — Tempus получал ошибку и
-    тишину, хотя сервер мог достать трек сам.
-    """
-    _give_peer_a_file(settings)
-
-    async def hanging_open(tunnel_url: str, url_path: str, headers: dict[str, str]):
-        await asyncio.sleep(5)
-        return FakeClient(), FakeUpstream(chunks=(b"PEER",))
-
-    monkeypatch.setattr(media, "_open_upstream", hanging_open)
-    monkeypatch.setattr(media, "PEER_TIMEOUT", 0.05)
-
-    started = time.monotonic()
-    response = client.get(
-        "/rest/stream.view",
-        params={**auth(), "id": "tr_1", "fallback": "1"},
-        follow_redirects=False,
-    )
-    elapsed = time.monotonic() - started
-
-    assert response.status_code == 302, "после таймаута источник отдаётся редиректом на CDN"
-    assert response.headers["location"] == SOURCE_URL
-    assert elapsed < 1.0, f"запрос держался {elapsed:.1f} с"
-
-
 def test_rest_stream_without_fallback_flag_proxies_for_old_clients(client, monkeypatch):
     """Старые клиенты без `fallback=1` остаются на серверном прокси."""
 
@@ -893,23 +781,8 @@ def test_rest_stream_redirects_even_when_the_probe_hangs(client, monkeypatch):
     assert time.monotonic() - started < 1.0, "проба держала ответ"
 
 
-def test_rest_stream_still_prefers_the_pc(client, settings, source, monkeypatch):
-    """Если файл лежит на ПК, серверный источник не трогаем: это лишний поиск."""
-    _give_peer_a_file(settings)
-
-    async def fake_open(tunnel_url: str, url_path: str, headers: dict[str, str]):
-        return FakeClient(), FakeUpstream(chunks=(b"PEER",))
-
-    monkeypatch.setattr(media, "_open_upstream", fake_open)
-
-    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"})
-
-    assert response.content == b"PEER"
-    assert source["resolved"] == [], "серверный поиск не должен запускаться"
-
-
 def test_rest_stream_reports_missing_source(client, monkeypatch):
-    """Ни ПК, ни источника — честный код 70, а не зависание и не 500."""
+    """Нет источника — честный код 70, а не зависание и не 500."""
     async def missing(_settings, track):
         raise SubsonicError(70, f"Источник не найден: {track}")
 
@@ -918,63 +791,6 @@ def test_rest_stream_reports_missing_source(client, monkeypatch):
     body = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}).json()
 
     assert body["subsonic-response"]["error"]["code"] == 70
-
-
-def test_open_upstream_closes_client_on_cancel(monkeypatch):
-    """Отмена по таймауту не оставляет открытый клиент туннеля."""
-    closed: list[bool] = []
-
-    class Client:
-        def __init__(self, **kwargs):
-            pass
-
-        def build_request(self, *args, **kwargs):
-            return object()
-
-        async def send(self, request, stream=True):
-            raise asyncio.CancelledError()
-
-        async def aclose(self) -> None:
-            closed.append(True)
-
-    monkeypatch.setattr(media.httpx, "AsyncClient", Client)
-
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(media._open_upstream("http://127.0.0.1:1", "/stream/tr_1", {}))
-
-    assert closed == [True], "клиент туннеля остался висеть"
-
-
-def test_open_upstream_passes_connect_timeout(monkeypatch):
-    """У клиента туннеля обязан быть конечный connect-timeout, а чтение — без.
-
-    Без этого `httpx` ждёт мёртвый туннель дефолтные 5 с на каждом адресе, а с
-    `timeout=None` — до 127 с; `wait_for` в маршруте спасает только часть пути.
-    """
-    recorded: dict = {}
-
-    class Client:
-        def __init__(self, **kwargs):
-            recorded["timeout"] = kwargs.get("timeout")
-
-        def build_request(self, *args, **kwargs):
-            return object()
-
-        async def send(self, request, stream=True):
-            raise httpx.ConnectTimeout("нет ответа")
-
-        async def aclose(self) -> None:
-            return None
-
-    monkeypatch.setattr(media.httpx, "AsyncClient", Client)
-
-    with pytest.raises(SubsonicError):
-        asyncio.run(media._open_upstream("http://127.0.0.1:1", "/stream/tr_1", {}))
-
-    timeout = recorded["timeout"]
-    assert timeout is not None, "timeout=None держит мёртвый туннель минутами"
-    assert timeout.connect == media.CONNECT_TIMEOUT
-    assert timeout.read is None, "чтение потока по времени не ограничиваем"
 
 
 # --- D3: CDN HitMo из настроек ------------------------------------------------

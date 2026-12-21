@@ -6,7 +6,8 @@
 ## Цель
 
 Свой музыкальный сервис: VPS-мозг (каталог, волна, лайки, резолв, дашборд, без хранения
-аудио) + KMP-клиенты Android/Windows в `client/` + веб-PWA. ПК-воркер и P2P — спящий legacy.
+аудио) + KMP-клиенты Android/Windows в `client/` + веб-PWA. P2P/WebRTC и ПК-воркер удалены
+2026-12-21 (решение Demer; миграция БД v14).
 
 ## Состояние (проверяемое)
 
@@ -14,6 +15,9 @@
   `track_genres.py`, `enrich.py`, `youtube_meta.py`, `discovery.py`) и `web/` совпадают с
   репозиторием; миграция БД **v13** применена 2026-12-21 (бэкап
   `data/backups/dmu-pre-v13-20261221.db`, код — `app.bak-20261221-track-genres`).
+  Миграция **v14** (удаление P2P/воркера) лежит в репозитории и применится при ближайшем
+  деплое/рестарте `dmu-core`: дропает `jobs`, `peers`, `peer_blobs`, `blobs`,
+  `track_blobs`, `rtc_signals`. Перед деплоем — штатный бэкап БД.
   Локальный smoke сервера+реального воркера: 23/23 OK.
 - Сервер: `stations.py` + `home._work_music_shelf` — полка `mood:work` «Музыка для работы»
   (плейлист Deezer `6399372064` «Lofi Girl's favorites», фильтр explicit/вокала, до 20 треков,
@@ -29,7 +33,7 @@
   и постоянный `yt-dlp` каждые ~20 с); `enrich_loop` растит backoff до суток на повторных
   ошибках, `_enqueue_missing_genres` кладёт выбранные треки + хвост пула с лимитом 60.
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
-- Тесты: **1033 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
+- Тесты: **785 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
   `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
 - Артефакты **0.1.51-dmu**: `build/DMU.apk` (code 65), `build/DMU-windows.zip` (code 1051);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
@@ -81,13 +85,12 @@
 - **Загрузка трека на мобиле:** сервер `/rest/download` проверен на свежих лайках —
   206 `audio/mpeg` за <1 с; если в 0.1.45 повторится, нужен трек/экран и лог `NaviDownload`.
 - **TECH_DEBT (осталось):** E3 клиентский резолв YouTube; `/api/download/{id}` из
-  источника; решение по P2P/WebRTC/воркеру (доделать или выпилить legacy); owner-UI
-  пользователей/инвайтов в `/admin`; вывоз бэкапов БД вне VPS.
+  источника; owner-UI пользователей/инвайтов в `/admin`; вывоз бэкапов БД вне VPS.
 - **Документация:** STATUS/HANDOFF/TECH_DEBT актуализированы 2026-12-20; старые
   `plan.md`, `TASKS.md`, `tempus-contract.md`, `android/README.md` помечены архивом;
   `decisions.md` — журнал истории. Свежие дизайны — `docs/plans/2026-12-*.md`.
-- **ПК-воркер:** legacy-код в `worker/` не удалён; на проде не обязателен. `worker/.env`
-  и тестовые пароли — сменить при необходимости.
+- **P2P/воркер удалены:** `worker/` целиком, `hitmo.py` перенесён в `core/app/hitmo.py`;
+  `media.py` и `player.py` больше не ходят в туннель ПК; импорт ставит лайк без задания.
 - **Хвост резолва:** YouTube 13–60 с, при «я не робот» — HitMo/превью; серверный поиск
   сериализован (один за раз), второй клик ждёт до 15 с.
 
@@ -96,8 +99,7 @@
 1. Обновить APK/десктоп до 0.1.44 и пройти чеклист приёмки выше.
 2. Взять один из долгов: owner-UI пользователей/инвайтов в `/admin` или вывоз бэкапов БД
    на домашний ПК (pull по SSH + `PRAGMA integrity_check`).
-3. Решить судьбу P2P/воркера (E2/P3) — доделывать пиры по `tunnel_port` + Android-раздачу
-   или выпилить legacy, оставив сервер единственным держателем.
+3. Следующий долг из TECH_DEBT: owner-UI пользователей/инвайтов в `/admin`.
 
 ## Не делать заново
 
@@ -112,8 +114,8 @@
 
 ## Где копать
 
-- Деплой сервера: `scp core/app/<файл> demer-ee:/home/demer/dmu/app/` (роуты — в
-  `app/routes/`), затем `sudo systemctl restart dmu-core` (старт ~3–20 с).
+- Деплой сервера: `scp -r core/app demer-ee:/home/demer/dmu/` (раскладка — `core/deploy/layout.py`),
+  затем `sudo systemctl restart dmu-core` (старт ~3–20 с). `worker/` на сервер больше не едет.
 - Сборка/публикация: APK — `pwsh -File scripts/build_apk.ps1 -Release -Publish` (→
   `build/DMU.apk` + `version.json`); десктоп — `pwsh -File scripts/build_desktop.ps1 -Publish
   -RemoteHost demer-ee` (→ `build/DMU-windows.zip` + `desktop-version.json`).

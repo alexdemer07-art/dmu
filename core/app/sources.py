@@ -5,10 +5,8 @@
 привязана к IP сервера и живёт часами, поэтому отдавать её клиенту нельзя —
 проксирует партия 2 (`routes/player.py`).
 
-Порядок источников тот же, что у воркера: кириллица в «артист + название» →
-HitMo (на YouTube матерный трек часто подменён радиоверсией), иначе YouTube.
-Разбор разметки HitMo не дублируется: он живёт в `worker/hitmo.py` и лежит на
-проде рядом с `app/`.
+Порядок источников: HitMo первым, YouTube запасным. Разбор разметки HitMo
+живёт в `app/hitmo.py` — рядом с остальным серверным кодом.
 """
 
 from __future__ import annotations
@@ -22,13 +20,11 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from subprocess import TimeoutExpired
-from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 
+from . import hitmo
 from .db import connect
-
-if TYPE_CHECKING:  # на прод приезжает только `worker/hitmo.py`, импорт лишь для типов
-    from worker.hitmo import HitmoTrack
+from .hitmo import HitmoTrack
 
 log = logging.getLogger("dmu.core.sources")
 
@@ -145,10 +141,9 @@ def provider_order(artist: str, title: str) -> list[str]:
     return [PROVIDER_HITMO, PROVIDER_YOUTUBE]
 
 
-# Отбор на HitMo. Полный скоринг с штрафами за кавер/ремикс живёт в воркере
-# (`worker/resolver.py`), но на прод рядом с `app/` приезжает только
-# `worker/hitmo.py`: импортировать оттуда скоринг нельзя. Здесь — минимальный
-# набор правил, без которого легко включить другую песню того же исполнителя.
+# Отбор на HitMo. Здесь — минимальный набор правил, без которого легко
+# включить другую песню того же исполнителя: совпадение артиста и названия,
+# длительность и предпочтение оригинала без live/remix/cover.
 _SPACES = re.compile(r"\s+")
 _TOKEN = re.compile(r"\w+", re.UNICODE)
 
@@ -314,9 +309,6 @@ class SourceError(RuntimeError):
 # Неудачи живут в памяти процесса: это не данные, а тормоз перед повтором.
 # Ключ — трек, значение — момент, до которого искать не надо.
 _FAILURES: dict[str, dt.datetime] = {}
-
-# Кричали ли уже про отсутствующий `worker.hitmo`. Один ERROR на процесс.
-_MISSING_HITMO_REPORTED = False
 
 # Словарь трогают потоки запросов. Итерация `items()` без лока рвётся
 # `RuntimeError: dictionary changed size during iteration`, если сосед делает
@@ -715,28 +707,6 @@ def invalidate(db_path: Path, track_id: str, provider: str) -> None:
         )
 
 
-def _hitmo_module():
-    """Модуль разбора HitMo или None, если его не привезли на сервер.
-
-    Каталог `worker/` не входит в серверную раскладку: туда копируется только
-    `worker/hitmo.py` (см. `core/deploy/layout.py`). Если файла нет, кириллица
-    уедет на YouTube с цензурной радиоверсией — поэтому это ERROR в journalctl,
-    но один на процесс: иначе лог пухнет на каждом русском треке.
-    """
-    global _MISSING_HITMO_REPORTED
-    try:
-        from worker import hitmo
-    except ImportError:
-        if not _MISSING_HITMO_REPORTED:
-            _MISSING_HITMO_REPORTED = True
-            log.error(
-                "нет модуля worker.hitmo: HitMo недоступен, кириллица уйдёт на YouTube. "
-                "Проверь раскладку деплоя (core/deploy/layout.py)"
-            )
-        return None
-    return hitmo
-
-
 def _resolve_hitmo(
     artist: str,
     title: str,
@@ -744,13 +714,7 @@ def _resolve_hitmo(
     *,
     mirrors: tuple[str, ...] | list[str],
 ) -> Candidate | None:
-    """Поиск на HitMo: разбор разметки живёт в `worker/hitmo.py`, не здесь."""
-    # Импорт внутри: `app.sources` должен собираться и без каталога `worker/`
-    # (чистые функции проверяются тестами отдельно от сети).
-    hitmo = _hitmo_module()
-    if hitmo is None:
-        return None
-
+    """Поиск на HitMo: разбор разметки живёт в `app/hitmo.py`, не здесь."""
     try:
         tracks = hitmo.search(
             artist, title, mirrors=mirrors or hitmo.DEFAULT_MIRRORS, limit=HITMO_LIMIT

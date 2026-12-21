@@ -42,7 +42,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-log = logging.getLogger("dmu.worker.hitmo")
+log = logging.getLogger("dmu.core.hitmo")
 
 # Зеркала одного и того же сайта. Первое рабочее — то, через которое пошли запросы.
 DEFAULT_MIRRORS = ("https://ru.hitmoz.org", "https://ru.hitmox.net")

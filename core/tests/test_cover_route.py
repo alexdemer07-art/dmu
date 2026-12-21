@@ -1,7 +1,7 @@
 """`getCoverArt`: обложки из кэша сервера и только с домена каталога.
 
 Кэш обложек — не роскошь: картинка должна приходить мгновенно, пока трек ещё
-качается с чужого ПК. Но `id` приходит от клиента, поэтому «любой URL» здесь
+ищется в источнике. Но `id` приходит от клиента, поэтому «любой URL» здесь
 означал бы открытый прокси картинок на VPS с 8 ГБ диска.
 """
 
@@ -144,6 +144,20 @@ def test_missing_cover_is_404_not_a_cached_empty_image(client, fetched):
     response = client.get("/rest/getCoverArt", params={**auth(), "id": "al_empty"})
 
     assert response.status_code == 404
+
+
+def test_cover_fetch_failure_falls_back_to_redirect(client, monkeypatch):
+    async def failing_get_or_fetch(cache_dir, url, max_bytes):
+        raise covers.CoverError("нет сети")
+
+    monkeypatch.setattr(covers, "get_or_fetch", failing_get_or_fetch)
+    response = client.get(
+        "/rest/getCoverArt.view",
+        params={**auth(), "id": ALBUM_ID},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    assert response.headers["location"] == COVER_URL
 
 
 def test_catalog_cover_check_is_strict_about_host():

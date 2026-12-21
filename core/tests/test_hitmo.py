@@ -1,4 +1,4 @@
-"""HitMo: разбор живой разметки и выбор версии. Сети здесь нет."""
+"""HitMo: разбор живой разметки. Сети здесь нет."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from worker import hitmo, resolver
+from app import hitmo
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -206,57 +206,6 @@ def test_queries_do_not_add_uncensored_marker():
 def test_looks_blocked_spots_the_challenge_page():
     assert hitmo.looks_blocked("<title>Just a moment...</title>")
     assert not hitmo.looks_blocked('<li class="tracks__item">')
-
-
-# --- выбор версии -------------------------------------------------------------
-
-
-def test_pick_hitmo_best_prefers_the_oldest_copy():
-    """Счёт у одинаковых загрузок равный — выигрывает самая ранняя по дате."""
-    best = resolver.pick_hitmo_best(search_tracks(), "Сплин", "Романс", 205)
-    assert best is not None
-    assert best.source == resolver.SOURCE_HITMO
-    assert best.date == 20111211
-
-
-def test_pick_hitmo_best_requires_both_artist_and_title():
-    assert resolver.pick_hitmo_best(search_tracks(), "Кино", "Романс", 205) is None
-    assert resolver.pick_hitmo_best(search_tracks(), "Сплин", "Выхода нет", 205) is None
-
-
-def test_pick_hitmo_best_rejects_karaoke_minus_and_instrumental():
-    tracks = [
-        track("Романс (минус)"),
-        track("Романс (караоке)"),
-        track("Романс (instrumental)"),
-    ]
-    assert resolver.pick_hitmo_best(tracks, "Сплин", "Романс", 205) is None
-
-
-def test_pick_hitmo_best_rejects_wrong_duration():
-    assert resolver.pick_hitmo_best([track("Романс", duration=600)], "Сплин", "Романс", 205) is None
-
-
-def test_pick_hitmo_best_skips_tracks_without_link():
-    assert resolver.pick_hitmo_best([track("Романс", url=None)], "Сплин", "Романс", 205) is None
-
-
-def test_pick_hitmo_best_without_date_keeps_score_order():
-    fresh = track("Романс", url="https://h/get/music/20250812/a_1.mp3", date=20250812)
-    dated_old = track("Романс", url="https://h/get/music/20101111/a_2.mp3", date=20101111)
-    undated = track("Романс", url="https://h/get/cuts/x/a_3.mp3", date=None)
-    best = resolver.pick_hitmo_best([undated, fresh, dated_old], "Сплин", "Романс", 205)
-    assert best is not None
-    assert best.date == 20101111
-
-
-def test_pick_hitmo_best_prefers_the_uncensored_copy():
-    """Ради того и затевался HitMo: explicit-версия важнее свежести загрузки."""
-    plain = track("Романс", url="https://h/get/music/20101111/a_1.mp3", date=20101111)
-    marked = track("Романс (без цензуры)", url="https://h/get/music/20250101/a_2.mp3", date=20250101)
-    best = resolver.pick_hitmo_best([plain, marked], "Сплин", "Романс", 205)
-    assert best is not None
-    assert best.date == 20250101
 
 
 # --- сетевой слой без сети ----------------------------------------------------

@@ -37,7 +37,7 @@ def get_scan_status() -> object:
 @router.get("/startScan.view")
 @router.get("/startScan")
 def start_scan() -> object:
-    # Сканирование делает ПК-воркер; для клиента сканировать нечего.
+    # Сканирования нет: каталог наполняется по запросам, сканировать нечего.
     return ok({"scanStatus": {"scanning": False, "count": 0}})
 
 

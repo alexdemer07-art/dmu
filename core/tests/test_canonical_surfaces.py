@@ -7,8 +7,6 @@
 
 from __future__ import annotations
 
-import hashlib
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -16,7 +14,7 @@ from app import catalog, home, tracks, wave
 from app.config import Settings
 from app.db import connect, init_db
 from app.main import create_app
-from app.routes import media, player
+from app.routes import player
 from app.users import OWNER_ID
 
 USER = "tester"
@@ -34,7 +32,6 @@ def settings(tmp_path, secret_key) -> Settings:
         host="127.0.0.1",
         port=8080,
         secret_key=secret_key,
-        tunnel_url="http://127.0.0.1:8090",
     )
 
 
@@ -371,7 +368,7 @@ async def test_home_cached_shelves_resolve_alias_and_refresh_metadata(client, mo
 # --- alias на старых id ----------------------------------------------------
 
 
-def test_alias_resolves_in_get_song_scrobble_warm_and_availability(client, monkeypatch):
+def test_alias_resolves_in_get_song_scrobble_and_warm(client, monkeypatch):
     db_path = client.app.state.settings.db_path
     canonical = seed_canonical(db_path, alias="tr_old", liked=True)
 
@@ -392,22 +389,6 @@ def test_alias_resolves_in_get_song_scrobble_warm_and_availability(client, monke
     assert play_tracks == [canonical]
     assert listen_tracks == [canonical]
 
-    with connect(db_path) as conn:
-        conn.execute(
-            "INSERT INTO blobs(hash, size, suffix, duration) VALUES('h' || hex(randomblob(16)), 1234, 'mp3', 263)"
-        )
-        blob_hash = conn.execute("SELECT hash FROM blobs LIMIT 1").fetchone()["hash"]
-        conn.execute(
-            "INSERT INTO track_blobs(track_id, hash) VALUES(?, ?)", (canonical, blob_hash)
-        )
-
-    availability = client.get(
-        "/api/track/tr_old/availability", params=auth()
-    ).json()
-    assert availability["track_id"] == canonical
-    assert availability["available"] is True
-    assert availability["hash"] == blob_hash
-
     calls: list[str] = []
     monkeypatch.setattr(
         player.sources,
@@ -416,56 +397,3 @@ def test_alias_resolves_in_get_song_scrobble_warm_and_availability(client, monke
     )
     client.get("/rest/warm", params={**auth(), "ids": f"tr_old,{canonical}"})
     assert calls == [canonical], "alias и канон в прогреве — один трек"
-
-
-def test_stream_with_alias_goes_to_canonical_peer_file(client, monkeypatch):
-    db_path = client.app.state.settings.db_path
-    canonical = seed_canonical(db_path, alias="tr_old")
-    endpoint = "https://peer.example:9100"
-    tunnel = "http://127.0.0.1:8181"
-
-    registered = client.post(
-        "/api/network/register",
-        params=auth(),
-        json={"name": "pc", "endpoint": endpoint, "tunnel_url": tunnel},
-    ).json()
-    blob_hash = hashlib.sha256(b"alice-file").hexdigest()
-    shared = client.post(
-        f"/api/network/{registered['peer_id']}/have",
-        params=auth(),
-        headers={"x-peer-secret": registered["peer_secret"]},
-        json={
-            "blobs": [{"hash": blob_hash, "track_id": canonical}],
-            "endpoint": endpoint,
-            "full": True,
-        },
-    )
-    assert shared.status_code == 200
-
-    class _Upstream:
-        status_code = 200
-        headers = {"content-type": "audio/mpeg"}
-
-        async def aiter_raw(self):
-            yield b"ID3"
-
-        async def aclose(self) -> None:
-            return None
-
-    class _Client:
-        async def aclose(self) -> None:
-            return None
-
-    calls: list[tuple[str, str]] = []
-
-    async def fake_open(tunnel_url: str, url_path: str, headers: dict[str, str]):
-        calls.append((tunnel_url, url_path))
-        return _Client(), _Upstream()
-
-    monkeypatch.setattr(media, "_open_upstream", fake_open)
-
-    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_old"})
-
-    assert response.status_code == 200
-    assert response.content == b"ID3"
-    assert calls == [(tunnel, f"/stream/{canonical}")]

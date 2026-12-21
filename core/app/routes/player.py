@@ -1,8 +1,7 @@
 """Полный трек: `/api/play` (карточка) и `/api/stream/{track_id}` (звук).
 
-Порядок выдачи — как в архитектуре: узел-держатель файла (ПК) → серверный
-источник → честная ошибка. Клиент не выбирает: он просит трек, сервер сам
-знает, у кого файл и жив ли источник.
+Звук отдаёт серверный источник → честная ошибка, если его нет. Клиент не
+выбирает: он просит трек, сервер сам знает, жив ли источник.
 
 Серверный источник — `sources.resolve`: он синхронный и держит `threading.Lock`
 (на 1 vCPU одновременно ищется один трек), поэтому вызывается только через
@@ -31,7 +30,6 @@ from ..db import connect
 from ..subsonic import SubsonicError, current_user
 from ..tracks import TrackCard, ensure_track, resolve_track_id
 from ..users import Principal
-from . import media
 
 router = APIRouter()
 
@@ -45,15 +43,15 @@ MAX_REDIRECTS = 3
 STALE_STATUSES = frozenset({403, 404, 410})
 # Редиректы, которые проходим сами, проверяя каждый хост.
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-# Коды `media`, которые означают «ПК сейчас не отдаст»: файла нет, он у чужого
-# закрытого узла, или туннель не поднялся. Всё это повод идти в интернет.
-NO_PEER_CODES = frozenset({0, 50, 70})
-PASS_THROUGH = media.PASS_THROUGH_HEADERS
-# Сколько ждём ПК, прежде чем идти в интернет. Туннель может быть мёртвым, но
-# «висит» он минутами: телефон не должен всё это время смотреть на «ищу трек…».
-# Читать поток этот лимит не ограничивает — только попытку начать.
-# Значение одно на сервер: `/rest/stream` берёт его же (`media.PEER_TIMEOUT`).
-PEER_TIMEOUT = media.PEER_TIMEOUT
+# Заголовки ответа источника, которые клиенту можно показать как есть.
+PASS_THROUGH_HEADERS = (
+    "content-type",
+    "content-length",
+    "content-range",
+    "accept-ranges",
+    "etag",
+    "last-modified",
+)
 
 # Сколько верим конечному адресу CDN. HitMo срока не даёт вовсе, а CDN меняет
 # подпись в адресе: полчаса — осторожная середина. Ответ 403 снимает запись
@@ -198,8 +196,8 @@ def warm_tracks(settings, cards) -> int:
 def play(request: Request, card: TrackCard, user: Principal = Depends(current_user)) -> object:
     """Заводит карточку в каталог и говорит, где взять звук.
 
-    Лайк и задание на скачивание здесь не появляются: «играть» и «сохранить» —
-    разные намерения, и прослушивание не должно наполнять библиотеку.
+    Лайк здесь не появляется: «играть» и «сохранить» — разные намерения, и
+    прослушивание не должно наполнять библиотеку.
     """
     with connect(request.app.state.settings.db_path) as conn:
         track = ensure_track(conn, card)
@@ -355,7 +353,7 @@ def _stream_response(upstream) -> StreamingResponse:
         finally:
             await upstream.aclose()
 
-    passthrough = {key: upstream.headers[key] for key in PASS_THROUGH if key in upstream.headers}
+    passthrough = {key: upstream.headers[key] for key in PASS_THROUGH_HEADERS if key in upstream.headers}
     return StreamingResponse(
         body(),
         status_code=upstream.status_code,
@@ -451,23 +449,7 @@ async def _play_from_source(request: Request, track: str, *, redirect: bool = Fa
 async def stream(
     request: Request, track_id: str, user: Principal = Depends(current_user)
 ) -> object:
-    """Звук трека: сначала ПК-держатель, потом серверный источник.
-
-    ПК отдаёт через свой туннель (`media._proxy`), и тогда сервер вообще ничего
-    не ищет. Если держателя нет или туннель не поднялся — идём за источником.
-    """
-    try:
-        return await asyncio.wait_for(
-            media._proxy(request, track_id, "stream", user), timeout=PEER_TIMEOUT
-        )
-    except TimeoutError:
-        # Туннель не ответил за отведённое время: ПК для нас сейчас выключен.
-        log.debug("трек %s: ПК не ответил за %.1f с, берём серверный источник", track_id, PEER_TIMEOUT)
-    except SubsonicError as exc:
-        if exc.code not in NO_PEER_CODES:
-            raise
-        log.debug("трек %s: ПК не отдаёт (%s), берём серверный источник", track_id, exc.code)
-
+    """Звук трека из серверного источника."""
     return await _play_from_source(request, track_id)
 
 

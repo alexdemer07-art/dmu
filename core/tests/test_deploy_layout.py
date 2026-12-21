@@ -1,10 +1,8 @@
 """Раскладка деплоя: что должно приехать на VPS, чтобы HitMo работал.
 
-На сервере нет каталога `worker/` целиком — копируется только `worker/hitmo.py`.
-Раньше его не копировали вообще, `from worker import hitmo` падал, и кириллица
-молча уезжала на YouTube. Здесь проверяется не список строк, а собранная
-раскладка: копируем её во временный каталог и импортируем ровно так, как это
-сделает процесс на VPS.
+Разбор HitMo живёт в `core/app/hitmo.py` и приезжает вместе с `app/`.
+Здесь проверяется не список строк, а собранная раскладка: копируем её во
+временный каталог и импортируем ровно так, как это сделает процесс на VPS.
 """
 
 from __future__ import annotations
@@ -25,7 +23,7 @@ import importlib
 
 from app import sources
 
-hitmo = importlib.import_module("worker.hitmo")
+hitmo = importlib.import_module("app.hitmo")
 assert hitmo.parse_search("<html></html>") == []
 assert callable(hitmo.search)
 print("hitmo-ok")
@@ -63,7 +61,7 @@ def run_probe(root: Path) -> subprocess.CompletedProcess:
 
 
 def test_layout_ships_hitmo(tmp_path):
-    """Собранная раскладка поднимает `app.sources` и `worker.hitmo` вместе."""
+    """Собранная раскладка поднимает `app.sources` и `app.hitmo` вместе."""
     root = build(tmp_path / "server")
 
     result = run_probe(root)
@@ -73,13 +71,14 @@ def test_layout_ships_hitmo(tmp_path):
 
 
 def test_without_hitmo_the_probe_fails(tmp_path):
-    """Без `worker/hitmo.py` проба обязана падать — иначе тест ничего не доказывает."""
-    root = build(tmp_path / "server", skip=("worker/hitmo.py",))
+    """Без `app/hitmo.py` проба обязана падать — иначе тест ничего не доказывает."""
+    root = build(tmp_path / "server")
+    (root / "app" / "hitmo.py").unlink()
 
     result = run_probe(root)
 
     assert result.returncode != 0
-    assert "worker" in (result.stderr or "")
+    assert "hitmo" in (result.stderr or "")
 
 
 def test_layout_covers_every_server_import(tmp_path):

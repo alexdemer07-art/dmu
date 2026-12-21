@@ -125,7 +125,7 @@ def test_web_ui_is_served(client):
     assert "/rest/ping.view" not in response.text  # это уже страница, а не JSON-визитка
 
 
-def test_want_creates_like_and_job(client):
+def test_import_creates_like_for_library(client):
     payload = {
         "id": "3135556",
         "title": "Harder, Better, Faster, Stronger",
@@ -137,22 +137,23 @@ def test_want_creates_like_and_job(client):
         "cover": "https://x/cover.jpg",
         "preview": "https://x/preview.mp3",
     }
-    created = client.post("/api/want", params=params(), json=payload).json()
-    assert created["liked"] is True
-    assert created["track_id"] == "tr_3135556"
+    created = client.post("/api/import/commit", params=params(), json={"tracks": [payload]}).json()
+    assert created["status"] == "ok"
+    assert created["added"] == 1
+    assert created["queued"] == 0
 
     likes = client.get("/api/likes", params=params()).json()["tracks"]
     assert len(likes) == 1
     assert likes[0]["artist"] == "Daft Punk"
-    assert likes[0]["state"] == "pending"
+    assert likes[0]["state"] == "queued"
     assert likes[0]["preview"] == "https://x/preview.mp3"
 
-    # Повторный лайк не должен плодить дубли задач.
-    client.post("/api/want", params=params(), json=payload)
+    # Повторный импорт не должен плодить дубли лайков.
+    client.post("/api/import/commit", params=params(), json={"tracks": [payload]})
     with connect(client.app.state.settings.db_path) as conn:
-        jobs = conn.execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"]
-    assert jobs == 1
+        likes_count = conn.execute("SELECT COUNT(*) AS n FROM likes").fetchone()["n"]
+    assert likes_count == 1
 
-    removed = client.delete("/api/want/tr_3135556", params=params()).json()
-    assert removed["liked"] is False
+    removed = client.get("/rest/unstar.view", params={**params(), "id": "tr_3135556"})
+    assert removed.json()["subsonic-response"]["status"] == "ok"
     assert client.get("/api/likes", params=params()).json()["tracks"] == []

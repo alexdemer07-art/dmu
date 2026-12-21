@@ -1,10 +1,9 @@
 """Карточка трека из каталога → строки в `artists`, `albums`, `tracks`, `sources`.
 
-Карточка приходит от каталога (Deezer/Last.fm) и нужна двум разным действиям:
-«лайкнуть» (`/api/want`, ставит лайк и задание воркеру) и «играть» (`/api/play`,
-не ставит ни того, ни другого). Сам каталог в обоих случаях одинаковый, поэтому
-он вынесен сюда: расхождение в id между лайком и воспроизведением означало бы
-два разных трека на одну песню.
+Карточка приходит от каталога (Deezer/Last.fm) и нужна разным действиям:
+«лайкнуть» (`/rest/star`, импорт) и «играть» (`/api/play`). Сам каталог в обоих
+случаях одинаковый, поэтому он вынесен сюда: расхождение в id между лайком и
+воспроизведением означало бы два разных трека на одну песню.
 """
 
 from __future__ import annotations
@@ -70,21 +69,6 @@ def resolve_track_id(conn: sqlite3.Connection, track_id: str) -> str:
     return current
 
 
-def has_file(conn: sqlite3.Connection, track_id: str) -> bool:
-    """Есть ли у трека уже скачанный файл (blob или заполненные поля файла)."""
-    row = conn.execute(
-        "SELECT size, suffix, content_type FROM tracks WHERE id = ?", (track_id,)
-    ).fetchone()
-    if row is not None and (row["size"] or row["suffix"] or row["content_type"]):
-        return True
-    return (
-        conn.execute(
-            "SELECT 1 FROM track_blobs WHERE track_id = ? LIMIT 1", (track_id,)
-        ).fetchone()
-        is not None
-    )
-
-
 def _store_key(
     conn: sqlite3.Connection, track: str, artist_key: str, title_key: str
 ) -> None:
@@ -110,7 +94,6 @@ def _track_links(conn: sqlite3.Connection, track_ids: list[str]) -> dict[str, in
         "playlist_items",
         "sources",
         "source_streams",
-        "track_blobs",
         "track_sources",
         "track_genres",
     ):
@@ -121,14 +104,6 @@ def _track_links(conn: sqlite3.Connection, track_ids: list[str]) -> dict[str, in
         ):
             if row["track_id"] in counts:
                 counts[row["track_id"]] += int(row["n"])
-    for row in conn.execute(
-        f"SELECT json_extract(payload, '$.track_id') AS track_id, COUNT(*) AS n "
-        f"FROM jobs WHERE json_valid(payload) "
-        f"AND json_extract(payload, '$.track_id') IN ({marks}) GROUP BY 1",
-        track_ids,
-    ):
-        if row["track_id"] in counts:
-            counts[row["track_id"]] += int(row["n"])
     return counts
 
 
@@ -137,8 +112,7 @@ def _find_canonical(
 ) -> str | None:
     """Совместимый существующий трек по ключу и окну длительности, если есть."""
     rows = conn.execute(
-        "SELECT t.id, t.duration, t.created_at, t.size, t.suffix, t.content_type, "
-        "(SELECT COUNT(*) FROM track_blobs tb WHERE tb.track_id = t.id) AS blobs "
+        "SELECT t.id, t.duration, t.created_at "
         "FROM track_keys k JOIN tracks t ON t.id = k.track_id "
         "WHERE k.artist_key = ? AND k.title_key = ?",
         (artist_key, title_key),
@@ -153,9 +127,6 @@ def _find_canonical(
         {
             "track_id": row["id"],
             "links": links.get(row["id"], 0),
-            "has_file": bool(
-                row["blobs"] or row["size"] or row["suffix"] or row["content_type"]
-            ),
             "created_at": row["created_at"],
         }
         for row in compatible
@@ -169,10 +140,8 @@ def ensure_track(conn: sqlite3.Connection, card: TrackCard) -> str:
 
     Если карточка из другого издания уже есть в каталоге (другой Deezer-id,
     та же песня в окне длительности), новая строка не создаётся: возвращается
-    id существующего канона. Лайк и задание воркеру здесь не появляются: это
-    отдельные действия со своими правилами (`/api/want`). Иначе обычное
-    прослушивание ставило бы лайк и отправляло ПК качать файл, которого
-    человек не просил.
+    id существующего канона. Лайк здесь не появляется: это отдельное действие
+    (`/rest/star`, импорт). Иначе обычное прослушивание наполняло бы библиотеку.
     """
     track = track_id(card)
     artist_key, title_key = matching.track_key(card.artist, card.title)
@@ -269,7 +238,6 @@ __all__ = [
     "ensure_track",
     "ensure_artist",
     "ensure_album",
-    "has_file",
     "prefixed",
     "resolve_track_id",
     "track_id",

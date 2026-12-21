@@ -142,20 +142,6 @@ CREATE TABLE IF NOT EXISTS devices (
     policy      TEXT
 );
 
--- Очередь задач для ПК-воркера: скачать, перетегировать, посчитать вектор.
-CREATE TABLE IF NOT EXISTS jobs (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    kind       TEXT NOT NULL,
-    payload    TEXT NOT NULL,
-    state      TEXT NOT NULL DEFAULT 'pending',
-    attempts   INTEGER NOT NULL DEFAULT 0,
-    lease_until TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state);
-
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -168,66 +154,6 @@ CREATE TABLE IF NOT EXISTS catalog_cache (
     fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- Распределённая сеть. Идентичность файла — sha256, а не название трека:
--- у одного трека может быть несколько файлов (качества, версии).
-CREATE TABLE IF NOT EXISTS blobs (
-    hash       TEXT PRIMARY KEY,
-    size       INTEGER,
-    suffix     TEXT,
-    duration   INTEGER,
-    bitrate    INTEGER,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE TABLE IF NOT EXISTS track_blobs (
-    track_id    TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-    hash        TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
-    is_verified INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (track_id, hash)
-);
-
--- Узел сети принадлежит пользователю: shared-библиотеки между людьми не смешиваем.
-CREATE TABLE IF NOT EXISTS peers (
-    id           TEXT PRIMARY KEY,
-    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name         TEXT,
-    endpoint     TEXT,
-    secret_hash  TEXT,
-    -- Кому раздаём файлы: users — всем пользователям сервиса (по умолчанию),
-    -- all — вообще всем, liked — только лайкнутое, none — не раздаёт.
-    share_scope  TEXT NOT NULL DEFAULT 'users',
-    -- Прямой доступ к узлу, когда P2P не пробился (этап 3).
-    tunnel_url   TEXT,
-    tunnel_port  INTEGER,
-    last_seen    TEXT,
-    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE TABLE IF NOT EXISTS peer_blobs (
-    peer_id  TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
-    hash     TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
-    -- Путь внутри библиотеки узла: нужен только ему, сервер его не использует.
-    path     TEXT,
-    added_at TEXT NOT NULL DEFAULT (datetime('now')),
-    last_seen TEXT,
-    PRIMARY KEY (peer_id, hash)
-);
-CREATE INDEX IF NOT EXISTS idx_peer_blobs_hash ON peer_blobs(hash);
-
--- Сигналинг WebRTC: сервер только передаёт offer/answer/ice между узлами.
--- Медиа идёт напрямую пир→пир, поэтому SDP здесь живёт секунды и чистится по TTL.
-CREATE TABLE IF NOT EXISTS rtc_signals (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id   TEXT NOT NULL,
-    from_peer    TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
-    to_peer      TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,
-    kind         TEXT NOT NULL,
-    payload      TEXT NOT NULL,
-    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    delivered_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_rtc_inbox ON rtc_signals(to_peer, delivered_at, id);
-CREATE INDEX IF NOT EXISTS idx_rtc_created ON rtc_signals(created_at);
 """
 
 # Инвайты: открытой регистрации нет, попасть в сервис можно только по ссылке
@@ -460,7 +386,7 @@ _TRACK_GENRE_TABLES = "".join(
 
 SCHEMA = SCHEMA + "\n" + _TRACK_GENRE_TABLES
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -1309,15 +1235,17 @@ def _merge_cluster(
     _merge_playlists(conn, cluster_ids, canonical_id)
     _merge_sources(conn, dups, canonical_id)
     _merge_streams(conn, dups, canonical_id)
-    _merge_blobs(conn, dups, canonical_id)
+    if _table_exists(conn, "track_blobs"):
+        _merge_blobs(conn, dups, canonical_id)
     _merge_track_meta(conn, dups, canonical_id)
-    _merge_jobs(
-        conn,
-        jobs,
-        cluster_ids,
-        canonical_id,
-        canonical_has_file=bool(files.get(canonical_id, False)),
-    )
+    if _table_exists(conn, "jobs"):
+        _merge_jobs(
+            conn,
+            jobs,
+            cluster_ids,
+            canonical_id,
+            canonical_has_file=bool(files.get(canonical_id, False)),
+        )
 
     _fill_canonical_metadata(conn, canonical, dups_rows)
     for dup_id in dups:
@@ -1379,19 +1307,20 @@ def _merge_duplicate_tracks(conn: sqlite3.Connection) -> None:
         "track_sources",
         "track_genres",
     ):
-        # Таблиц v13 ещё нет, когда v12 едет по старой базе.
+        # Таблиц v13 нет, когда v12 едет по старой базе; legacy-таблицы v14
+        # могли быть уже удалены при повторном прогоне по свежей схеме.
         if not _table_exists(conn, table):
             continue
         for track_id, count in _table_counts(conn, table).items():
             if track_id in links:
                 links[track_id] += count
-    jobs = _load_jobs(conn)
+    jobs = _load_jobs(conn) if _table_exists(conn, "jobs") else []
     for job in jobs:
         track_id = job["track_id"]
         if isinstance(track_id, str) and track_id in links:
             links[track_id] += 1
 
-    blob_counts = _table_counts(conn, "track_blobs")
+    blob_counts = _table_counts(conn, "track_blobs") if _table_exists(conn, "track_blobs") else {}
     files = {
         track["id"]: bool(
             blob_counts.get(track["id"])
@@ -1492,6 +1421,17 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     # v12 → v13: per-track метаданные источников и жанры + очередь фонового
     # обогащения. Только новые таблицы, данные не трогаем.
     13: list(_TRACK_GENRE_TABLE_STATEMENTS),
+    # v13 → v14: P2P/WebRTC/ПК-воркер удалены из продукта. Таблицы сети и
+    # очереди заданий больше не используются: удаляем их вместе с содержимым.
+    # Лайки, история, плейлисты и жанры живут в других таблицах и не задеты.
+    14: [
+        "DROP TABLE IF EXISTS rtc_signals",
+        "DROP TABLE IF EXISTS peer_blobs",
+        "DROP TABLE IF EXISTS peers",
+        "DROP TABLE IF EXISTS jobs",
+        "DROP TABLE IF EXISTS track_blobs",
+        "DROP TABLE IF EXISTS blobs",
+    ],
 }
 
 

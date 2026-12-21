@@ -329,7 +329,10 @@ def test_each_user_has_own_likes_and_history(client, settings, secret_key):
     assert len(client.get("/api/likes", params=params(user="bob", password="bob-pass")).json()["tracks"]) == 1
 
     # И снятие лайка не трогает чужой.
-    client.delete(f"/api/want/{track_id}", params=params(user="bob", password="bob-pass"))
+    client.get(
+        "/rest/unstar.view",
+        params={**params(user="bob", password="bob-pass"), "id": track_id},
+    )
     with connect(settings.db_path) as conn:
         left = {
             row["user_id"]
@@ -347,18 +350,19 @@ def test_each_user_has_own_likes_and_history(client, settings, secret_key):
     assert (len(bob_starred), len(alice_starred)) == (0, 1)
 
 
-def test_want_writes_like_and_job_for_that_user(client, settings):
+def test_import_writes_like_for_that_user(client, settings):
     payload = {"id": "42", "title": "Романс", "artist": "Сплин", "album": "Гранатовый"}
-    created = client.post("/api/want", params=params(), json=payload).json()
+    response = client.post(
+        "/api/import/commit", params=params(), json={"tracks": [payload]}
+    ).json()
+    assert response["status"] == "ok"
 
     with connect(settings.db_path) as conn:
         like = conn.execute(
-            "SELECT user_id FROM likes WHERE track_id = ?", (created["track_id"],)
+            "SELECT user_id FROM likes WHERE track_id = 'tr_42'"
         ).fetchone()
-        job = conn.execute("SELECT user_id FROM jobs WHERE kind = 'download'").fetchone()
 
     assert like["user_id"] == OWNER_ID
-    assert job["user_id"] == OWNER_ID
 
 
 def test_api_token_acts_as_owner(tmp_path, secret_key):
@@ -368,10 +372,10 @@ def test_api_token_acts_as_owner(tmp_path, secret_key):
 
     payload = {"id": "43", "title": "Выхода нет", "artist": "Сплин"}
     response = client.post(
-        "/api/want",
-        params={"v": "1.15.0", "c": "worker", "f": "json"},
+        "/api/import/commit",
+        params={"v": "1.15.0", "c": "test", "f": "json"},
         headers={"authorization": f"Bearer {API_TOKEN}"},
-        json=payload,
+        json={"tracks": [payload]},
     )
     assert response.json()["status"] == "ok"
 
@@ -388,7 +392,7 @@ def test_wrong_api_token_rejected(tmp_path, secret_key):
 
     response = client.get(
         "/api/likes",
-        params={"v": "1.15.0", "c": "worker", "f": "json"},
+        params={"v": "1.15.0", "c": "test", "f": "json"},
         headers={"authorization": "Bearer not-the-token"},
     )
     assert code(response) == 40
@@ -404,7 +408,7 @@ def test_api_token_does_not_revive_disabled_owner(tmp_path, secret_key):
 
     response = client.get(
         "/api/likes",
-        params={"v": "1.15.0", "c": "worker", "f": "json"},
+        params={"v": "1.15.0", "c": "test", "f": "json"},
         headers={"authorization": f"Bearer {API_TOKEN}"},
     )
 
