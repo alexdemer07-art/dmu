@@ -304,6 +304,8 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
     val q = state.query.trim()
     val fabExpanded = remember { mutableStateOf(true) }
     val strings = LocalStrings.current
+    // У каждой вкладки своя прокрутка: при переходе кнопка снова развёрнута.
+    LaunchedEffect(state.tab) { fabExpanded.value = true }
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
@@ -377,7 +379,7 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                     SyncFabExpansion(listState, fabExpanded)
                     var newPlaylistDialog by remember { mutableStateOf(false) }
                     val offline by vm.offlineMode.collectAsStateWithLifecycle()
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
                         // Sabit ilk satır: yeni liste oluştur (arama filtresinden bağımsız;
                         // liste boşken de CTA görevi görür). Offline'da devre dışı.
                         item(key = "new-playlist", contentType = "new-playlist") {
@@ -486,7 +488,7 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                                 columns = CappedGridCells(LocalCoverTarget.current),
                                 state = gridState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
+                                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
@@ -502,7 +504,7 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                         } else {
                             val listState = rememberLazyListState()
                             SyncFabExpansion(listState, fabExpanded)
-                            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
                                 items(items.size, key = { items[it].id }, contentType = { "album-row" }) { i ->
                                     val album = items[i]
                                     Row(
@@ -534,7 +536,7 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                     val items = remember(state.artists, q) { state.artists.filter { q.isEmpty() || it.name.contains(q, true) } }
                     val listState = rememberLazyListState()
                     SyncFabExpansion(listState, fabExpanded)
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
                         items(items.size, key = { items[it].id }, contentType = { "artist" }) { i ->
                             val artist = items[i]
                             Row(
@@ -566,7 +568,7 @@ fun LibraryScreen(navController: NavController, vm: LibraryViewModel = container
                     val onDevice = remember(downloads) { downloads.map { it.id }.toHashSet() }
                     val listState = rememberLazyListState()
                     SyncFabExpansion(listState, fabExpanded)
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
                         val active = activeDownload
                         if (active != null) {
                             item(key = "active-download") {

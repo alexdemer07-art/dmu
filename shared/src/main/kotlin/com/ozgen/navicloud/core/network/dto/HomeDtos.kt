@@ -19,4 +19,5 @@ data class HomeShelfDto(
     val genre: String? = null,
     val title: String = "",
     val songs: List<SongDto> = emptyList(),
+    val subgenres: List<String> = emptyList(),
 )

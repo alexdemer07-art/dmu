@@ -125,6 +125,11 @@ class DesktopLyricsSettings : com.ozgen.navicloud.data.LyricsSettings {
     override val internetLyricsEnabled: Flow<Boolean> = DesktopPrefs.internetLyricsFlow
 }
 
+/** Пилот per-track жанров в персональной волне. */
+class DesktopWaveGenresSettings : com.ozgen.navicloud.data.WaveGenresSettings {
+    override val trackGenresEnabled: Flow<Boolean> = DesktopPrefs.trackGenresFlow
+}
+
 /** Masaüstünde indirme MVP'de yok — boş ama zararsız implementasyon. */
 class NoDownloads : DownloadsPort {
     override val downloadedIds: Flow<List<String>> = MutableStateFlow(emptyList())

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -59,6 +58,7 @@ import com.ozgen.navicloud.ui.components.AmbientBackdrop
 import com.ozgen.navicloud.ui.components.CollectionActionRow
 import com.ozgen.navicloud.ui.components.CollectionOverflowMenu
 import com.ozgen.navicloud.ui.components.DownloadState
+import com.ozgen.navicloud.ui.components.NaviRefreshBox
 import com.ozgen.navicloud.ui.components.formatDurationLong
 import com.ozgen.navicloud.ui.components.PlaylistCoverMosaic
 import com.ozgen.navicloud.ui.components.PlaylistNameDialog
@@ -409,6 +409,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, vm: Playlis
                             downloadState = downloadState,
                             onRename = if (canEdit) ({ renameDialog = true }) else null,
                             onDelete = if (canEdit) ({ deleteConfirm = true }) else null,
+                            onRefresh = { vm.refresh() },
                             playbackEnabled = rows.isNotEmpty(),
                         )
                     }
@@ -582,12 +583,17 @@ fun PlaylistScreen(navController: NavController, playlistId: String, vm: Playlis
                     }
                 }
             }
+            NaviRefreshBox(
+                isRefreshing = state.refreshing,
+                onRefresh = { vm.refresh() },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 700.dp
                 Box(Modifier.fillMaxSize()) {
                     AmbientBackdrop(detail.songs.firstOrNull()?.coverArt)
                     if (wide) {
-                        Row(Modifier.fillMaxSize().statusBarsPadding()) {
+                        Row(Modifier.fillMaxSize()) {
                             Column(
                                 Modifier
                                     .width(380.dp)
@@ -608,7 +614,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, vm: Playlis
                     } else {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize().statusBarsPadding(),
+                            modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 24.dp),
                         ) {
                             item(key = "top-bar", contentType = "header") { topBar() }
@@ -617,6 +623,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, vm: Playlis
                         }
                     }
                 }
+            }
             }
 
             if (renameDialog) {

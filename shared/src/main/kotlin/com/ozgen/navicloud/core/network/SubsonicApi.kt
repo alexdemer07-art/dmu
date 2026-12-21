@@ -146,6 +146,10 @@ interface SubsonicApi {
         @Query("seed") seedArtistId: String? = null,
         @Query("seed_track") seedTrackId: String? = null,
         @Query("exclude") exclude: String? = null,
+        @Query("station") station: String? = null,
+        @Query("genre") genre: String? = null,
+        @Query("subgenre") subgenre: String? = null,
+        @Query("track_genres") trackGenres: String? = null,
     ): SubsonicEnvelope
 
     /** DMU extension: pre-resolve the sources of the next tracks so transitions are instant. */

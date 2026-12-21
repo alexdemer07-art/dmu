@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -187,6 +186,7 @@ fun AlbumScreen(navController: NavController, albumId: String, vm: AlbumViewMode
                             onAddToQueue = { vm.player.addToQueue(detail.songs) },
                             onRemoveDownload = { vm.removeDownloads() },
                             downloadState = downloadState,
+                            onRefresh = { vm.refresh() },
                             playbackEnabled = detail.songs.isNotEmpty(),
                         )
                     }
@@ -276,12 +276,17 @@ fun AlbumScreen(navController: NavController, albumId: String, vm: AlbumViewMode
                     )
                 }
             }
+            NaviRefreshBox(
+                isRefreshing = state.refreshing,
+                onRefresh = { vm.refresh() },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 700.dp
                 Box(Modifier.fillMaxSize()) {
                     AmbientBackdrop(detail.album.coverArt)
                     if (wide) {
-                        Row(Modifier.fillMaxSize().statusBarsPadding()) {
+                        Row(Modifier.fillMaxSize()) {
                             Column(
                                 Modifier
                                     .width(380.dp)
@@ -300,7 +305,7 @@ fun AlbumScreen(navController: NavController, albumId: String, vm: AlbumViewMode
                         }
                     } else {
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize().statusBarsPadding(),
+                            modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 24.dp),
                         ) {
                             item { topBar() }
@@ -309,6 +314,7 @@ fun AlbumScreen(navController: NavController, albumId: String, vm: AlbumViewMode
                         }
                     }
                 }
+            }
             }
         }
     }

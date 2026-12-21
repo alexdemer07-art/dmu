@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -162,6 +163,7 @@ fun CollectionOverflowMenu(
     modifier: Modifier = Modifier,
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onRefresh: (() -> Unit)? = null,
     playbackEnabled: Boolean = true,
 ) {
     val strings = LocalStrings.current
@@ -176,6 +178,13 @@ fun CollectionOverflowMenu(
             )
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            if (onRefresh != null) {
+                DropdownMenuItem(
+                    text = { Text(strings.commonRefresh) },
+                    leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
+                    onClick = { menuOpen = false; onRefresh() },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(strings.commonPlayNext) },
                 leadingIcon = { Icon(Icons.Rounded.PlaylistPlay, null) },

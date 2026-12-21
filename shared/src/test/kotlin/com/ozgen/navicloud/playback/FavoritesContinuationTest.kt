@@ -25,6 +25,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -73,6 +74,23 @@ class FavoritesContinuationTest {
         )
         assertEquals(listOf("tr_1", "tr_2"), loop.map { it.id })
         assertTrue(harness.requests.none { it.url.encodedPath == "/rest/getRandomSongs" })
+    }
+
+    @Test
+    fun `wave continuation keeps genre and subgenre in the next chunk request`() = runBlocking {
+        val response =
+            """{"subsonic-response":{"status":"ok","wave":{"song":[{"id":"tr_9","title":"Nine"}],""" +
+                """"seed":{"mode":"subgenre","tags":["Deep House"]}}}}"""
+        val harness = Harness(starredResponse = response, offline = false)
+        val out = harness.queue.fetchContinuation(
+            PlaybackContext.Wave(subgenre = "Deep House"), 50, listOf("tr_1"),
+        )
+        assertEquals(listOf("tr_9"), out.map { it.id })
+        val request = harness.requests.single()
+        assertEquals("/rest/wave", request.url.encodedPath)
+        assertEquals("Deep House", request.url.queryParameter("subgenre"))
+        assertNull(request.url.queryParameter("genre"))
+        assertEquals("tr_1", request.url.queryParameter("exclude"))
     }
 
     @Test

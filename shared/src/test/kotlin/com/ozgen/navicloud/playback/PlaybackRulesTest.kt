@@ -17,6 +17,7 @@ class PlaybackRulesTest {
     fun `wave turns autoplay on even when it was off`() {
         assertTrue(endlessAfterPlay(false, PlaybackContext.Wave("1")))
         assertTrue(endlessAfterPlay(false, PlaybackContext.Wave(null)))
+        assertTrue(endlessAfterPlay(false, PlaybackContext.Wave(station = "work")))
     }
 
     @Test
@@ -81,6 +82,24 @@ class PlaybackRulesTest {
                 PlaybackContext.Album("a1", "ar1"), hasCurrentTrack = true, isPlaying = false, isBuffering = false,
             ),
         )
+    }
+
+    @Test
+    fun `station is endless but does not hijack the wave tab`() {
+        val station = PlaybackContext.Wave(station = "work")
+        assertFalse(shouldExpandPlayerOnWaveEntry(station, hasCurrentTrack = true))
+        assertFalse(
+            shouldResumePausedWaveOnEntry(
+                station, hasCurrentTrack = true, isPlaying = false, isBuffering = false,
+            ),
+        )
+        assertTrue(
+            shouldAutoStartWave(
+                loaded = true, hasSongs = true, autoStarted = false,
+                currentContext = station, hasCurrentTrack = true,
+            ),
+        )
+        assertEquals(station, station.continuationFor("ar_now"))
     }
 
     @Test

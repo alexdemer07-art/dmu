@@ -528,7 +528,8 @@ class Media3PlayerController @Inject constructor(
         val blocked = excludedSongIds.toSet()
         wavePolicy.purge(blocked)
         val existingIds = buildSet { repeat(count) { add(player.getMediaItemAt(it).mediaId) } }
-        val songs = wavePolicy.takeBuffer(existingIds).filterNot { it.id in blocked }
+        val allowExisting = (playbackContext as? PlaybackContext.Wave)?.station != null
+        val songs = wavePolicy.takeBuffer(existingIds, allowExisting).filterNot { it.id in blocked }
         if (songs.isEmpty()) {
             ensureWavePrefetch()
             return

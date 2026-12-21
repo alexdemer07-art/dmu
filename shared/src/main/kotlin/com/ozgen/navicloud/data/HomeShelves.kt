@@ -2,6 +2,19 @@ package com.ozgen.navicloud.data
 
 import com.ozgen.navicloud.core.model.HomeShelf
 import com.ozgen.navicloud.i18n.Strings
+import com.ozgen.navicloud.playback.PlaybackContext
+
+/**
+ * Контекст запуска полки: полка-станция (`mood:*`) играет бесконечной волной
+ * станции, остальные — обычной очередью.
+ */
+fun homeShelfPlaybackContext(shelf: HomeShelf): PlaybackContext = when {
+    shelf.key.startsWith("mood:") ->
+        PlaybackContext.Wave(station = shelf.key.removePrefix("mood:"))
+    shelf.genre != null || shelf.key.startsWith("genre:") ->
+        PlaybackContext.Wave(genre = shelf.genre ?: shelf.key.removePrefix("genre:"))
+    else -> PlaybackContext.AllSongs
+}
 
 /**
  * Заголовок полки Главной: известные ключи локализуются на клиенте,
@@ -9,6 +22,7 @@ import com.ozgen.navicloud.i18n.Strings
  */
 fun homeShelfTitle(shelf: HomeShelf, strings: Strings): String = when (shelf.key) {
     "new_releases" -> strings.homeNewReleasesTitle
+    "mood:work" -> strings.homeMoodWorkTitle
     "chart:world" -> strings.homeChartWorld
     "chart:russia" -> strings.homeChartRussia
     else -> when (shelf.genre) {

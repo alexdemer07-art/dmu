@@ -30,9 +30,10 @@ fun stringsFor(language: AppLanguage): Strings = when (language.resolved()) {
     else -> EnStrings
 }
 
-// Kayıtlı tercih yoksa varsayılan İngilizce (SYSTEM değil) — uluslararası varsayılan.
+// Kayıtlı tercih yoksa sistem dili (SYSTEM): Rusça Windows/telefon Rusça açar,
+// geri kalan diller resolved() içinde İngilizceye düşer.
 fun appLanguageOf(name: String?): AppLanguage =
-    runCatching { AppLanguage.valueOf(name ?: "") }.getOrDefault(AppLanguage.ENGLISH)
+    runCatching { AppLanguage.valueOf(name ?: "") }.getOrDefault(AppLanguage.SYSTEM)
 
 /**
  * Compose dışı (toast, tepsi menüsü, pencere) kod için dil erişim noktası.

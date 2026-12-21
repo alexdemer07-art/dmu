@@ -71,10 +71,11 @@ object UpdateNotifier {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val s = com.ozgen.navicloud.i18n.I18n.strings
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Доступно обновление DMU ${remote.versionName}")
-            .setContentText("Нажми, чтобы открыть приложение и обновиться")
+            .setContentTitle(s.settingsUpdateAvailable(remote.versionName))
+            .setContentText(s.settingsUpdateAvailableDesc)
             .setAutoCancel(true)
             .setContentIntent(open)
             .build()
@@ -85,12 +86,13 @@ object UpdateNotifier {
     private fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        val s = com.ozgen.navicloud.i18n.I18n.strings
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "Обновления приложения",
+                s.updateChannel,
                 NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = "Новая версия DMU" },
+            ).apply { description = s.updateChannelDesc },
         )
     }
 }

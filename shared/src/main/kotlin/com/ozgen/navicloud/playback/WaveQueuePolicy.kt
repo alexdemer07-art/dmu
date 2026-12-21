@@ -23,8 +23,11 @@ fun mergeWaveChunk(
     existingIds: Set<String>,
     incoming: List<Song>,
     chunkSize: Int = WAVE_CHUNK_SIZE,
+    allowExisting: Boolean = false,
 ): List<Song> {
-    val seen = existingIds.toMutableSet()
+    // Станции при завороте по кругу разрешено повторять треки из старой части
+    // очереди; внутри одного куска дубли всё равно отбрасываются.
+    val seen = if (allowExisting) mutableSetOf() else existingIds.toMutableSet()
     val out = ArrayList<Song>(chunkSize)
     for (song in incoming) {
         if (out.size >= chunkSize) break
@@ -72,8 +75,8 @@ class WaveQueuePolicy(
         queueSize > 0 && currentIndex >= 0 && currentIndex >= queueSize - appendLead
 
     /** Забрать буфер для очереди, отбросив то, что уже успело туда попасть. */
-    fun takeBuffer(existingIds: Set<String>): List<Song> {
-        val ready = mergeWaveChunk(existingIds, buffer, chunkSize)
+    fun takeBuffer(existingIds: Set<String>, allowExisting: Boolean = false): List<Song> {
+        val ready = mergeWaveChunk(existingIds, buffer, chunkSize, allowExisting)
         buffer = emptyList()
         return ready
     }
@@ -111,11 +114,12 @@ class WaveQueuePolicy(
         val capturedGeneration = generation
         val existingIds = queueIds.toSet()
         val exclude = waveExcludeWindow(queueIds, excludeLimit)
+        val allowExisting = wave.station != null
         inFlightGeneration = capturedGeneration
         try {
             val incoming = fetch(wave, exclude, chunkSize)
             if (capturedGeneration == generation) {
-                buffer = mergeWaveChunk(existingIds, incoming, chunkSize)
+                buffer = mergeWaveChunk(existingIds, incoming, chunkSize, allowExisting)
             }
         } catch (e: CancellationException) {
             throw e

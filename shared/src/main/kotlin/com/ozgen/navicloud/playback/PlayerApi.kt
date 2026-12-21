@@ -35,6 +35,12 @@ sealed interface PlaybackContext {
     @Serializable data class Wave(
         val seedArtistId: String? = null,
         val seedTrackId: String? = null,
+        /** Тематическая станция («work» — «Музыка для работы»): бесконечная, без семян. */
+        val station: String? = null,
+        /** Явная волна по зонтику жанра из словаря Demer. */
+        val genre: String? = null,
+        /** Явная волна по листу-поджанру из словаря Demer. */
+        val subgenre: String? = null,
     ) : PlaybackContext
 }
 

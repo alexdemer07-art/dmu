@@ -128,7 +128,7 @@ fun MiniPlayerWindow(
             LaunchedEffect(track?.song?.id, track?.song?.starred) {
                 npVm.onSongChanged(track?.song?.id, track?.song?.starred ?: false)
             }
-            var vol by remember { mutableFloatStateOf(volume.volume.coerceIn(0f, 1f)) }
+            val vol by volume.state.collectAsState()
             var showVolume by remember { mutableStateOf(false) }
             var posMs by remember { mutableLongStateOf(0L) }
             var durMs by remember { mutableLongStateOf(0L) }
@@ -358,8 +358,7 @@ fun MiniPlayerWindow(
                             VerticalVolumeSlider(
                                 value = vol,
                                 onValueChange = { next ->
-                                    vol = next.coerceIn(0f, 1f)
-                                    volume.volume = vol
+                                    volume.volume = next.coerceIn(0f, 1f)
                                 },
                                 accent = accent,
                                 modifier = Modifier.width(24.dp).height(96.dp),

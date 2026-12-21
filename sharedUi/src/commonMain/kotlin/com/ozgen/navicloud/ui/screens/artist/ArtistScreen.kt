@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
@@ -218,7 +217,6 @@ fun ArtistScreen(navController: NavController, artistId: String, vm: ArtistViewM
                             IconButton(
                                 onClick = { navController.popBackStack() },
                                 modifier = Modifier
-                                    .statusBarsPadding()
                                     .padding(8.dp)
                                     .clip(CircleShape)
                                     .background(Color(0x66000000)),

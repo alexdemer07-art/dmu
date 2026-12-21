@@ -30,6 +30,11 @@ interface LyricsSettings {
     val internetLyricsEnabled: Flow<Boolean>
 }
 
+/** Пилот per-track жанров: персональная волна учитывает жанры конкретных треков. */
+interface WaveGenresSettings {
+    val trackGenresEnabled: Flow<Boolean>
+}
+
 data class CachedEntry(
     val key: String,
     val json: String,

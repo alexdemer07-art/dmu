@@ -52,11 +52,13 @@ data class SearchUiState(
     val query: String = "",
     val searching: Boolean = false,
     val result: SearchResult? = null,
+    val failed: Boolean = false,
 )
 
 private data class SearchUpdate(
     val searching: Boolean,
     val result: SearchResult?,
+    val failed: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -84,13 +86,23 @@ class SearchViewModel(
                             // Призрак виден сразу: ввод и пауза debounce — тоже поиск.
                             emit(SearchUpdate(searching = true, result = null))
                             delay(350)
-                            val found = runCatching { repo.search(q) }.getOrNull()
-                            emit(SearchUpdate(searching = false, result = found))
+                            val found = runCatching { repo.search(q) }
+                            emit(
+                                SearchUpdate(
+                                    searching = false,
+                                    result = found.getOrNull(),
+                                    failed = found.isFailure,
+                                )
+                            )
                         }
                     }
                 }
                 .collect { update ->
-                    _state.value = _state.value.copy(searching = update.searching, result = update.result)
+                    _state.value = _state.value.copy(
+                        searching = update.searching,
+                        result = update.result,
+                        failed = update.failed,
+                    )
                 }
         }
     }
@@ -111,6 +123,13 @@ class SearchViewModel(
 
     fun onQueryChange(q: String) {
         _state.value = _state.value.copy(query = q)
+        queryFlow.value = q
+    }
+
+    /** Повтор после ошибки сети: StateFlow не эмитит то же значение дважды. */
+    fun retry() {
+        val q = _state.value.query
+        queryFlow.value = ""
         queryFlow.value = q
     }
 }
@@ -149,8 +168,36 @@ fun SearchScreen(navController: NavController, vm: SearchViewModel = containerVi
         }
 
         if (result == null) {
-            // Recent searches when the query is empty
             val recents by vm.recentSearches.collectAsStateWithLifecycle()
+            val trimmed = state.query.trim()
+            if (trimmed.length == 1) {
+                Text(
+                    strings.searchMinQuery,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                return@Column
+            }
+            if (state.failed) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        strings.searchFailed,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    androidx.compose.material3.TextButton(onClick = { vm.retry() }) {
+                        Text(strings.commonRetry)
+                    }
+                }
+                return@Column
+            }
+            // Recent searches when the query is empty
             if (state.query.isBlank() && recents.isNotEmpty()) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
                     item(key = "recents-header") {

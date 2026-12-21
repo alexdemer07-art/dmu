@@ -39,6 +39,7 @@ import com.ozgen.navicloud.ui.theme.rememberAutoAccent
 import com.ozgen.navicloud.remote.rcServerId
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.io.File
@@ -96,6 +97,7 @@ fun main() {
 }
 
 private fun runApp() = application {
+    val volumeFlow = remember { kotlinx.coroutines.flow.MutableStateFlow(DesktopPrefs.volume / 100f) }
     val deps = remember {
         val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
         // Холодная сборка волны/главной может занять десятки секунд: дефолтный
@@ -126,7 +128,15 @@ private fun runApp() = application {
         val servers = DesktopServerSource(okHttp, json)
         val offline = DesktopOfflineSource()
         val downloads = DesktopDownloads(servers, okHttp)
-        val music = MusicRepository(servers, InMemoryApiCacheStore(), json, offline, okHttp, DesktopLyricsSettings())
+        val music = MusicRepository(
+            servers,
+            InMemoryApiCacheStore(),
+            json,
+            offline,
+            okHttp,
+            DesktopLyricsSettings(),
+            DesktopWaveGenresSettings(),
+        )
         val queueCore = com.ozgen.navicloud.playback.QueueCore(
             music, downloads, offline, FileQueueStateStore(), json,
         )
@@ -233,24 +243,45 @@ private fun runApp() = application {
                 remoteControl = rcManager,
                 language = DesktopPrefs.languageFlow,
                 likedDownloadsEnabled = DesktopPrefs.downloadLikedFlow,
+                welcomeSeen = DesktopPrefs.welcomeSeenFlow,
+                markWelcomeSeen = { DesktopPrefs.welcomeSeen = true },
                 // Ses/EQ efektleri: mpv af zinciri (lokal motora uygulanır)
                 audioEffects = DesktopAudioEffects(engine, json),
             ),
             // Ses slider'ı: hedef Remote iken UZAK cihazın sesini sürer (VOLUME cmd), değilse lokal mpv (RC-3)
             volume = object : com.ozgen.navicloud.ui.VolumeController {
+                override val state: kotlinx.coroutines.flow.StateFlow<Float> = volumeFlow
                 override var volume: Float
-                    get() = if (rcManager.isBusy()) rcManager.remoteVolume.value ?: 1f
+                    get() = if (rcManager.isBusy()) rcManager.remoteVolume.value ?: volumeFlow.value
                     else engine.volume / 100f
                     set(value) {
+                        val v = value.coerceIn(0f, 1f)
                         if (rcManager.isBusy()) {
-                            rcManager.setRemoteVolume(value)
+                            rcManager.setRemoteVolume(v)
                         } else {
-                            engine.volume = (value * 100).toInt()
-                            DesktopPrefs.volume = (value * 100).toInt()
+                            engine.volume = (v * 100).toInt()
+                            DesktopPrefs.volume = (v * 100).toInt()
                         }
+                        volumeFlow.value = v
                     }
             },
         )
+    }
+
+    // Главный плеер и мини-окно слушают один поток громкости: слайдеры не расходятся.
+    LaunchedEffect(deps) {
+        kotlinx.coroutines.coroutineScope {
+            launch {
+                deps.rcManager.remoteVolume.collect { v ->
+                    if (v != null && deps.rcManager.isBusy()) volumeFlow.value = v.coerceIn(0f, 1f)
+                }
+            }
+            launch {
+                deps.rcManager.target.collect {
+                    volumeFlow.value = deps.volume.volume.coerceIn(0f, 1f)
+                }
+            }
+        }
     }
 
     val player = deps.container.player
@@ -296,7 +327,13 @@ private fun runApp() = application {
     var trayHintShown by remember { mutableStateOf(false) }
     // Mini pencere durumu (konum + varyant) tek kaynaktan — motordan bağımsız
     val miniModel = remember { MiniWindowModel() }
-    val windowState = rememberWindowState(size = DpSize(1280.dp, 800.dp))
+    val savedWindowBounds = remember { DesktopPrefs.mainWindowBounds }
+    val windowState = rememberWindowState(
+        size = savedWindowBounds?.let { DpSize(it.width.dp, it.height.dp) } ?: DpSize(1280.dp, 800.dp),
+        position = savedWindowBounds?.let {
+            androidx.compose.ui.window.WindowPosition.Absolute(it.x.dp, it.y.dp)
+        } ?: androidx.compose.ui.window.WindowPosition.PlatformDefault,
+    )
     // Ana pencere AWT referansı (tek-instance "öne getir" için) — Window içeriğinde set edilir.
     var windowRef by remember { mutableStateOf<androidx.compose.ui.awt.ComposeWindow?>(null) }
 
@@ -466,6 +503,47 @@ private fun runApp() = application {
                     return@LaunchedEffect
                 }
                 kotlinx.coroutines.delay(100)
+            }
+        }
+        // Минимальный размер окна: иначе PlayerSheet на маленькой высоте
+        // обрезает контролы (а совсем крошечное окно может уронить раскладку).
+        LaunchedEffect(window) {
+            runCatching { window.minimumSize = java.awt.Dimension(800, 560) }
+            repeat(25) {
+                if (window.isDisplayable) {
+                    val rect = java.awt.Rectangle(window.x, window.y, window.width, window.height)
+                    val wa = MiniGeometry.workArea(MiniGeometry.screenForRect(rect))
+                    val target = MiniGeometry.clampToWorkArea(rect.x, rect.y, rect.width, rect.height, wa)
+                    if (target.x != window.x || target.y != window.y) {
+                        runCatching { window.setLocation(target.x, target.y) }
+                    }
+                    return@LaunchedEffect
+                }
+                kotlinx.coroutines.delay(100)
+            }
+        }
+        // Запоминаем размер/позицию главного окна (dp), чтобы следующий запуск
+        // открывался там же. Пишем только когда реально что-то изменилось.
+        val mainWindowDensity = androidx.compose.ui.platform.LocalDensity.current.density
+        LaunchedEffect(window) {
+            var last = ""
+            while (true) {
+                kotlinx.coroutines.delay(1000)
+                val w = window.width
+                val h = window.height
+                if (w > 0 && h > 0 && mainWindowDensity > 0f) {
+                    val bounds = MainWindowBounds(
+                        x = window.x / mainWindowDensity,
+                        y = window.y / mainWindowDensity,
+                        width = w / mainWindowDensity,
+                        height = h / mainWindowDensity,
+                    )
+                    val key = "${bounds.x},${bounds.y},${bounds.width},${bounds.height}"
+                    if (key != last) {
+                        last = key
+                        DesktopPrefs.mainWindowBounds = bounds
+                    }
+                }
             }
         }
         // Gizliyken tekrar gösterilince öne getir (tepsiden dönüş) + başka cihazın

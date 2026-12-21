@@ -38,6 +38,7 @@
   "homeWaveChartHint": {},
   "homeNewReleasesTitle": {},
   "homeEmpty": {},
+  "homeSubgenreEmpty": {},
   "homeChartWorld": {},
   "homeChartRussia": {},
   "homeGenrePop": {},
@@ -314,6 +315,8 @@
   "settingsPrefetchWifiOnlyDesc": {},
   "settingsInternetLyrics": {},
   "settingsInternetLyricsDesc": {},
+  "settingsTrackGenres": {},
+  "settingsTrackGenresDesc": {},
   "settingsLibrarySection": {},
   "settingsScanLibrary": {},
   "settingsScanScanning": {
@@ -565,5 +568,21 @@
   "welcomeBody": {},
   "welcomeImport": {},
   "welcomeSkip": {},
-  "importSettingsHint": {}
+  "importSettingsHint": {},
+  "homeMoodWorkTitle": {},
+  "searchMinQuery": {},
+  "searchFailed": {},
+  "updateBannerBody": {},
+  "updateBannerAction": {},
+  "dsettingsPickServerFirst": {},
+  "dsettingsUpdateInstalledOnly": {},
+  "dsettingsUpdateRestarting": {},
+  "dsettingsUpdateDownloading": {
+    "params": [
+      "version:String"
+    ]
+  },
+  "dsettingsDownloadsFolder": {},
+  "dsettingsChange": {},
+  "dsettingsCheck": {}
 }

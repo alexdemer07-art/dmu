@@ -32,7 +32,8 @@ fun shouldSkipAfterDislike(nowDisliked: Boolean): Boolean = nowDisliked
 fun shouldExpandPlayerOnWaveEntry(
     currentContext: PlaybackContext?,
     hasCurrentTrack: Boolean,
-): Boolean = hasCurrentTrack && currentContext is PlaybackContext.Wave
+): Boolean = hasCurrentTrack && currentContext is PlaybackContext.Wave &&
+    currentContext.station == null
 
 /** Волна уже в плеере, но поставлена на паузу — вход на вкладку продолжает её. */
 fun shouldResumePausedWaveOnEntry(
@@ -41,6 +42,7 @@ fun shouldResumePausedWaveOnEntry(
     isPlaying: Boolean,
     isBuffering: Boolean,
 ): Boolean = currentContext is PlaybackContext.Wave &&
+    currentContext.station == null &&
     hasCurrentTrack && !isPlaying && !isBuffering
 
 /** Контекст «радио артиста»: волна с сидом артиста, дозаправка держит тот же сид. */
@@ -59,7 +61,7 @@ fun shouldAutoStartWave(
     currentContext: PlaybackContext?,
     hasCurrentTrack: Boolean,
 ): Boolean = loaded && hasSongs && !autoStarted &&
-    !(currentContext is PlaybackContext.Wave && hasCurrentTrack)
+    !(currentContext is PlaybackContext.Wave && currentContext.station == null && hasCurrentTrack)
 
 /**
  * Track ids the server should pre-resolve for the next tracks in the queue.

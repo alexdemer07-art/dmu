@@ -26,10 +26,12 @@ private val KEY_DOWNLOAD_LIKED = booleanPreferencesKey("download_liked_tracks")
 private val KEY_PREFETCH_ENABLED = booleanPreferencesKey("prefetch_enabled")
 private val KEY_PREFETCH_WIFI_ONLY = booleanPreferencesKey("prefetch_wifi_only")
 private val KEY_INTERNET_LYRICS = booleanPreferencesKey("internet_lyrics")
+private val KEY_TRACK_GENRES_WAVE = booleanPreferencesKey("track_genres_wave")
 private val KEY_RC_DEVICE_ID = stringPreferencesKey("rc_device_id")
 private val KEY_RC_DEVICE_NAME = stringPreferencesKey("rc_device_name")
 private val KEY_RC_SECRET = stringPreferencesKey("rc_secret")
 private val KEY_LANGUAGE = stringPreferencesKey("app_language")
+private val KEY_WELCOME_SEEN = booleanPreferencesKey("welcome_seen")
 private val KEY_ACCENT_COLOR = stringPreferencesKey("appearance_accent_color")
 private val KEY_PREFER_PITCH_BLACK = booleanPreferencesKey("appearance_prefer_pitch_black")
 private val KEY_ALBUM_ART_GLOW = booleanPreferencesKey("appearance_album_art_glow")
@@ -37,7 +39,7 @@ private val KEY_ALBUM_ART_GLOW = booleanPreferencesKey("appearance_album_art_glo
 @Singleton
 class SettingsRepository @Inject constructor(
     private val dataStore: DataStore<Preferences>,
-) : OfflineModeSource, LyricsSettings {
+) : OfflineModeSource, LyricsSettings, WaveGenresSettings {
     /** Свой scope: флаг нужен синхронно (StateFlow), а не только внутри Compose. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -104,6 +106,14 @@ class SettingsRepository @Inject constructor(
         dataStore.edit { it[KEY_INTERNET_LYRICS] = enabled }
     }
 
+    /** Пилот per-track жанров в персональной волне; дефолт — включён. */
+    override val trackGenresEnabled: Flow<Boolean> =
+        dataStore.data.map { it[KEY_TRACK_GENRES_WAVE] ?: true }
+
+    suspend fun setTrackGenresEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_TRACK_GENRES_WAVE] = enabled }
+    }
+
     // --- Uzaktan kumanda kimliği (RC-1/RC-2) ---
 
     /** Kalıcı cihaz kimliği — ilk çağrıda üretilip saklanır (handshake + mDNS dedup). */
@@ -140,9 +150,18 @@ class SettingsRepository @Inject constructor(
         }
     }
 
-    /** Uygulama dili (SYSTEM/TURKISH/ENGLISH); varsayılan İngilizce. */
+    /** Uygulama dili; varsayılan sistem dili (SYSTEM). */
     val language: Flow<com.ozgen.navicloud.i18n.AppLanguage> =
         dataStore.data.map { com.ozgen.navicloud.i18n.appLanguageOf(it[KEY_LANGUAGE]) }
+
+    /** Приветствие пустой библиотеки уже показывали и закрывали. */
+    val welcomeSeen: StateFlow<Boolean> = dataStore.data
+        .map { it[KEY_WELCOME_SEEN] ?: false }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    suspend fun setWelcomeSeen() {
+        dataStore.edit { it[KEY_WELCOME_SEEN] = true }
+    }
 
     suspend fun setLanguage(language: com.ozgen.navicloud.i18n.AppLanguage) {
         dataStore.edit { it[KEY_LANGUAGE] = language.name }

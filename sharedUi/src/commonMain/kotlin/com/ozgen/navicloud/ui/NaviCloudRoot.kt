@@ -70,6 +70,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import com.ozgen.navicloud.core.model.Server
 import com.ozgen.navicloud.i18n.I18n
 import com.ozgen.navicloud.i18n.stringsFor
@@ -90,6 +92,7 @@ import com.ozgen.navicloud.ui.screens.search.SearchScreen
 @Composable
 fun NaviCloudRoot(
     platformSettings: @Composable (NavHostController) -> Unit,
+    topBannerInset: androidx.compose.ui.unit.Dp = 0.dp,
     vm: AppViewModel = containerViewModel { AppViewModel(it.servers, it.player) },
 ) {
     val language by LocalAppContainer.current.language
@@ -105,7 +108,7 @@ fun NaviCloudRoot(
                     CircularProgressIndicator()
                 }
                 AppState.NeedsLogin -> LoginScreen()
-                is AppState.Ready -> key(st.server.id) { MainShell(vm, st.server, platformSettings) }
+                is AppState.Ready -> key(st.server.id) { MainShell(vm, st.server, platformSettings, topBannerInset) }
             }
         }
     }
@@ -136,22 +139,32 @@ private fun tabLabel(route: String): String {
 }
 
 @Composable
-private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Composable (NavHostController) -> Unit) {
+private fun MainShell(
+    vm: AppViewModel,
+    server: Server,
+    platformSettings: @Composable (NavHostController) -> Unit,
+    topBannerInset: androidx.compose.ui.unit.Dp,
+) {
     val navController: NavHostController = rememberNavController()
     val playerState by vm.playerState.collectAsStateWithLifecycle()
     val artResolver = remember(server.id) { vm.artResolverFor(server) }
     var collapseTick by remember { mutableIntStateOf(0) }
 
     val container = LocalAppContainer.current
+    val scope = rememberCoroutineScope()
     // Пустая библиотека = первый заход: показываем приветствие с импортом.
-    // Флаг не храним: как только человек что-то импортирует, окно гаснет само.
+    // После «Позже»/импорта флаг сохраняется на устройстве и окно больше не всплывает.
     var showWelcome by remember(server.id) { mutableStateOf(false) }
+    fun dismissWelcome() {
+        showWelcome = false
+        scope.launch { container.markWelcomeSeen() }
+    }
     // Запуск клиента: докачать любимое, которого нет на этом устройстве.
     // «Любимое» — на сервере; локальный офлайн-набор доводим до него при старте.
     LaunchedEffect(server.id) {
         runCatching {
             val starred = container.music.starred(force = true).songs
-            showWelcome = starred.isEmpty()
+            showWelcome = starred.isEmpty() && !container.welcomeSeen.value
             if (starred.isNotEmpty()) {
                 val have = container.downloads.downloadedIds.first().toSet()
                 container.likeDownloads.syncMissing(starred, have)
@@ -346,6 +359,7 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
+                        .padding(top = topBannerInset)
                         .fillMaxWidth(),
                 ) {
                     ResumeSyncBanner()
@@ -357,10 +371,10 @@ private fun MainShell(vm: AppViewModel, server: Server, platformSettings: @Compo
                 if (showWelcome) {
                     com.ozgen.navicloud.ui.components.WelcomeDialog(
                         onImport = {
-                            showWelcome = false
+                            dismissWelcome()
                             navController.navigate("import")
                         },
-                        onDismiss = { showWelcome = false },
+                        onDismiss = { dismissWelcome() },
                     )
                 }
             }

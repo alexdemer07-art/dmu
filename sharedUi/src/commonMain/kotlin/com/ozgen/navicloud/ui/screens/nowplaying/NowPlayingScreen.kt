@@ -40,7 +40,7 @@ class NowPlayingViewModel(
             }
         }
         if (mediaId != lyricsForSongId) {
-            _state.value = _state.value.copy(lyrics = null)
+            _state.value = _state.value.copy(lyrics = null, lyricsLoading = false)
             lyricsForSongId = null
         }
     }
@@ -71,13 +71,19 @@ class NowPlayingViewModel(
 
     fun loadLyrics(song: Song) {
         if (lyricsForSongId == song.id) return
-        lyricsForSongId = song.id
+        val requestedId = song.id
+        lyricsForSongId = requestedId
+        _state.value = _state.value.copy(lyrics = null, lyricsLoading = true)
         viewModelScope.launch {
-            _state.value = _state.value.copy(lyricsLoading = true)
             val lyrics = runCatching {
                 repo.lyrics(song.id, song.artist, song.title, song.album, song.duration)
             }.getOrNull()
-            _state.value = _state.value.copy(lyrics = lyrics, lyricsLoading = false)
+            // Пока шёл запрос, трек могли свайпнуть: текст старой песни не
+            // должен лечь поверх новой.
+            if (lyricsForSongId == requestedId) {
+                if (lyrics == null) lyricsForSongId = null
+                _state.value = _state.value.copy(lyrics = lyrics, lyricsLoading = false)
+            }
         }
     }
 }

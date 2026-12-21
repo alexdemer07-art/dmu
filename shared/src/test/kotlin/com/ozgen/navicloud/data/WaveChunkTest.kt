@@ -79,6 +79,66 @@ class WaveChunkTest {
     }
 
     @Test
+    fun `station chunk sends station param and bypasses daily cache`() = runBlocking {
+        val h = Harness(listOf(okWave("tr_10", "tr_11")))
+        val wave = h.repo.waveChunk(station = "work", excludeIds = listOf("tr_10"))
+
+        assertEquals(listOf("tr_10", "tr_11"), wave.songs.map { it.id })
+        val request = h.requests.single()
+        assertEquals("work", request.url.queryParameter("station"))
+        assertNull(request.url.queryParameter("seed_track"))
+        assertEquals("tr_10", request.url.queryParameter("exclude"))
+        assertTrue(h.cache.puts.none { it.contains("foryou:wave") })
+    }
+
+    @Test
+    fun `genre and subgenre params are sent and bypass daily cache`() = runBlocking {
+        val h = Harness(listOf(okWave("tr_12")))
+        val wave = h.repo.wave(
+            count = 12,
+            genre = "Electronic",
+            subgenre = "Deep House",
+        )
+
+        assertEquals(listOf("tr_12"), wave.songs.map { it.id })
+        val request = h.requests.single()
+        assertEquals("12", request.url.queryParameter("count"))
+        assertEquals("Electronic", request.url.queryParameter("genre"))
+        assertEquals("Deep House", request.url.queryParameter("subgenre"))
+        assertTrue(h.cache.puts.none { it.contains("foryou:wave") })
+        assertTrue(h.cache.gets.none { it.contains("foryou:wave") })
+    }
+
+    @Test
+    fun `chunk sends genre and subgenre with exclude`() = runBlocking {
+        val h = Harness(listOf(okWave("tr_13")))
+        val wave = h.repo.waveChunk(
+            seedTrackId = null,
+            genre = "Electronic",
+            subgenre = "Deep House",
+            excludeIds = listOf("tr_1"),
+        )
+
+        assertEquals(listOf("tr_13"), wave.songs.map { it.id })
+        val request = h.requests.single()
+        assertEquals("Electronic", request.url.queryParameter("genre"))
+        assertEquals("Deep House", request.url.queryParameter("subgenre"))
+        assertEquals("tr_1", request.url.queryParameter("exclude"))
+    }
+
+    @Test
+    fun `track_genres setting travels with wave and chunk requests`() = runBlocking {
+        val off = Harness(listOf(okWave("tr_1"), okWave("tr_2")), trackGenres = false)
+        off.repo.waveChunk(subgenre = "Deep House")
+        assertEquals("0", off.requests.single().url.queryParameter("track_genres"))
+
+        val on = Harness(listOf(okWave("tr_1"), okWave("tr_2")), trackGenres = true)
+        on.repo.wave(force = true)
+        on.repo.waveChunk()
+        assertTrue(on.requests.all { it.url.queryParameter("track_genres") == "1" })
+    }
+
+    @Test
     fun `failed server degrades to empty wave instead of throwing`() = runBlocking {
         val h = Harness(
             listOf(
@@ -104,7 +164,7 @@ class WaveChunkTest {
             """"seed":{"mode":"history","artists":[],"chart_used":false,"tags":["Rock & Alternative"]}}}}"""
     }
 
-    private inner class Harness(responses: List<String>) {
+    private inner class Harness(responses: List<String>, private val trackGenres: Boolean = true) {
         val requests = mutableListOf<Request>()
         val cache = FakeCache()
         private val queue = ArrayDeque(responses)
@@ -149,6 +209,9 @@ class WaveChunkTest {
             val lyrics = object : LyricsSettings {
                 override val internetLyricsEnabled: Flow<Boolean> = flowOf(false)
             }
+            val waveGenres = object : WaveGenresSettings {
+                override val trackGenresEnabled: Flow<Boolean> = flowOf(trackGenres)
+            }
             repo = MusicRepository(
                 servers = servers,
                 cache = cache,
@@ -156,6 +219,7 @@ class WaveChunkTest {
                 offline = offline,
                 okHttp = client,
                 lyricsSettings = lyrics,
+                waveGenresSettings = waveGenres,
             )
         }
     }

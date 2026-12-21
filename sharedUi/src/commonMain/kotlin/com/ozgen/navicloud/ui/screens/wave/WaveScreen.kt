@@ -18,6 +18,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -68,8 +71,6 @@ class WaveViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(WaveUiState())
     val state: StateFlow<WaveUiState> = _state
-    // Вход на вкладку — один раз на экран: старт/продолжение волны и полноэкранный плеер.
-    private var autoStartDone = false
 
     init {
         load(force = false)
@@ -120,34 +121,32 @@ class WaveViewModel(
      */
     fun onWaveScreenOpened(label: String) {
         val s = _state.value
-        if (s.loading || s.wave.isEmpty() || autoStartDone) return
-        autoStartDone = true
+        if (s.loading || s.wave.isEmpty()) return
         val playingContext = player.currentContext.value
         val playerState = player.state.value
         val hasTrack = playerState.currentTrack != null
-        if (shouldAutoStartWave(
-                loaded = true,
-                hasSongs = true,
-                autoStarted = false,
-                currentContext = playingContext,
-                hasCurrentTrack = hasTrack,
-            )
-        ) {
+        val autoStart = shouldAutoStartWave(
+            loaded = true,
+            hasSongs = true,
+            autoStarted = false,
+            currentContext = playingContext,
+            hasCurrentTrack = hasTrack,
+        )
+        val resumePaused = shouldResumePausedWaveOnEntry(
+            currentContext = playingContext,
+            hasCurrentTrack = hasTrack,
+            isPlaying = playerState.isPlaying,
+            isBuffering = playerState.isBuffering,
+        )
+        val expand = shouldExpandPlayerOnWaveEntry(playingContext, hasTrack) || autoStart || resumePaused
+        if (autoStart) {
+            // Сюда попадает и станция-волна (Wave(station=...)): личная волна
+            // стартует поверх неё, как и обещает вкладка «Волна».
             play(0, label)
-        } else if (shouldResumePausedWaveOnEntry(
-                currentContext = playingContext,
-                hasCurrentTrack = hasTrack,
-                isPlaying = playerState.isPlaying,
-                isBuffering = playerState.isBuffering,
-            )
-        ) {
+        } else if (resumePaused) {
             player.togglePlayPause()
         }
-        if (shouldExpandPlayerOnWaveEntry(playingContext, hasTrack) || playingContext !is PlaybackContext.Wave) {
-            // После play(0) контекст станет Wave (или уже им), плеер раскроется,
-            // когда появится текущий трек.
-            player.requestExpand()
-        }
+        if (expand) player.requestExpand()
     }
 
     fun play(index: Int, label: String) {
@@ -179,9 +178,12 @@ fun WaveScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val strings = LocalStrings.current
 
-    // Вкладка «Волна» = «включить волну и открыть плеер на весь экран».
-    LaunchedEffect(state.loading, state.wave.size, state.empty) {
-        if (!state.loading && state.wave.isNotEmpty()) {
+    // Вкладка «Волна» = «включить волну и открыть плеер на весь экран»:
+    // один автоматический вход на каждое открытие экрана, не на каждую рекомпозицию.
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(state.loading, state.wave.isNotEmpty(), state.empty) {
+        if (!entered && !state.loading && state.wave.isNotEmpty()) {
+            entered = true
             vm.onWaveScreenOpened(strings.homeWaveSection)
         }
     }

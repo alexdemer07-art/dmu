@@ -3,12 +3,15 @@ package com.ozgen.navicloud.ui.screens.login
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -120,7 +123,7 @@ fun LoginScreen(vm: LoginViewModel = containerViewModel { LoginViewModel(it.serv
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .imePadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -206,11 +209,16 @@ fun LoginScreen(vm: LoginViewModel = containerViewModel { LoginViewModel(it.serv
                     vm.connect(name.value, url.value, username.value, password.value, strings.loginConnectionFailed)
                 }
             },
-            enabled = !state.loading && url.value.isNotBlank() && username.value.isNotBlank(),
+            enabled = !state.loading && url.value.isNotBlank() &&
+                username.value.isNotBlank() && password.value.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (state.loading) {
-                CircularProgressIndicator(modifier = Modifier.height(20.dp).fillMaxWidth(0.1f), strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
             } else {
                 Text(if (registering) strings.loginRegister else strings.loginConnect)
             }

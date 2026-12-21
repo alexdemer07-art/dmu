@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -69,6 +68,7 @@ import com.ozgen.navicloud.data.ServerRepository
 import com.ozgen.navicloud.data.SettingsRepository
 import com.ozgen.navicloud.data.StreamQuality
 import com.ozgen.navicloud.i18n.AppLanguage
+import com.ozgen.navicloud.i18n.I18n
 import com.ozgen.navicloud.ui.LocalAppContainer
 import com.ozgen.navicloud.ui.i18n.LocalStrings
 import com.ozgen.navicloud.ui.screens.login.LoginScreen
@@ -102,6 +102,7 @@ private data class DownloadPolicy(
     val prefetch: Boolean,
     val prefetchWifiOnly: Boolean,
     val liked: Boolean,
+    val trackGenres: Boolean,
 )
 
 /** Состояние строки «Обновление» в «О приложении». */
@@ -133,6 +134,8 @@ data class SettingsUiState(
     val prefetchEnabled: Boolean = true,
     val prefetchWifiOnly: Boolean = true,
     val internetLyrics: Boolean = true,
+    /** Пилот per-track жанров в персональной волне. */
+    val trackGenres: Boolean = true,
     val appearance: AppearancePreferences = AppearancePreferences(),
 )
 
@@ -165,7 +168,8 @@ class SettingsViewModel @Inject constructor(
             settings.prefetchEnabled,
             settings.prefetchWifiOnly,
             settings.downloadLiked,
-        ) { w, p, pw, liked -> DownloadPolicy(w, p, pw, liked) },
+            settings.trackGenresEnabled,
+        ) { w, p, pw, liked, tg -> DownloadPolicy(w, p, pw, liked, tg) },
         combine(
             downloads.totalCount,
             downloads.totalSizeBytes,
@@ -188,6 +192,7 @@ class SettingsViewModel @Inject constructor(
             prefetchEnabled = net.prefetch,
             prefetchWifiOnly = net.prefetchWifiOnly,
             internetLyrics = dl.internetLyrics,
+            trackGenres = net.trackGenres,
             appearance = dl.appearance,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, SettingsUiState())
@@ -268,7 +273,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val url = appUpdater.absoluteUrl(remote)
             if (url == null) {
-                _update.value = UpdateUi.Failed("нет активного сервера")
+                _update.value = UpdateUi.Failed(I18n.strings.dsettingsPickServerFirst)
                 return@launch
             }
             _update.value = UpdateUi.Downloading(remote.versionName, 0)
@@ -320,6 +325,7 @@ class SettingsViewModel @Inject constructor(
     fun setDownloadLiked(on: Boolean) = viewModelScope.launch { settings.setDownloadLiked(on) }
     fun setPrefetchEnabled(on: Boolean) = viewModelScope.launch { settings.setPrefetchEnabled(on) }
     fun setPrefetchWifiOnly(on: Boolean) = viewModelScope.launch { settings.setPrefetchWifiOnly(on) }
+    fun setTrackGenres(on: Boolean) = viewModelScope.launch { settings.setTrackGenresEnabled(on) }
     fun setAccentColor(accent: AccentColor) = viewModelScope.launch { settings.setAccentColor(accent) }
     fun setPreferPitchBlack(on: Boolean) = viewModelScope.launch { settings.setPreferPitchBlack(on) }
     fun setAlbumArtGlow(on: Boolean) = viewModelScope.launch { settings.setAlbumArtGlow(on) }
@@ -399,7 +405,6 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
     Column(
         Modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .verticalScroll(rememberScrollState()),
     ) {
         Row(
@@ -497,6 +502,15 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
             onClick = { vm.setInternetLyrics(!state.internetLyrics) },
             trailing = {
                 Switch(checked = state.internetLyrics, onCheckedChange = { vm.setInternetLyrics(it) })
+            },
+        )
+        SettingRow(
+            icon = { Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = strings.settingsTrackGenres,
+            subtitle = strings.settingsTrackGenresDesc,
+            onClick = { vm.setTrackGenres(!state.trackGenres) },
+            trailing = {
+                Switch(checked = state.trackGenres, onCheckedChange = { vm.setTrackGenres(it) })
             },
         )
 

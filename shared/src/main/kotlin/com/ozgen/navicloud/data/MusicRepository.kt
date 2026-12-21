@@ -193,6 +193,7 @@ class MusicRepository @Inject constructor(
     private val offline: OfflineModeSource,
     okHttp: okhttp3.OkHttpClient,
     private val lyricsSettings: LyricsSettings,
+    private val waveGenresSettings: WaveGenresSettings? = null,
 ) : com.ozgen.navicloud.playback.PlaybackMedia {
     private val lrcLib = com.ozgen.navicloud.core.network.LrcLibClient(okHttp, json)
 
@@ -212,6 +213,12 @@ class MusicRepository @Inject constructor(
     // Первый запрос волны после запуска приложения всегда идёт в сеть:
     // «обновлять при каждом заходе» — требование, а не эффект смены даты.
     private var waveBuiltThisRun = false
+    // Режим жанров, с которым собран дневной кэш волны: после переключателя
+    // в настройках следующий заход обязан собрать свежую волну.
+    private var waveBuiltWithTrackGenres: Boolean? = null
+
+    private suspend fun trackGenresEnabled(): Boolean =
+        waveGenresSettings?.trackGenresEnabled?.first() ?: true
 
     /**
      * Префикс ключей кэша. Версия в нём — рубильник: когда сервер получает
@@ -276,6 +283,7 @@ class MusicRepository @Inject constructor(
                 genre = shelf.genre,
                 title = shelf.title,
                 songs = shelf.songs.map { it.toModel() },
+                subgenres = shelf.subgenres,
             )
         }
     }
@@ -619,17 +627,32 @@ class MusicRepository @Inject constructor(
         seedArtistId: String? = null,
         force: Boolean = false,
         seedTrackId: String? = null,
+        genre: String? = null,
+        subgenre: String? = null,
     ): Wave {
         // Любой запрос волны доказывает, что сеть есть: очередь запретов уходит
         // здесь, а не по таймеру (таймер будил бы телефон зря).
         flushPendingDislikes()
-        if (!seedArtistId.isNullOrBlank() || !seedTrackId.isNullOrBlank()) {
-            return fetchWave(count, seedArtistId, seedTrackId, null)
+        val trackGenres = trackGenresEnabled()
+        if (
+            !seedArtistId.isNullOrBlank() || !seedTrackId.isNullOrBlank() ||
+            !genre.isNullOrBlank() || !subgenre.isNullOrBlank()
+        ) {
+            return fetchWave(
+                count,
+                seedArtistId,
+                seedTrackId,
+                null,
+                genre = genre,
+                subgenre = subgenre,
+                trackGenres = trackGenres,
+            )
         }
-        val mustRefresh = force || !waveBuiltThisRun
+        val mustRefresh = force || !waveBuiltThisRun || waveBuiltWithTrackGenres != trackGenres
         waveBuiltThisRun = true
+        waveBuiltWithTrackGenres = trackGenres
         val build: suspend () -> DailyWave = {
-            val fetched = fetchWave(count, null)
+            val fetched = fetchWave(count, null, trackGenres = trackGenres)
             // Boş sonucu 12 saat cache'lemeyiz: Deezer bir dakika sustu diye raf kaybolmasın.
             if (fetched.songs.isEmpty()) throw IllegalStateException("empty wave")
             DailyWave(
@@ -657,6 +680,9 @@ class MusicRepository @Inject constructor(
         count: Int = WAVE_CHUNK_SIZE,
         seedArtistId: String? = null,
         seedTrackId: String? = null,
+        station: String? = null,
+        genre: String? = null,
+        subgenre: String? = null,
         excludeIds: Collection<String> = emptyList(),
     ): Wave {
         flushPendingDislikes()
@@ -665,6 +691,10 @@ class MusicRepository @Inject constructor(
             seedArtistId = seedArtistId,
             seedTrackId = seedTrackId,
             exclude = formatWaveExclude(excludeIds),
+            station = station,
+            genre = genre,
+            subgenre = subgenre,
+            trackGenres = trackGenresEnabled(),
         )
     }
 
@@ -673,9 +703,22 @@ class MusicRepository @Inject constructor(
         seedArtistId: String?,
         seedTrackId: String? = null,
         exclude: String? = null,
+        station: String? = null,
+        genre: String? = null,
+        subgenre: String? = null,
+        trackGenres: Boolean = true,
     ): Wave =
         runCatching {
-            val wave = api().getWave(count, seedArtistId, seedTrackId, exclude).unwrap().wave
+            val wave = api().getWave(
+                count = count,
+                seedArtistId = seedArtistId,
+                seedTrackId = seedTrackId,
+                exclude = exclude,
+                station = station,
+                genre = genre,
+                subgenre = subgenre,
+                trackGenres = if (trackGenres) "1" else "0",
+            ).unwrap().wave
             Wave(
                 songs = wave?.song.orEmpty().map { it.toModel() },
                 seed = wave?.seed?.toModel(),

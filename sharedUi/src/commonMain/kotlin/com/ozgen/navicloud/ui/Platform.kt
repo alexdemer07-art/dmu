@@ -42,6 +42,10 @@ class AppContainer(
      */
     val likedDownloadsEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> =
         kotlinx.coroutines.flow.MutableStateFlow(false),
+    /** Приветствие пустой библиотеки уже показывали (закрыл/импортировал) — больше не навязываемся. */
+    val welcomeSeen: kotlinx.coroutines.flow.StateFlow<Boolean> =
+        kotlinx.coroutines.flow.MutableStateFlow(false),
+    val markWelcomeSeen: suspend () -> Unit = {},
 ) {
     /** «Лайк = скачивание»: один координатор на всё приложение. */
     val likeDownloads: LikeDownloads by lazy {
@@ -73,6 +77,8 @@ inline fun <reified VM : ViewModel> containerViewModel(
  * ses ikonu görünür.
  */
 interface VolumeController {
+    /** Актуальное значение 0f..1f для всех окон/слайдеров сразу. */
+    val state: kotlinx.coroutines.flow.StateFlow<Float>
     /** 0f..1f */
     var volume: Float
 }

@@ -471,7 +471,8 @@ class MpvPlayerController(
         val blocked = excludedSongIds.toSet()
         wavePolicy.purge(blocked)
         val existing = queue.map { it.song.id }.toSet()
-        val songs = wavePolicy.takeBuffer(existing).filterNot { it.id in blocked }
+        val allowExisting = (playbackContext as? PlaybackContext.Wave)?.station != null
+        val songs = wavePolicy.takeBuffer(existing, allowExisting).filterNot { it.id in blocked }
         if (songs.isEmpty()) {
             ensureWavePrefetch()
             return

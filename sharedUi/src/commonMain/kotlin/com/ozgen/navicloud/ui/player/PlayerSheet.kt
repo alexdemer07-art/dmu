@@ -196,6 +196,11 @@ fun PlayerSheet(
     var showSleepTimer by remember { mutableStateOf(false) }
     var showAudioFx by remember { mutableStateOf(false) }
 
+    // Лист текста открыт, а трек сменился — подгружаем текст уже новой песни.
+    LaunchedEffect(item.song.id, showLyrics) {
+        if (showLyrics) vm.loadLyrics(item.song)
+    }
+
     val artResolver = com.ozgen.navicloud.ui.components.LocalArtResolver.current
     LaunchedEffect(item.song.id, appearance.albumArtGlow, fallbackSurface) {
         vm.onSongChanged(
@@ -477,7 +482,7 @@ fun PlayerSheet(
                     queueProgress = queueProgress,
                     contextLabel = ctxLabel,
                     accent = accentColor,
-                    bottomPad = navBarPad + statusPad + 8.dp,
+                    bottomPad = navBarPad + 8.dp,
                     // Yan yana düzende "Sıradaki" ipucu soldaki kapağın
                     // altına girmesin — sağ panele hizala
                     hintStartPad = if (sideBySide) fullArtW + 64.dp else 0.dp,
@@ -1009,7 +1014,7 @@ private fun FullPlayerContent(
             // ikona tıklamak sessize alır / geri açar (Spotify düzeni).
             val volumeCtl = com.ozgen.navicloud.ui.LocalVolumeController.current
             if (volumeCtl != null) {
-                var vol by remember { mutableFloatStateOf(volumeCtl.volume) }
+                val vol by volumeCtl.state.collectAsStateWithLifecycle()
                 var lastAudible by remember { mutableFloatStateOf(if (vol > 0.01f) vol else 0.7f) }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 4.dp),
@@ -1020,11 +1025,10 @@ private fun FullPlayerContent(
                         onClick = {
                             if (vol > 0.01f) {
                                 lastAudible = vol
-                                vol = 0f
+                                volumeCtl.volume = 0f
                             } else {
-                                vol = lastAudible
+                                volumeCtl.volume = lastAudible
                             }
-                            volumeCtl.volume = vol
                         },
                         modifier = Modifier.size(32.dp),
                     ) {
@@ -1042,7 +1046,6 @@ private fun FullPlayerContent(
                     com.ozgen.navicloud.ui.components.ThinSlider(
                         value = vol,
                         onValueChange = {
-                            vol = it
                             if (it > 0.01f) lastAudible = it
                             volumeCtl.volume = it
                         },

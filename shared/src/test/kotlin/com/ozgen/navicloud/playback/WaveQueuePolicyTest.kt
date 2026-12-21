@@ -107,6 +107,28 @@ class WaveQueuePolicyTest {
     }
 
     @Test
+    fun `station passes its key and allows repeats from old queue tail`() = runBlocking {
+        val policy = WaveQueuePolicy(chunkSize = 4)
+        val queue = ids(1..3)
+        var seenStation: String? = null
+        val ok = policy.prefetchIfNeeded(
+            context = PlaybackContext.Wave(station = "work"),
+            queueIds = queue,
+            offline = false,
+        ) { context, _, _ ->
+            seenStation = context.station
+            listOf(song("tr_1"), song("tr_2"), song("tr_2"), song("tr_4"))
+        }
+
+        assertTrue(ok)
+        assertEquals("work", seenStation)
+        assertEquals(
+            listOf("tr_1", "tr_2", "tr_4"),
+            policy.takeBuffer(existingIds = queue.toSet(), allowExisting = true).map { it.id },
+        )
+    }
+
+    @Test
     fun `purge drops only blocked buffered ids`() = runBlocking {
         val policy = WaveQueuePolicy(chunkSize = 5)
         policy.prefetchIfNeeded(PlaybackContext.Wave(), ids(1..3), offline = false) { _, _, _ ->

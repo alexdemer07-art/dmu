@@ -135,6 +135,9 @@ class QueueCore(
                         count = chunk,
                         seedArtistId = context.seedArtistId,
                         seedTrackId = context.seedTrackId,
+                        station = context.station,
+                        genre = context.genre,
+                        subgenre = context.subgenre,
                         excludeIds = excludeIds,
                     ).songs
                 PlaybackContext.Favorites ->

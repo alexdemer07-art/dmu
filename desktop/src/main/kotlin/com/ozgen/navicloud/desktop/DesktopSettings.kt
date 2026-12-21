@@ -2,9 +2,11 @@ package com.ozgen.navicloud.desktop
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,6 +87,9 @@ enum class AudioBackend(val label: String, val description: String) {
     LIBMPV("libmpv", "Varsayılan"),
 }
 
+/** Размер и позиция главного окна в dp (для восстановления между запусками). */
+data class MainWindowBounds(val x: Float, val y: Float, val width: Float, val height: Float)
+
 object DesktopPrefs {
     @kotlinx.serialization.Serializable
     private data class Prefs(
@@ -94,6 +99,8 @@ object DesktopPrefs {
         val volume: Int = 100,
         val closeToTray: Boolean = true,
         val internetLyrics: Boolean = true,
+        // Пилот per-track жанров в персональной волне.
+        val trackGenres: Boolean = true,
         // "Sadece Wi-Fi'de indir": metered (ölçülü) bağlantıda indirmeyi bekletir.
         val downloadWifiOnly: Boolean = false,
         // «Скачивать лайкнутые треки»: выкл → лайк только на сервере, устройство чистое.
@@ -108,8 +115,10 @@ object DesktopPrefs {
         val deviceName: String? = null,
         // Sabit uzaktan kumanda parolası (RC-7). null/boş → PIN modu.
         val remoteSecret: String? = null,
-        // Uygulama dili (SYSTEM/TURKISH/ENGLISH). Varsayılan İngilizce.
-        val language: String = com.ozgen.navicloud.i18n.AppLanguage.ENGLISH.name,
+        // Uygulama dili (SYSTEM/TURKISH/ENGLISH/GERMAN/RUSSIAN). Varsayılan sistem dili.
+        val language: String = com.ozgen.navicloud.i18n.AppLanguage.SYSTEM.name,
+        // Пустая библиотека: приветствие уже показывали/закрывали.
+        val welcomeSeen: Boolean = false,
         // Görünüm: UI ölçeği (sistem density çarpanı). 1f = Otomatik (sisteme uy).
         val uiScale: Float = 1f,
         // Görünüm: albüm/kapak grid hedef genişliği (dp). Küçük=daha çok kolon (sıkışık).
@@ -125,6 +134,11 @@ object DesktopPrefs {
         // Файлы, которые не удалось удалить при «ничего не скачивать» (держит плеер):
         // добиваются при следующем запуске, чтобы не оставлять их тайным мусором.
         val pendingDeletes: List<String> = emptyList(),
+        // Главное окно: положение/размер в dp.
+        val mainWinX: Float? = null,
+        val mainWinY: Float? = null,
+        val mainWinW: Float? = null,
+        val mainWinH: Float? = null,
     )
 
     private val file = File(System.getProperty("user.home"), ".navicloud/settings.json")
@@ -182,6 +196,15 @@ object DesktopPrefs {
             save(load().copy(internetLyrics = value))
         }
 
+    val trackGenresFlow: MutableStateFlow<Boolean> = MutableStateFlow(load().trackGenres)
+
+    var trackGenres: Boolean
+        get() = trackGenresFlow.value
+        set(value) {
+            trackGenresFlow.value = value
+            save(load().copy(trackGenres = value))
+        }
+
     val downloadWifiOnlyFlow: MutableStateFlow<Boolean> = MutableStateFlow(load().downloadWifiOnly)
 
     var downloadWifiOnly: Boolean
@@ -227,6 +250,22 @@ object DesktopPrefs {
         get() = load().pendingDeletes
         set(value) = save(load().copy(pendingDeletes = value.distinct()))
 
+    /** Последние размер и позиция главного окна (dp). */
+    var mainWindowBounds: MainWindowBounds?
+        get() = load().let { p ->
+            if (p.mainWinW != null && p.mainWinH != null && p.mainWinW > 0f && p.mainWinH > 0f) {
+                MainWindowBounds(p.mainWinX ?: 0f, p.mainWinY ?: 0f, p.mainWinW, p.mainWinH)
+            } else null
+        }
+        set(value) = save(
+            load().copy(
+                mainWinX = value?.x,
+                mainWinY = value?.y,
+                mainWinW = value?.width,
+                mainWinH = value?.height,
+            )
+        )
+
     /** Mini oynatıcının son konumu (AWT ekran px); hiç taşınmadıysa null. */
     var miniPosition: java.awt.Point?
         get() = load().let { p -> if (p.miniX != null && p.miniY != null) java.awt.Point(p.miniX, p.miniY) else null }
@@ -267,6 +306,15 @@ object DesktopPrefs {
             languageFlow.value = value
             save(load().copy(language = value.name))
             com.ozgen.navicloud.i18n.I18n.language = value
+        }
+
+    val welcomeSeenFlow: MutableStateFlow<Boolean> = MutableStateFlow(load().welcomeSeen)
+
+    var welcomeSeen: Boolean
+        get() = welcomeSeenFlow.value
+        set(value) {
+            welcomeSeenFlow.value = value
+            save(load().copy(welcomeSeen = value))
         }
 
     /** UI ölçeği — Window root'ta LocalDensity çarpanı; canlı okunsun diye flow. 1f = Otomatik. */
@@ -365,12 +413,15 @@ fun DesktopSettingsScreen(navController: NavHostController) {
         return
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier
-            .fillMaxSize()
+            .align(Alignment.TopCenter)
+            .widthIn(max = 720.dp)
+            .fillMaxWidth()
+            .fillMaxHeight()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp)
-            .widthIn(max = 720.dp),
+            .padding(horizontal = 8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
@@ -461,36 +512,46 @@ fun DesktopSettingsScreen(navController: NavHostController) {
                 })
             },
         )
+        val trackGenres by DesktopPrefs.trackGenresFlow.collectAsState()
+        SettingRow(
+            icon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = s.settingsTrackGenres,
+            subtitle = s.settingsTrackGenresDesc,
+            onClick = { DesktopPrefs.trackGenres = !trackGenres },
+            trailing = {
+                Switch(checked = trackGenres, onCheckedChange = { DesktopPrefs.trackGenres = it })
+            },
+        )
 
-        SectionHeader("Обновление приложения")
+        SectionHeader(s.updateChannel)
         var updateMsg by remember { mutableStateOf<String?>(null) }
         var updateBusy by remember { mutableStateOf(false) }
         val runUpdateCheck: () -> Unit = {
             val base = active?.baseUrl
             if (base == null) {
-                updateMsg = "Сначала подключи сервер"
+                updateMsg = s.dsettingsPickServerFirst
             } else if (!updateBusy) {
                 updateBusy = true
-                updateMsg = "Проверяю…"
+                updateMsg = s.settingsUpdateChecking
                 scope.launch {
                     val upd = withContext(Dispatchers.IO) { DesktopUpdater.check(base) }
                     if (upd == null) {
                         updateBusy = false
-                        updateMsg = "У тебя последняя версия (${AppInfo.VERSION})"
+                        updateMsg = "${s.settingsUpdateLatest} (${AppInfo.VERSION})"
                     } else {
                         val dir = DesktopUpdater.installDir()
                         if (dir == null) {
                             updateBusy = false
-                            updateMsg = "Обновление только для установленной версии"
+                            updateMsg = s.dsettingsUpdateInstalledOnly
                         } else {
-                            updateMsg = "Качаю ${upd.versionName}…"
+                            updateMsg = s.dsettingsUpdateDownloading(upd.versionName)
                             val ok = withContext(Dispatchers.IO) { DesktopUpdater.apply(base, upd, dir) }
                             if (ok) {
-                                updateMsg = "Перезапускаюсь…"
+                                updateMsg = s.dsettingsUpdateRestarting
                                 kotlin.system.exitProcess(0)
                             } else {
                                 updateBusy = false
-                                updateMsg = "Не удалось обновиться"
+                                updateMsg = s.settingsUpdateFailed
                             }
                         }
                     }
@@ -499,11 +560,11 @@ fun DesktopSettingsScreen(navController: NavHostController) {
         }
         SettingRow(
             icon = { Icon(Icons.Rounded.CloudSync, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-            title = "Версия ${AppInfo.VERSION}",
-            subtitle = updateMsg ?: "Проверить обновление",
+            title = "${AppInfo.NAME} ${AppInfo.VERSION}",
+            subtitle = updateMsg ?: s.settingsUpdateCheck,
             onClick = runUpdateCheck,
             trailing = {
-                TextButton(onClick = runUpdateCheck) { Text(if (updateBusy) "…" else "Проверить") }
+                TextButton(onClick = runUpdateCheck) { Text(if (updateBusy) "…" else s.dsettingsCheck) }
             },
         )
 
@@ -560,7 +621,7 @@ fun DesktopSettingsScreen(navController: NavHostController) {
         val pickDir: () -> Unit = {
             val chooser = javax.swing.JFileChooser().apply {
                 fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
-                dialogTitle = "Папка для скачивания"
+                dialogTitle = s.dsettingsDownloadsFolder
             }
             if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
                 chooser.selectedFile?.let { DesktopPrefs.downloadsDir = it.absolutePath }
@@ -568,10 +629,10 @@ fun DesktopSettingsScreen(navController: NavHostController) {
         }
         SettingRow(
             icon = { Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-            title = "Папка для скачивания",
+            title = s.dsettingsDownloadsFolder,
             subtitle = dlDir,
             onClick = pickDir,
-            trailing = { TextButton(onClick = pickDir) { Text("Изменить") } },
+            trailing = { TextButton(onClick = pickDir) { Text(s.dsettingsChange) } },
         )
         activeDl?.let { dl ->
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -773,6 +834,7 @@ fun DesktopSettingsScreen(navController: NavHostController) {
             onClick = { showLicenses = true },
         )
         Spacer(Modifier.height(32.dp))
+    }
     }
 
     if (disableDownloadsDialog) {

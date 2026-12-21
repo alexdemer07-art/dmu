@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -39,6 +40,7 @@ import androidx.navigation.NavController
 import com.ozgen.navicloud.core.model.HomeShelf
 import com.ozgen.navicloud.core.model.Song
 import com.ozgen.navicloud.data.MusicRepository
+import com.ozgen.navicloud.data.homeShelfPlaybackContext
 import com.ozgen.navicloud.data.homeShelfTitle
 import com.ozgen.navicloud.i18n.Strings
 import com.ozgen.navicloud.playback.PlaybackContext
@@ -59,6 +61,7 @@ data class HomeUiState(
     val refreshing: Boolean = false,
     val shelves: List<HomeShelf> = emptyList(),
     val error: String? = null,
+    val notice: String? = null,
 )
 
 class HomeViewModel(
@@ -80,7 +83,12 @@ class HomeViewModel(
         viewModelScope.launch {
             val initial = _state.value.shelves.isEmpty()
             _state.update {
-                it.copy(loading = initial && !force, refreshing = force, error = null)
+                it.copy(
+                    loading = initial && !force,
+                    refreshing = force,
+                    error = null,
+                    notice = null,
+                )
             }
             runCatching { repo.home(force) }
                 .onSuccess { shelves ->
@@ -90,6 +98,7 @@ class HomeViewModel(
                             refreshing = false,
                             shelves = shelves,
                             error = null,
+                            notice = null,
                         )
                     }
                 }
@@ -107,12 +116,32 @@ class HomeViewModel(
 
     fun playShelf(shelf: HomeShelf, index: Int, label: String) {
         if (shelf.songs.isEmpty()) return
+        _state.update { it.copy(notice = null) }
         player.play(
             shelf.songs,
             startIndex = index.coerceIn(0, shelf.songs.lastIndex),
-            context = PlaybackContext.AllSongs,
+            context = homeShelfPlaybackContext(shelf),
             contextLabel = label,
         )
+    }
+
+    /** Чип поджанра: свежий кусок волны именно этого листа; пустой ответ не трогает плеер. */
+    fun playSubgenre(subgenre: String, emptyMessage: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(notice = null) }
+            val wave = runCatching { repo.waveChunk(subgenre = subgenre) }.getOrNull()
+            val songs = wave?.songs.orEmpty()
+            if (songs.isEmpty()) {
+                _state.update { it.copy(notice = emptyMessage) }
+                return@launch
+            }
+            player.play(
+                songs,
+                startIndex = 0,
+                context = PlaybackContext.Wave(subgenre = subgenre),
+                contextLabel = subgenre,
+            )
+        }
     }
 }
 
@@ -223,6 +252,13 @@ fun HomeScreen(
                             style = MaterialTheme.typography.headlineMedium,
                             modifier = Modifier.weight(1f),
                         )
+                        IconButton(onClick = { vm.refresh() }, enabled = !state.refreshing) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = strings.commonRefresh,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         IconButton(onClick = { navController.navigate("servers") }) {
                             Icon(
                                 Icons.Rounded.Settings,
@@ -266,6 +302,16 @@ fun HomeScreen(
                         )
                     }
                 }
+                state.notice?.let { notice ->
+                    item(key = "notice") {
+                        Text(
+                            notice,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
                 items(state.shelves.size, key = { state.shelves[it].key }) { i ->
                     val shelf = state.shelves[i]
                     val title = homeShelfTitle(shelf, strings)
@@ -273,8 +319,40 @@ fun HomeScreen(
                         Text(
                             title,
                             style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .then(
+                                    if (shelf.kind == "genre") {
+                                        Modifier.clickable { vm.playShelf(shelf, 0, title) }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
                         )
+                        if (shelf.kind == "genre" && shelf.subgenres.isNotEmpty()) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(
+                                    shelf.subgenres.size,
+                                    key = { "${shelf.key}-sub-${shelf.subgenres[it]}" },
+                                ) { k ->
+                                    val subgenre = shelf.subgenres[k]
+                                    Text(
+                                        subgenre,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .clickable {
+                                                vm.playSubgenre(subgenre, strings.homeSubgenreEmpty)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -111,4 +111,6 @@ data class HomeShelf(
     val genre: String?,
     val title: String,
     val songs: List<Song>,
+    /** Поджанры (листья словаря) для жанровой полки; пусто у старых серверов. */
+    val subgenres: List<String> = emptyList(),
 )

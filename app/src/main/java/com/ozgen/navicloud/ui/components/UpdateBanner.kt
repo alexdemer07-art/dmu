@@ -40,6 +40,9 @@ fun UpdateBanner(updater: AppUpdater, modifier: Modifier = Modifier) {
     val current = remote ?: return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val language by com.ozgen.navicloud.ui.LocalAppContainer.current.language
+        .collectAsStateWithLifecycle(initialValue = com.ozgen.navicloud.i18n.I18n.language)
+    val strings = com.ozgen.navicloud.i18n.stringsFor(language)
 
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -54,12 +57,12 @@ fun UpdateBanner(updater: AppUpdater, modifier: Modifier = Modifier) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Доступно обновление ${current.versionName}",
+                    strings.settingsUpdateAvailable(current.versionName),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
                 Text(
-                    "Скачаем и поставим поверх — данные останутся",
+                    strings.updateBannerBody,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
@@ -77,12 +80,12 @@ fun UpdateBanner(updater: AppUpdater, modifier: Modifier = Modifier) {
                     }
                 },
             ) {
-                Text("Обновить")
+                Text(strings.updateBannerAction)
             }
             IconButton(onClick = { UpdateNotifier.dismiss() }) {
                 Icon(
                     Icons.Rounded.Close,
-                    contentDescription = "Скрыть",
+                    contentDescription = strings.commonClose,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }

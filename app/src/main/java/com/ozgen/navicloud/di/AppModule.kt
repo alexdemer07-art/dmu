@@ -111,6 +111,10 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun provideWaveGenresSettings(impl: com.ozgen.navicloud.data.SettingsRepository): com.ozgen.navicloud.data.WaveGenresSettings = impl
+
+    @Provides
+    @Singleton
     fun provideApiCacheStore(impl: com.ozgen.navicloud.data.RoomApiCacheStore): com.ozgen.navicloud.data.ApiCacheStore = impl
 
     @Provides

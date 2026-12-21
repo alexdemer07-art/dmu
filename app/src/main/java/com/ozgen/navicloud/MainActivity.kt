@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ozgen.navicloud.data.DownloadRepository
@@ -75,6 +76,8 @@ class MainActivity : ComponentActivity() {
                 artworkUrl = playerState.currentTrack?.artworkUrl,
                 cacheKey = playerState.currentTrack?.song?.coverArt,
             )
+            val updateAvailable by com.ozgen.navicloud.update.UpdateNotifier.available
+                .collectAsStateWithLifecycle()
             // Paylaşılan UI'ın bağımlılık kabı — Hilt grafiğinden beslenir
             val container = remember {
                 AppContainer(
@@ -89,6 +92,8 @@ class MainActivity : ComponentActivity() {
                     remoteControl = remoteControl,
                     language = settingsRepository.language,
                     likedDownloadsEnabled = settingsRepository.downloadLiked,
+                    welcomeSeen = settingsRepository.welcomeSeen,
+                    markWelcomeSeen = settingsRepository::setWelcomeSeen,
                 )
             }
             CompositionLocalProvider(
@@ -98,6 +103,8 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize()) {
                         NaviCloudRoot(
                             platformSettings = { nav -> ServersScreen(nav) },
+                            // Плашка обновления сверху: баннер «продолжить» не наезжает на неё
+                            topBannerInset = if (updateAvailable != null) 80.dp else 0.dp,
                         )
                         // Плашка обновления — поверх всего и под статус-баром.
                         UpdateBanner(
