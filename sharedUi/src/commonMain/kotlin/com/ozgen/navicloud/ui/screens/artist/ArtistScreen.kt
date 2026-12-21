@@ -183,14 +183,9 @@ fun ArtistScreen(navController: NavController, artistId: String, vm: ArtistViewM
                                 // her açılışta değişiyordu, bu yüzden foto her sefer yeniden çekiliyordu.
                                 val artImgKey = com.ozgen.navicloud.ui.components.LocalArtResolver.current
                                     .artistImageCacheKey(detail.artist.id)
-                                coil3.compose.AsyncImage(
-                                    model = coil3.request.ImageRequest.Builder(coil3.compose.LocalPlatformContext.current)
-                                        .data(detail.imageUrl)
-                                        .diskCacheKey(artImgKey)
-                                        .memoryCacheKey(artImgKey)
-                                        .crossfade(true)
-                                        .build(),
-                                    contentDescription = null,
+                                com.ozgen.navicloud.ui.components.CoverArtImage(
+                                    url = detail.imageUrl,
+                                    cacheKey = artImgKey,
                                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                 )

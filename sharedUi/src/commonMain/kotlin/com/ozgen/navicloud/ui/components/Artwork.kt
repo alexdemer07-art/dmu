@@ -1,14 +1,9 @@
 package com.ozgen.navicloud.ui.components
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -21,6 +16,9 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.compose.LocalPlatformContext
+import com.ozgen.navicloud.ui.res.Res
+import com.ozgen.navicloud.ui.res.dance_01
+import org.jetbrains.compose.resources.painterResource
 
 /**
  * Resolves a Subsonic coverArt id (+ optional pixel size) to an authenticated URL
@@ -47,6 +45,45 @@ class ArtResolver(
 
 val LocalArtResolver = staticCompositionLocalOf { ArtResolver(0L) { _, _ -> null } }
 
+/** Обложка с единым фолбэком: dance_01 показывается, если URL нет или загрузка упала. */
+@Composable
+fun CoverArtImage(
+    url: String?,
+    cacheKey: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    useCrossfade: Boolean = true,
+) {
+    val fallback = painterResource(Res.drawable.dance_01)
+    if (url.isNullOrBlank()) {
+        Image(
+            painter = fallback,
+            contentDescription = null,
+            contentScale = contentScale,
+            modifier = modifier,
+        )
+        return
+    }
+    val request = ImageRequest.Builder(LocalPlatformContext.current)
+        .data(url)
+        .apply {
+            if (!cacheKey.isNullOrBlank()) {
+                diskCacheKey(cacheKey)
+                memoryCacheKey(cacheKey)
+            }
+            if (useCrossfade) crossfade(true)
+        }
+        .build()
+    AsyncImage(
+        model = request,
+        contentDescription = null,
+        contentScale = contentScale,
+        error = fallback,
+        fallback = fallback,
+        modifier = modifier,
+    )
+}
+
 @Composable
 fun Artwork(
     coverArt: String?,
@@ -60,27 +97,11 @@ fun Artwork(
         modifier = modifier.clip(RoundedCornerShape(cornerRadius)),
         contentAlignment = Alignment.Center,
     ) {
-        if (url != null) {
-            val key = resolver.cacheKey(coverArt, sizePx)
-            AsyncImage(
-                model = ImageRequest.Builder(LocalPlatformContext.current)
-                    .data(url)
-                    .diskCacheKey(key)
-                    .memoryCacheKey(key)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
-            Icon(
-                Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(48.dp),
-            )
-        }
+        CoverArtImage(
+            url = url,
+            cacheKey = resolver.cacheKey(coverArt, sizePx),
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
     }
 }

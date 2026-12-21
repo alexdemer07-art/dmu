@@ -152,16 +152,12 @@ fun MiniVinylWindow(
                                 .clip(CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (track?.artworkUrl != null) {
-                                AsyncImage(
-                                    model = track.artworkUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh))
-                            }
+                            com.ozgen.navicloud.ui.components.CoverArtImage(
+                                url = track?.artworkUrl,
+                                cacheKey = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
 
                         // Statik vektör overlay: oluk çizgileri + label halkası + orta delik

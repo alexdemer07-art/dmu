@@ -133,8 +133,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp as lerpDp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
+import com.ozgen.navicloud.ui.components.CoverArtImage
 import coil3.request.crossfade
 import coil3.compose.LocalPlatformContext
 import com.ozgen.navicloud.core.model.Lyrics
@@ -335,13 +334,11 @@ fun PlayerSheet(
             // RenderEffect — minSdk 31), the dominant gradient tames it on top
             val artKey = artResolver.cacheKey(item.song.coverArt)
             if (appearance.albumArtGlow && progress > 0.1f) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalPlatformContext.current)
-                        .data(item.artworkUrl)
-                        .diskCacheKey(artKey).memoryCacheKey(artKey)
-                        .build(),
-                    contentDescription = null,
+                CoverArtImage(
+                    url = item.artworkUrl,
+                    cacheKey = artKey,
                     contentScale = ContentScale.Crop,
+                    useCrossfade = false,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = 0.35f * progress }
@@ -452,12 +449,9 @@ fun PlayerSheet(
             if (expanded && !queueShown) {
                 ArtPager(player = vm.player, modifier = artModifier)
             } else {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalPlatformContext.current)
-                        .data(item.artworkUrl)
-                        .diskCacheKey(artKey).memoryCacheKey(artKey)
-                        .build(),
-                    contentDescription = null,
+                CoverArtImage(
+                    url = item.artworkUrl,
+                    cacheKey = artKey,
                     contentScale = ContentScale.Fit,
                     modifier = artModifier,
                 )
@@ -558,12 +552,9 @@ private fun ArtPager(player: PlayerController, modifier: Modifier = Modifier) {
     HorizontalPager(state = pagerState, modifier = modifier) { page ->
         val qItem = state.queue.getOrNull(page)
         val key = resolver.cacheKey(qItem?.song?.coverArt)
-        AsyncImage(
-            model = ImageRequest.Builder(LocalPlatformContext.current)
-                .data(qItem?.artworkUrl)
-                .diskCacheKey(key).memoryCacheKey(key)
-                .build(),
-            contentDescription = null,
+        CoverArtImage(
+            url = qItem?.artworkUrl,
+            cacheKey = key,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
         )

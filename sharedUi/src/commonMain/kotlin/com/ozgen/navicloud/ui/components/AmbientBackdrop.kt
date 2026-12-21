@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import com.ozgen.navicloud.ui.theme.LocalAppearancePreferences
 
 /**
@@ -33,14 +32,11 @@ fun AmbientBackdrop(
     val url = resolver.url(coverArt, 200) ?: return
     val key = resolver.cacheKey(coverArt, 200)
     Box(modifier.fillMaxWidth().height(height)) {
-        AsyncImage(
-            model = coil3.request.ImageRequest.Builder(coil3.compose.LocalPlatformContext.current)
-                .data(url)
-                .diskCacheKey(key)
-                .memoryCacheKey(key)
-                .build(),
-            contentDescription = null,
+        CoverArtImage(
+            url = url,
+            cacheKey = key,
             contentScale = ContentScale.Crop,
+            useCrossfade = false,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = 0.30f }

@@ -61,6 +61,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,12 +151,12 @@ fun MiniPlayerWindow(
                 Box(Modifier.fillMaxSize()) {
                     // Faint, blur'lu kapak — zemin cover'dan gelen tema (telefon dili)
                     track?.artworkUrl?.takeIf { appearance.albumArtGlow }?.let { url ->
-                        AsyncImage(
-                            model = url,
-                            contentDescription = null,
+                        com.ozgen.navicloud.ui.components.CoverArtImage(
+                            url = url,
+                            cacheKey = null,
                             contentScale = ContentScale.Crop,
-                            alpha = 0.45f,
-                            modifier = Modifier.fillMaxSize().blur(30.dp),
+                            useCrossfade = false,
+                            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.45f }.blur(30.dp),
                         )
                     }
                     // Okunabilirlik için karartıcı dikey scrim
@@ -173,19 +174,12 @@ fun MiniPlayerWindow(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f).miniWindowDrag(win, model, scope),
                         ) {
-                            if (track?.artworkUrl != null) {
-                                AsyncImage(
-                                    model = track.artworkUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
-                                )
-                            } else {
-                                Box(
-                                    Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0x22FFFFFF)),
-                                )
-                            }
+                            com.ozgen.navicloud.ui.components.CoverArtImage(
+                                url = track?.artworkUrl,
+                                cacheKey = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
