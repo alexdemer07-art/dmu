@@ -730,28 +730,56 @@ def test_rest_stream_gives_up_on_hanging_tunnel(client, settings, source, monkey
     response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}, follow_redirects=False)
     elapsed = time.monotonic() - started
 
-    assert response.status_code == 302, "после таймаута должен играть серверный источник"
-    assert response.headers["location"] == SOURCE_URL
+    assert response.status_code == 200, "после таймаута должен играть серверный источник"
+    assert response.content == b"ID3"
     assert elapsed < 1.0, f"запрос держался {elapsed:.1f} с"
 
 
-def test_rest_stream_redirects_hitmo_to_the_cdn(client, monkeypatch):
-    """HitMo отдаётся 302-м: звук идёт телефон → CDN, мимо VPS (E0).
+def test_rest_stream_proxies_hitmo_through_the_server(client, monkeypatch):
+    """`/rest/stream` проксирует HitMo через VPS, а не отдаёт 302 на CDN.
 
-    YouTube так нельзя — его адрес привязан к IP сервера, поэтому для него
-    остаётся прокси (см. соседний тест).
+    С мобильных сетей домены HitMo-CDN бывают недоступны, а редирект с Range
+    ломает клиентский кэш и даёт вечную буферизацию.
     """
 
     async def fake_open(url: str, headers: dict[str, str]):
-        return FakeUpstream(chunks=(b"PROBE",))
+        return FakeUpstream(chunks=(b"PROXY",))
 
     monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
     monkeypatch.setattr(player, "_open_source", fake_open)
 
     response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}, follow_redirects=False)
 
-    assert response.status_code == 302
-    assert response.headers["location"] == SOURCE_URL
+    assert response.status_code == 200
+    assert response.content == b"PROXY"
+    assert response.headers["content-type"] == "audio/mpeg"
+
+
+def test_rest_stream_proxies_range_requests(client, monkeypatch):
+    """Перемотка/префетч: Range клиента доходит до источника, ответ 206 проходит."""
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    async def fake_open(url: str, headers: dict[str, str]):
+        seen.append((url, dict(headers)))
+        return FakeUpstream(
+            status_code=206,
+            chunks=(b"MP3",),
+            headers={"content-type": "audio/mpeg", "content-range": "bytes 0-2/100"},
+        )
+
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", fake_open)
+
+    response = client.get(
+        "/rest/stream.view",
+        params={**auth(), "id": "tr_1"},
+        headers={"Range": "bytes=0-2"},
+    )
+
+    assert response.status_code == 206
+    assert response.content == b"MP3"
+    assert response.headers["content-range"] == "bytes 0-2/100"
+    assert seen == [(SOURCE_URL, {"range": "bytes=0-2"})]
 
 
 def test_rest_stream_proxies_youtube_from_the_server(client, monkeypatch):
@@ -779,7 +807,7 @@ def test_rest_stream_proxies_youtube_from_the_server(client, monkeypatch):
 
 
 def test_rest_download_also_uses_the_server_source(client, monkeypatch):
-    """`download` нужен для офлайн-кэша: HitMo — 302 на CDN, YouTube — прокси."""
+    """`download` нужен для офлайн-кэша: и HitMo, и YouTube идут через прокси."""
 
     async def fake_open(url: str, headers: dict[str, str]):
         return FakeUpstream(chunks=(b"FILE",))
@@ -789,31 +817,8 @@ def test_rest_download_also_uses_the_server_source(client, monkeypatch):
 
     response = client.get("/rest/download.view", params={**auth(), "id": "tr_1"}, follow_redirects=False)
 
-    assert response.status_code == 302
-    assert response.headers["location"] == SOURCE_URL
-
-
-def test_rest_stream_redirects_even_when_the_probe_hangs(client, monkeypatch):
-    """Проверка перед 302 не задерживает звук: не успела — отдаём адрес как есть.
-
-    Замер 2026-12-01: один CDN-край отвечал 25 с на первый байт. Проба с
-    общим таймаутом 10 с превращала это в ошибку вместо музыки.
-    """
-
-    async def hanging_open(url: str, headers: dict[str, str]):
-        await asyncio.sleep(5)
-        return FakeUpstream(chunks=(b"",))
-
-    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
-    monkeypatch.setattr(player, "_open_source", hanging_open)
-    monkeypatch.setattr(player, "PROBE_TIMEOUT", 0.05)
-
-    started = time.monotonic()
-    response = client.get("/rest/stream.view", params={**auth(), "id": "tr_1"}, follow_redirects=False)
-
-    assert response.status_code == 302
-    assert response.headers["location"] == SOURCE_URL
-    assert time.monotonic() - started < 1.0, "проба держала ответ"
+    assert response.status_code == 200
+    assert response.content == b"FILE"
 
 
 def test_rest_stream_still_prefers_the_pc(client, settings, source, monkeypatch):

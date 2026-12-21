@@ -169,25 +169,64 @@ def _title_matches(want: set[str], have: set[str]) -> bool:
     return want <= have or have <= want
 
 
+_VARIANT_MARKERS = (
+    "live",
+    "unreleased",
+    "karaoke",
+    "караоке",
+    "instrumental",
+    "минус",
+    "минусовк",
+    "cover",
+    "кавер",
+    "remix",
+    "slowed",
+    "reverb",
+    "nightcore",
+    "acoustic",
+)
+
+
+def _variant_penalty(want_title: str, want_tokens: set[str], have_tokens: set[str]) -> int:
+    """Чужая версия вместо оригинала: live/кавер/ремикс/минус.
+
+    Название может совпадать по словам (`Song [UnreleasedLive]` тоже содержит
+    `Song`), но это не тот трек, который просил человек. Если сам запрос
+    содержит пометку (`Романс (Live)`), она не штрафуется.
+    """
+    extra = " ".join(sorted(have_tokens - want_tokens)).casefold()
+    wanted = (want_title or "").casefold()
+    for marker in _VARIANT_MARKERS:
+        if marker in wanted:
+            continue
+        if marker in extra:
+            return 1
+    return 0
+
+
 def pick_hitmo(
     tracks: list["HitmoTrack"], artist: str, title: str, expected_duration: int | None = None
 ) -> "HitmoTrack | None":
     """Тот же трек из выдачи HitMo: совпали название, исполнитель и длительность.
 
     Совпадение должно быть точным по словам, а не «похоже»: у одного артиста
-    десятки песен, и первая строка выдачи — не всегда нужная. При равном праве
-    выигрывает более старая загрузка: поздние перезаливы чаще пережаты.
+    десятки песен, и первая строка выдачи — не всегда нужная. Среди вариантов
+    сначала предпочитаем оригинал без пометок live/remix/cover, затем самый
+    близкий по длительности, и только потом более старую загрузку: поздние
+    перезаливы чаще пережаты, но старый «UnreleasedLive» с разницей в 40 секунд
+    оригиналом не является.
     """
     want_title = _tokens(title)
     want_artist = _tokens(artist)
     if not want_title and not want_artist:
         return None
 
-    ranked: list[tuple[int, "HitmoTrack"]] = []
+    ranked: list[tuple[int, int, int, "HitmoTrack"]] = []
     for track in tracks:
         if not getattr(track, "url", None):
             continue
-        if want_title and not _title_matches(want_title, _tokens(getattr(track, "title", ""))):
+        have_title = _tokens(getattr(track, "title", ""))
+        if want_title and not _title_matches(want_title, have_title):
             continue
         if want_artist:
             # Только поле исполнителя: в названии кавер часто пишут «(Сплин
@@ -198,13 +237,20 @@ def pick_hitmo(
         duration = getattr(track, "duration", None)
         if expected_duration and duration and abs(duration - expected_duration) > 60:
             continue
+        if expected_duration:
+            diff = abs(int(duration) - int(expected_duration)) if duration else 999
+        else:
+            diff = 0
+        variant = _variant_penalty(title, want_title, have_title)
         # Без даты — в конец списка: 99999999 больше любой реальной даты.
-        ranked.append((getattr(track, "date", None) or 99999999, track))
+        ranked.append(
+            (variant, diff, getattr(track, "date", None) or 99999999, track)
+        )
 
     if not ranked:
         return None
-    ranked.sort(key=lambda item: item[0])
-    return ranked[0][1]
+    ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+    return ranked[0][3]
 
 
 def parse_ytdlp_url(stdout: str) -> str | None:

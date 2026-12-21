@@ -549,6 +549,40 @@ def test_pick_hitmo_skips_wrong_duration():
     assert picked.id == "3"
 
 
+def test_pick_hitmo_prefers_exact_duration_and_original_over_old_live():
+    """Oliver Tree — Life Goes On: старый [UnreleasedLive] на 203 с не должен
+    перебивать оригинал на 162 с при длительности трека в каталоге 161 с."""
+    tracks = [
+        _hitmo_track(
+            "live",
+            "Oliver Tree",
+            "Life Goes On [UnreleasedLive]",
+            url="https://ru.hitmox.net/get/music/20201210/Oliver_Tree_-_Life_Goes_On_UnreleasedLive_71913448.mp3",
+            duration=203,
+            date=20201210,
+        ),
+        _hitmo_track(
+            "original",
+            "Oliver Tree",
+            "Life Goes On",
+            url="https://ru.hitmoz.org/get/music/20210530/Oliver_Tree_-_Life_Goes_On_72985817.mp3",
+            duration=162,
+            date=20210530,
+        ),
+        _hitmo_track(
+            "remix",
+            "Oliver Tree",
+            "Life Goes On (Alok Remix)",
+            url="https://ru.hitmoz.org/get/music/20260506/remix.mp3",
+            duration=161,
+            date=20260506,
+        ),
+    ]
+    picked = sources.pick_hitmo(tracks, "Oliver Tree", "Life Goes On", 161)
+    assert picked is not None
+    assert picked.id == "original"
+
+
 def test_pick_hitmo_prefers_older_upload():
     """При равном праве выигрывает старая загрузка: поздние перезаливы пережаты."""
     tracks = [
