@@ -156,14 +156,22 @@ def _run_flat(target: str, *, timeout: float = YTDLP_TIMEOUT) -> list[dict] | No
     except (OSError, subprocess.TimeoutExpired) as exc:
         log.warning("discovery: yt-dlp не отработал: %s", type(exc).__name__)
         return None
-    if done.returncode != 0:
-        log.warning("discovery: yt-dlp завершился с кодом %s", done.returncode)
+    # С `--ignore-errors` один недоступный ролик даёт код 1 при валидном JSON
+    # в stdout; выбрасывать такую выдачу нельзя.
+    raw = done.stdout or ""
+    if not raw.strip():
+        if done.returncode != 0:
+            log.warning("discovery: yt-dlp завершился с кодом %s", done.returncode)
         return None
     try:
-        payload = json.loads(done.stdout or "")
+        payload = json.loads(raw)
     except (TypeError, ValueError):
+        if done.returncode != 0:
+            log.warning("discovery: yt-dlp завершился с кодом %s", done.returncode)
         log.warning("discovery: yt-dlp вернул не JSON")
         return None
+    if done.returncode != 0:
+        log.info("discovery: yt-dlp вернул частичный JSON (код %s)", done.returncode)
     if isinstance(payload, dict):
         entries = payload.get("entries")
         if isinstance(entries, list):

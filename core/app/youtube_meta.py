@@ -240,14 +240,24 @@ def fetch_meta(
     except (OSError, subprocess.TimeoutExpired) as exc:
         log.warning("yt-dlp метаданные не отработал: %s", type(exc).__name__)
         return None
-    if done.returncode != 0:
-        log.warning("yt-dlp метаданные завершился с кодом %s", done.returncode)
+    # `--ignore-errors` отдаёт код 1, если в выдаче встретился хотя бы один
+    # недоступный ролик, но валидный JSON при этом уже записан в stdout.
+    # Раньше такой ответ выбрасывался и обогащение вечно падало на каждом
+    # треке; разбираем JSON, а код проверяем только при пустом/битом stdout.
+    raw = done.stdout or ""
+    if not raw.strip():
+        if done.returncode != 0:
+            log.warning("yt-dlp метаданные завершился с кодом %s", done.returncode)
         return None
     try:
-        json.loads(done.stdout or "")
+        json.loads(raw)
     except (TypeError, ValueError):
+        if done.returncode != 0:
+            log.warning("yt-dlp метаданные завершился с кодом %s", done.returncode)
         log.warning("yt-dlp метаданные вернули не JSON")
         return None
+    if done.returncode != 0:
+        log.info("yt-dlp метаданные вернул частичный JSON (код %s)", done.returncode)
     entries = parse_search_output(done.stdout)
     best = pick_candidate(entries, artist, title, duration)
     if best is None:

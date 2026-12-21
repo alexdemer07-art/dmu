@@ -320,6 +320,52 @@ def test_failure_is_checked_inside_lock(db, monkeypatch):
     assert outcomes == ["error", "error"]
 
 
+def test_slow_youtube_search_does_not_block_hitmo_for_another_track(db, monkeypatch):
+    """Пока один пользователь ждёт `yt-dlp` (до минуты), клик другого по
+    треку, который есть на HitMo, не должен ждать его и тем более падать по
+    таймауту «источник занят»."""
+    youtube_started = threading.Event()
+    release = threading.Event()
+
+    def fake_hitmo(artist, title, *args, **kwargs):
+        if title == "Нет на хитмо":
+            return None
+        return sources.Candidate(provider=sources.PROVIDER_HITMO, url=HITMO_URL)
+
+    def fake_youtube(artist, title, *args, **kwargs):
+        youtube_started.set()
+        release.wait(timeout=5)
+        return None
+
+    monkeypatch.setattr(sources, "_resolve_hitmo", fake_hitmo)
+    monkeypatch.setattr(sources, "_resolve_youtube", fake_youtube)
+    now = dt.datetime(2026, 11, 21, 12, 0, 0)
+
+    slow = threading.Thread(
+        target=lambda: _swallow(
+            sources.resolve, db, "tr_1", "Артист", "Нет на хитмо", 205, now=now
+        )
+    )
+    slow.start()
+    try:
+        assert youtube_started.wait(timeout=2), "медленный YouTube-поиск не начался"
+        began = time.monotonic()
+        stream = sources.resolve(db, "tr_2", "Артист", "Выхода нет", 200, now=now)
+        elapsed = time.monotonic() - began
+        assert stream.url == HITMO_URL
+        assert elapsed < 1.0, "HitMo-поиск ждал чужой YouTube-поиск"
+    finally:
+        release.set()
+        slow.join(timeout=5)
+
+
+def _swallow(func, *args, **kwargs):
+    try:
+        return func(*args, **kwargs)
+    except Exception:
+        return None
+
+
 def test_foreground_click_does_not_wait_for_background_warm(db, monkeypatch):
     """Долгий фоновый поиск (yt-dlp до 60 с) не должен блокировать клик человека."""
     started = threading.Event()
@@ -773,33 +819,44 @@ def test_failure_is_cached(db, monkeypatch):
     assert set(sources._FAILURES) == {"tr_2"}
 
 
-# --- 9. один поиск одновременно ------------------------------------------------
+# --- 9. ограничения параллельных поисков --------------------------------------
 
 
-def test_resolve_is_serialized(db, monkeypatch):
-    """Два трека — два потока, но `yt-dlp` в один момент только один.
-
-    На 1 vCPU параллельный поиск не ускоряет выдачу, а отнимает ядро у прокси.
-    """
-    running = 0
-    peak = 0
+def test_hitmo_serialized_and_youtube_capped_at_two(db, monkeypatch):
+    """HitMo-поиск идёт по одному (быстрые запросы), а тяжёлые YouTube-поиски
+    ограничены двумя процессами на 2 vCPU; при этом YouTube одного трека не
+    держит HitMo-замок другого."""
+    hitmo_running = 0
+    hitmo_peak = 0
+    yt_running = 0
+    yt_peak = 0
     guard = threading.Lock()
 
-    def slow(*args, **kwargs):
-        nonlocal running, peak
+    def slow_hitmo(*args, **kwargs):
+        nonlocal hitmo_running, hitmo_peak
         with guard:
-            running += 1
-            peak = max(peak, running)
-        time.sleep(0.15)
+            hitmo_running += 1
+            hitmo_peak = max(hitmo_peak, hitmo_running)
+        time.sleep(0.1)
         with guard:
-            running -= 1
+            hitmo_running -= 1
         return None
 
-    monkeypatch.setattr(sources, "_resolve_hitmo", slow)
-    monkeypatch.setattr(sources, "_resolve_youtube", slow)
+    def slow_youtube(*args, **kwargs):
+        nonlocal yt_running, yt_peak
+        with guard:
+            yt_running += 1
+            yt_peak = max(yt_peak, yt_running)
+        time.sleep(0.15)
+        with guard:
+            yt_running -= 1
+        return None
+
+    monkeypatch.setattr(sources, "_resolve_hitmo", slow_hitmo)
+    monkeypatch.setattr(sources, "_resolve_youtube", slow_youtube)
 
     now = dt.datetime(2026, 11, 21, 12, 0, 0)
-    start = threading.Barrier(2)
+    start = threading.Barrier(3)
 
     def worker(track_id: str, title: str) -> None:
         start.wait()
@@ -809,13 +866,15 @@ def test_resolve_is_serialized(db, monkeypatch):
     threads = [
         threading.Thread(target=worker, args=("tr_1", "Романс")),
         threading.Thread(target=worker, args=("tr_2", "Выхода нет")),
+        threading.Thread(target=worker, args=("tr_3", "Линия жизни")),
     ]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(timeout=10)
 
-    assert peak == 1
+    assert hitmo_peak == 1
+    assert yt_peak <= 2
 
 
 def test_failure_cache_is_thread_safe_under_load(db):

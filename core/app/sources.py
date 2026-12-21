@@ -277,15 +277,21 @@ _MISSING_HITMO_REPORTED = False
 # `pop` — а на 1 vCPU это падение запроса, а не редкая аномалия.
 _FAILURES_LOCK = threading.Lock()
 
-# Один поиск одновременно: на 1 vCPU параллельные `yt-dlp` — это не скорость,
-# а два процесса, дерущихся за ядро. Остальные ждут здесь же.
-#
-# Фоновый прогрев идёт через отдельную блокировку: если прогрев уже начал
-# долгий поиск (yt-dlp до 60 с), клик человека не должен стоять за ним в
-# очереди. Сам прогрев по-прежнему уступает: перед каждым треком он смотрит
-# `is_resolving()` (занята ли пользовательская блокировка).
+# Быстрый HitMo-поиск сериализуем отдельно от тяжёлого YouTube: пока один
+# пользователь ждёт `yt-dlp`, клик другого по треку, который есть на HitMo,
+# не должен стоять в очереди за чужим поиском. Фоновый прогрев идёт через
+# отдельную блокировку и перед каждым треком смотрит `is_resolving()`.
 _RESOLVE_LOCK = threading.Lock()
 _BACKGROUND_RESOLVE_LOCK = threading.Lock()
+# YouTube (`yt-dlp`) — не больше двух процессов одновременно на 2 vCPU: один
+# ещё терпимо, десяток конкурирующих подпроцессов вешает сервер.
+_YOUTUBE_SEM = threading.Semaphore(2)
+_YOUTUBE_INFLIGHT = 0
+_YOUTUBE_INFLIGHT_LOCK = threading.Lock()
+# Один и тот же трек в один момент ищет только один поток; второй дождётся и
+# возьмёт готовую ссылку или запомненную неудачу.
+_TRACK_LOCKS: dict[str, tuple[threading.Lock, int]] = {}
+_TRACK_LOCKS_GUARD = threading.Lock()
 # Сколько пользовательский клик ждёт чужой поиск. Раньше ждал до 60 с
 # (пока yt-dlp не сдастся): два пропуска подряд — и второй трек висел минуту.
 # Лучше через 15 с честно сказать «занято», чем держать телефон в тишине.
@@ -360,6 +366,92 @@ def _cached(
     return None
 
 
+def _track_lock(track_id: str) -> threading.Lock:
+    """Замок одного трека: одинаковые клики не запускают два поиска."""
+    with _TRACK_LOCKS_GUARD:
+        entry = _TRACK_LOCKS.get(track_id)
+        if entry is None:
+            lock = threading.Lock()
+            count = 0
+        else:
+            lock, count = entry
+        _TRACK_LOCKS[track_id] = (lock, count + 1)
+    lock.acquire()
+    return lock
+
+
+def _release_track_lock(track_id: str, lock: threading.Lock) -> None:
+    lock.release()
+    with _TRACK_LOCKS_GUARD:
+        entry = _TRACK_LOCKS.get(track_id)
+        if entry is None:
+            return
+        held, count = entry
+        if count <= 1:
+            _TRACK_LOCKS.pop(track_id, None)
+        else:
+            _TRACK_LOCKS[track_id] = (held, count - 1)
+
+
+def _search_provider(
+    provider: str,
+    artist: str,
+    title: str,
+    expected_duration: int | None,
+    *,
+    mirrors: tuple[str, ...] | list[str],
+    ytdlp_timeout: float,
+) -> Candidate | None:
+    try:
+        if provider == PROVIDER_HITMO:
+            return _resolve_hitmo(artist, title, expected_duration, mirrors=mirrors)
+        return _resolve_youtube(
+            artist, title, expected_duration, timeout=ytdlp_timeout
+        )
+    except Exception as exc:  # noqa: BLE001 — источник неофициальный, он вправе падать
+        # Тип, а не текст: у httpx в тексте полный URL с подписью.
+        log.warning("источник %s не ответил: %s", provider, type(exc).__name__)
+        return None
+
+
+def _accept_candidate(
+    db_path: Path,
+    track_id: str,
+    provider: str,
+    found: Candidate | None,
+    moment: dt.datetime,
+    mirrors: tuple[str, ...] | list[str],
+    cdn: tuple[str, ...] | list[str],
+) -> Stream | None:
+    if found is None:
+        return None
+    # Адрес проверяем до записи: мусор в базе потом попадёт в прокси.
+    if not allowed_host(found.url, mirrors, cdn):
+        log.warning(
+            "источник %s предложил адрес вне allowlist: %s",
+            provider,
+            urlparse(found.url).hostname,
+        )
+        return None
+    stream = Stream(
+        track_id=track_id,
+        provider=found.provider,
+        url=found.url,
+        mime=found.mime,
+        size=found.size,
+        bitrate=found.bitrate,
+        expires_at=expires_at(found.url, now=moment),
+    )
+    if stream.expires_at is None:
+        # Ссылка уже мертва: сохранять её как свежую — значит кормить
+        # клиента 403 и переразрешать трек на каждом клике.
+        log.warning("источник %s отдал протухшую ссылку", provider)
+        return None
+    _save(db_path, stream, moment)
+    _forget_failure(track_id)
+    return stream
+
+
 def resolve(
     db_path: Path,
     track_id: str,
@@ -389,6 +481,11 @@ def resolve(
     сервера), поэтому для YouTube он резолвит сам. Неудачу такого узкого поиска
     не запоминаем: иначе промах HitMo на пять минут закрыл бы и полный
     `/api/stream`, где YouTube мог бы сработать.
+
+    Два этапа разведены: быстрый HitMo под коротким замком, тяжёлый YouTube
+    под отдельным семафором (не больше двух `yt-dlp` сразу). Пока один
+    пользователь ждёт YouTube, клик другого по HitMo-треку проходит без
+    ожидания. Фоновый прогрев греет только HitMo: `yt-dlp` в фоне не спамит.
     """
     moment = now or _now()
     cached = _cached(db_path, track_id, moment, mirrors, cdn, providers=providers)
@@ -399,88 +496,113 @@ def resolve(
     if _recently_failed(track_id, moment):
         raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
 
-    # Ждём семафор только те, кому действительно надо искать. Фоновый
-    # прогрев не занимает пользовательскую блокировку — клик не ждёт его 60 с.
-    lock = _BACKGROUND_RESOLVE_LOCK if background else _RESOLVE_LOCK
-    if background:
-        acquired = lock.acquire()
-    else:
-        acquired = lock.acquire(timeout=RESOLVE_WAIT_TIMEOUT)
-    if not acquired:
-        raise SourceError(
-            "источник сейчас занят другим поиском, попробуй ещё раз через несколько секунд"
-        )
+    tlock = _track_lock(track_id)
     try:
         cached = _cached(db_path, track_id, moment, mirrors, cdn, providers=providers)
         if cached is not None:
             return cached
-
-        # Пока стояли в очереди, сосед уже сходил и не нашёл: второй поиск
-        # на 1 ядре — это ещё двадцать секунд ожидания без нового шанса.
         if _recently_failed(track_id, moment):
             raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
 
-        for provider in provider_order(artist, title):
-            if providers is not None and provider not in providers:
-                continue
-            try:
-                if provider == PROVIDER_HITMO:
-                    found = _resolve_hitmo(
-                        artist, title, expected_duration, mirrors=mirrors
-                    )
-                else:
-                    found = _resolve_youtube(
-                        artist, title, expected_duration, timeout=ytdlp_timeout
-                    )
-            except Exception as exc:  # noqa: BLE001 — источник неофициальный, он вправе падать
-                # Тип, а не текст: у httpx в тексте полный URL с подписью.
-                log.warning("источник %s не ответил: %s", provider, type(exc).__name__)
-                continue
+        ordered = [
+            provider
+            for provider in provider_order(artist, title)
+            if providers is None or provider in providers
+        ]
+        if background:
+            ordered = [provider for provider in ordered if provider == PROVIDER_HITMO]
 
-            if found is None:
-                continue
-            # Адрес проверяем до записи: мусор в базе потом попадёт в прокси.
-            if not allowed_host(found.url, mirrors, cdn):
-                log.warning(
-                    "источник %s предложил адрес вне allowlist: %s",
-                    provider,
-                    urlparse(found.url).hostname,
+        if PROVIDER_HITMO in ordered:
+            # Фоновый прогрев не занимает пользовательскую блокировку — клик
+            # не ждёт его долгий поиск.
+            lock = _BACKGROUND_RESOLVE_LOCK if background else _RESOLVE_LOCK
+            if background:
+                acquired = lock.acquire()
+            else:
+                acquired = lock.acquire(timeout=RESOLVE_WAIT_TIMEOUT)
+            if not acquired:
+                raise SourceError(
+                    "источник сейчас занят другим поиском, попробуй ещё раз через несколько секунд"
                 )
-                continue
+            try:
+                cached = _cached(
+                    db_path, track_id, moment, mirrors, cdn, providers=providers
+                )
+                if cached is not None:
+                    return cached
+                # Пока стояли в очереди, сосед уже сходил и не нашёл: второй
+                # поиск на 1 ядре — ещё двадцать секунд без нового шанса.
+                if _recently_failed(track_id, moment):
+                    raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
+                found = _search_provider(
+                    PROVIDER_HITMO,
+                    artist,
+                    title,
+                    expected_duration,
+                    mirrors=mirrors,
+                    ytdlp_timeout=ytdlp_timeout,
+                )
+                stream = _accept_candidate(
+                    db_path, track_id, PROVIDER_HITMO, found, moment, mirrors, cdn
+                )
+                if stream is not None:
+                    return stream
+            finally:
+                lock.release()
 
-            stream = Stream(
-                track_id=track_id,
-                provider=found.provider,
-                url=found.url,
-                mime=found.mime,
-                size=found.size,
-                bitrate=found.bitrate,
-                expires_at=expires_at(found.url, now=moment),
-            )
-            if stream.expires_at is None:
-                # Ссылка уже мертва: сохранять её как свежую — значит кормить
-                # клиента 403 и переразрешать трек на каждом клике.
-                log.warning("источник %s отдал протухшую ссылку", provider)
-                continue
-            _save(db_path, stream, moment)
-            _forget_failure(track_id)
-            return stream
+        if not background and PROVIDER_YOUTUBE in ordered:
+            if not _YOUTUBE_SEM.acquire(timeout=RESOLVE_WAIT_TIMEOUT):
+                raise SourceError(
+                    "источник сейчас занят другим поиском, попробуй ещё раз через несколько секунд"
+                )
+            try:
+                global _YOUTUBE_INFLIGHT
+                with _YOUTUBE_INFLIGHT_LOCK:
+                    _YOUTUBE_INFLIGHT += 1
+                try:
+                    cached = _cached(
+                        db_path, track_id, moment, mirrors, cdn, providers=providers
+                    )
+                    if cached is not None:
+                        return cached
+                    if _recently_failed(track_id, moment):
+                        raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
+                    found = _search_provider(
+                        PROVIDER_YOUTUBE,
+                        artist,
+                        title,
+                        expected_duration,
+                        mirrors=mirrors,
+                        ytdlp_timeout=ytdlp_timeout,
+                    )
+                    stream = _accept_candidate(
+                        db_path, track_id, PROVIDER_YOUTUBE, found, moment, mirrors, cdn
+                    )
+                    if stream is not None:
+                        return stream
+                finally:
+                    with _YOUTUBE_INFLIGHT_LOCK:
+                        _YOUTUBE_INFLIGHT -= 1
+            finally:
+                _YOUTUBE_SEM.release()
 
         # Ни один источник не дал ссылки: помним это пять минут, чтобы не
         # повторять двадцатисекундный поиск на каждый клик. Узкий поиск
-        # (`providers`) не запоминаем: его промах не должен закрывать полный
-        # `/api/stream`, где сработал бы другой источник.
-        if providers is None:
+        # (`providers`) и фоновый прогрев (он не пробовал YouTube) не
+        # запоминаем: их промах не должен закрывать полный `/api/stream`.
+        if providers is None and not background:
             _remember_failure(track_id, moment)
     finally:
-        lock.release()
+        _release_track_lock(track_id, tlock)
 
     raise SourceError(f"источник для трека {track_id} не найден")
 
 
 def is_resolving() -> bool:
     """Идёт ли сейчас пользовательский поиск. По этому признаку фон уступает человеку."""
-    return _RESOLVE_LOCK.locked()
+    with _YOUTUBE_INFLIGHT_LOCK:
+        youtube_busy = _YOUTUBE_INFLIGHT > 0
+    return _RESOLVE_LOCK.locked() or youtube_busy
 
 
 def _recently_failed(track_id: str, moment: dt.datetime) -> bool:

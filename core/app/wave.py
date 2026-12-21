@@ -2018,7 +2018,7 @@ async def _genre_wave(
             break
 
     if track_genres:
-        _enqueue_missing_genres(db_path, pool)
+        _enqueue_missing_genres(db_path, pool, selected=selected)
     if not selected and errors:
         raise catalog.CatalogError(str(errors[0]))
     tracks = _clean_tracks(selected)
@@ -2280,7 +2280,7 @@ async def _subgenre_wave(
             break
 
     if track_genres:
-        _enqueue_missing_genres(db_path, pool)
+        _enqueue_missing_genres(db_path, pool, selected=selected)
     if not selected and errors:
         raise catalog.CatalogError(str(errors[0]))
     tracks = _clean_tracks(selected)
@@ -2321,23 +2321,52 @@ def _annotate_track_genres(db_path, items: Iterable[dict]) -> None:
         item["_genre_source"] = "track"
 
 
-def _enqueue_missing_genres(db_path, items: Iterable[dict]) -> None:
-    """Ставит в фон кандидатов пула без своих per-track жанров."""
-    cards: list[dict] = []
-    for item in items:
-        if not isinstance(item, dict) or not _track_store_id(item):
-            continue
-        cards.append(item)
-    if not cards:
+# Пул волны — сотни и тысячи кандидатов; складывать их все в очередь
+# обогащения значит забить её на сутки вперёд и молотить yt-dlp без остановки.
+# Сначала идут выбранные треки, затем ограниченный хвост пула.
+ENRICH_QUEUE_CAP = 60
+
+
+def _enqueue_missing_genres(
+    db_path,
+    items: Iterable[dict],
+    *,
+    selected: Iterable[dict] = (),
+    limit: int = ENRICH_QUEUE_CAP,
+) -> None:
+    """Ставит в фон выбранные треки и верхушку пула без своих per-track жанров."""
+    ordered: list[tuple[dict, int]] = []
+    seen: set[str] = set()
+    for priority, group in ((1, selected), (0, items)):
+        for item in group:
+            if not isinstance(item, dict):
+                continue
+            track_id = _track_store_id(item)
+            if not track_id or track_id in seen:
+                continue
+            seen.add(track_id)
+            ordered.append((item, priority))
+    if not ordered:
         return
     own = track_genre_store.own_genres_for_tracks(
-        db_path, [_track_store_id(item) for item in cards]
+        db_path, [_track_store_id(item) for item, _ in ordered]
     )
-    missing = [item for item in cards if _track_store_id(item) not in own]
-    if not missing:
-        return
+    missing = [
+        (item, priority)
+        for item, priority in ordered
+        if _track_store_id(item) not in own
+    ]
+    remaining = max(1, int(limit))
+    batches: dict[int, list[dict]] = {1: [], 0: []}
+    for item, priority in missing:
+        if remaining <= 0:
+            break
+        batches[priority].append(item)
+        remaining -= 1
     try:
-        enrich.enqueue_tracks(db_path, missing, priority=0)
+        for priority in (1, 0):
+            if batches[priority]:
+                enrich.enqueue_tracks(db_path, batches[priority], priority=priority)
     except Exception as exc:  # noqa: BLE001 — очередь не должна ронять волну
         log.warning("очередь обогащения не пополнена: %s", type(exc).__name__)
 
@@ -2468,7 +2497,7 @@ async def _personal_wave(
             break
 
     if track_genres:
-        _enqueue_missing_genres(db_path, pool)
+        _enqueue_missing_genres(db_path, pool, selected=result.get("tracks") or [])
     tracks = _clean_tracks(result.get("tracks") or [])
     return {
         "tracks": tracks,

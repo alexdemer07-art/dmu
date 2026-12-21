@@ -31,6 +31,10 @@ ENRICH_FIRST_DELAY = 180.0
 ENRICH_INTERVAL = 20.0
 ENRICH_IDLE = 300.0
 ENRICH_BACKOFF = 600.0
+# Повторные ошибки одной цели не крутятся по кругу каждые 10 минут: пауза
+# удваивается вплоть до суток, иначе битые треки навсегда занимают голову
+# очереди и постоянно будят yt-dlp на VPS.
+ENRICH_MAX_BACKOFF = 24 * 3600.0
 
 
 async def _wait(seconds: float) -> None:
@@ -334,10 +338,12 @@ async def enrich_loop(
     interval: float = ENRICH_INTERVAL,
     idle: float = ENRICH_IDLE,
     backoff: float = ENRICH_BACKOFF,
+    max_backoff: float = ENRICH_MAX_BACKOFF,
 ) -> None:
     """Фоновый добор метаданных. Уступает живому поиску трека и отменяется штатно."""
     await _wait(first_delay)
     cooled: dict[str, float] = {}
+    failures: dict[str, int] = {}
     while True:
         try:
             now = time.monotonic()
@@ -356,9 +362,16 @@ async def enrich_loop(
         if result is None:
             await _wait(idle)
         elif result.get("state") == "error":
-            cooled[str(result["track_id"])] = time.monotonic() + max(0.0, float(backoff))
+            track_id = str(result["track_id"])
+            streak = failures.get(track_id, 0) + 1
+            failures[track_id] = streak
+            base = max(0.0, float(backoff))
+            delay = min(max(0.0, float(max_backoff)), base * (2 ** (streak - 1)))
+            cooled[track_id] = time.monotonic() + delay
             await _wait(interval)
         else:
+            if result.get("track_id"):
+                failures.pop(str(result["track_id"]), None)
             await _wait(interval if result.get("fetched") else idle)
 
 

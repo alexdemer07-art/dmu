@@ -1,7 +1,7 @@
 # HANDOFF — Dmu
 
 Обновлено: 2026-12-21 · сессии «Главная: станция lo-fi», «ревью UI 0.1.44», «техдолг»,
-«per-track жанры, поджанры и discovery YouTube».
+«per-track жанры, поджанры и discovery YouTube», «фикс фонового обогащения и подгрузки».
 
 ## Цель
 
@@ -19,15 +19,22 @@
   (плейлист Deezer `6399372064` «Lofi Girl's favorites», фильтр explicit/вокала, до 20 треков,
   сдвиг окна по дням); `wave.wave_for_user(..., station="work")` — бесконечная станция,
   `exclude` + заворот по кругу, `seed.mode=station`.
-- `sources.resolve`: фоновый прогрев на отдельном `_BACKGROUND_RESOLVE_LOCK`; пользовательский
-  поиск ждёт замок не дольше `RESOLVE_WAIT_TIMEOUT=15 с` и возвращает понятное «занят»,
-  не запоминая это как неудачу трека (тест `test_foreground_gives_up_instead_of_waiting_minute`).
+- `sources.resolve`: два этапа — быстрый HitMo под `_RESOLVE_LOCK` (ожидание не дольше
+  `RESOLVE_WAIT_TIMEOUT=15 с`, без запоминания неудачи от «занят»), затем тяжёлый YouTube
+  под отдельным семафором `_YOUTUBE_SEM` (2 процесса). Пока один ждёт `yt-dlp`, HitMo-трек
+  другого не блокируется; одинаковые клики трека закрыты per-track замком; фоновый прогрев
+  греет только HitMo и YouTube в фоне не запускает.
+- Фоновое обогащение: `youtube_meta.fetch_meta` и `discovery._run_flat` разбирают валидный
+  частичный JSON от `yt-dlp --ignore-errors` даже при коде 1 (раньше это было вечное падение
+  и постоянный `yt-dlp` каждые ~20 с); `enrich_loop` растит backoff до суток на повторных
+  ошибках, `_enqueue_missing_genres` кладёт выбранные треки + хвост пула с лимитом 60.
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
-- Тесты: **1024 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
+- Тесты: **1029 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
   `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
-- Артефакты **0.1.47-dmu**: `build/DMU.apk` (code 61), `build/DMU-windows.zip` (code 1047);
+- Артефакты **0.1.48-dmu**: `build/DMU.apk` (code 62), `build/DMU-windows.zip` (code 1048);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
-  `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v13`.
+  `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v13`. В 0.1.48 у чипов поджанров на Главной
+  добавлен нижний отступ 4dp.
 - Чипы поджанров на Главной: сервер отдаёт только листья, по которым после
   фильтров волны есть треки (`track_genres.available_leaves` + `_playable_leaves`);
   на клиенте чип подсвечивается на время запроса, а пустой ответ показывается

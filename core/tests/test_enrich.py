@@ -290,6 +290,38 @@ async def test_loop_backs_off_failed_target_and_passes_skip(db, monkeypatch):
     assert waits == [0.0, 1.0, 2.0]
 
 
+async def test_loop_grows_backoff_for_target_that_keeps_failing(db, monkeypatch):
+    """Вчерашний баг: 10-минутные ретраи одних и тех же битых целей навсегда
+    занимали голову очереди и молотили yt-dlp каждые 20 секунд. Повторные
+    ошибки одной цели должны увеличивать паузу, а не крутиться по кругу."""
+    clock = {"now": 0.0}
+    attempt_times: list[float] = []
+
+    def fake_monotonic() -> float:
+        return clock["now"]
+
+    async def fake_wait(seconds: float) -> None:
+        clock["now"] += float(seconds) + 1.0
+        if len(attempt_times) >= 3:
+            raise asyncio.CancelledError
+
+    async def fake_one(db_path, *, skip=frozenset()):
+        if "tr_bad" not in skip:
+            attempt_times.append(clock["now"])
+            return {"track_id": "tr_bad", "state": "error", "fetched": [], "errors": ["youtube"]}
+        return {"track_id": "tr_other", "state": "done", "fetched": ["youtube"], "errors": []}
+
+    monkeypatch.setattr(enrich.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(enrich, "_wait", fake_wait)
+    monkeypatch.setattr(enrich.sources, "is_resolving", lambda: False)
+    monkeypatch.setattr(enrich, "enrich_one", fake_one)
+    with pytest.raises(asyncio.CancelledError):
+        await enrich.enrich_loop(db, first_delay=0, interval=0, idle=0, backoff=10)
+    assert len(attempt_times) == 3
+    assert attempt_times[1] - attempt_times[0] >= 10
+    assert attempt_times[2] - attempt_times[1] >= 20
+
+
 async def test_lifespan_starts_enrich_loop_and_not_tags_loop(tmp_path, secret_key, monkeypatch):
     settings = Settings(
         db_path=tmp_path / "dmu.db",

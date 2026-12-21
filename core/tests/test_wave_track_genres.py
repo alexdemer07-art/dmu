@@ -204,3 +204,19 @@ async def test_per_track_genres_override_candidates_and_enqueue_missing(
         }
     assert "tr_500" in queued, "кандидат без своих жанров уходит в фоновую очередь"
     assert "tr_501" not in queued, "у трека уже есть свои жанры"
+
+
+def test_enqueue_missing_genres_caps_pool_and_keeps_selected_first(db):
+    """Пул большой, а очередь обогащения не должна разрастаться на тысячи:
+    выбранные треки попадают первыми, хвост обрезается лимитом."""
+    pool = [{"id": str(10000 + i), "title": f"Song {i}", "artist": f"Artist {i}"} for i in range(200)]
+    selected = [{"id": "99999", "title": "Picked", "artist": "Artist"}]
+    wave._enqueue_missing_genres(db, pool, selected=selected, limit=25)
+    with connect(db) as conn:
+        rows = conn.execute(
+            "SELECT track_id, priority FROM track_enrich_queue"
+        ).fetchall()
+    assert len(rows) == 25
+    queued = {row["track_id"]: row["priority"] for row in rows}
+    assert queued["tr_99999"] == 1
+    assert all(priority == 0 for track_id, priority in queued.items() if track_id != "tr_99999")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app import catalog, discovery
@@ -28,6 +30,24 @@ def raw_deezer(track_id: int, artist_id: int, artist: str, title: str) -> dict:
         "artist": {"id": str(artist_id), "name": artist},
         "album": {"id": str(track_id * 10), "title": "Album"},
     }
+
+
+def test_run_flat_accepts_partial_json_with_nonzero_exit(monkeypatch):
+    payload = {
+        "entries": [
+            {"id": "dead", "title": None},
+            {"id": "ok1", "title": "Artist - Song", "uploader": "Artist"},
+        ]
+    }
+
+    class Partial:
+        returncode = 1
+        stdout = json.dumps(payload)
+        stderr = "ERROR: [youtube] dead: unavailable"
+
+    monkeypatch.setattr(discovery.subprocess, "run", lambda *a, **k: Partial())
+    entries = discovery._run_flat("ytsearch1:Artist Song")
+    assert entries == payload["entries"]
 
 
 def test_parse_names_splits_title_cleans_topic_and_dedupes():

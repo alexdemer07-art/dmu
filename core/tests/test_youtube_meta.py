@@ -100,6 +100,29 @@ def test_fetch_meta_parses_search_json_and_sanitizes(monkeypatch):
     assert len(seen) == 1
 
 
+def test_fetch_meta_parses_partial_json_even_when_exit_code_is_nonzero(monkeypatch):
+    """`--ignore-errors` возвращает код 1 из-за одного битого ролика, но JSON
+    в stdout при этом валидный: выбрасывать всю выдачу нельзя, иначе обогащение
+    вечно падает на каждом треке и молотит yt-dlp в фоне."""
+    payload = {
+        "entries": [
+            {"id": "dead", "_type": "url"},
+            entry("vid1", "Artist - Song (Official Audio)", duration=201, tags=["phonk"]),
+        ]
+    }
+
+    class Partial:
+        returncode = 1
+        stdout = json.dumps(payload)
+        stderr = "ERROR: [youtube] dead: This video is not available"
+
+    monkeypatch.setattr(youtube_meta.subprocess, "run", lambda *a, **k: Partial())
+    meta = youtube_meta.fetch_meta("Artist", "Song", 200)
+    assert meta is not None
+    assert meta["id"] == "vid1"
+    assert meta["tags"] == ["phonk"]
+
+
 def test_fetch_meta_returns_none_on_failures(monkeypatch):
     class Done:
         returncode = 0
@@ -115,6 +138,14 @@ def test_fetch_meta_returns_none_on_failures(monkeypatch):
         stderr = ""
 
     monkeypatch.setattr(youtube_meta.subprocess, "run", lambda *a, **k: Failed())
+    assert youtube_meta.fetch_meta("Artist", "Song") is None
+
+    class BadPartial:
+        returncode = 1
+        stdout = "not json"
+        stderr = "ERROR"
+
+    monkeypatch.setattr(youtube_meta.subprocess, "run", lambda *a, **k: BadPartial())
     assert youtube_meta.fetch_meta("Artist", "Song") is None
 
     def timeout(*args, **kwargs):
