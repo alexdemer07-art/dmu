@@ -10,7 +10,7 @@
   Схема БД **v14**: `track_sources`, `track_genres`, `track_enrich_queue`; миграция v14
   удалила таблицы удалённых P2P/воркера (`jobs`, `peers`, `peer_blobs`, `blobs`,
   `track_blobs`, `rtc_signals`). Фоновый `enrich_loop` наполняет per-track жанры.
-- Тесты репозитория: **785 pytest + 66 node** зелёные (`pwsh -File scripts/test.ps1`);
+- Тесты репозитория: **786 pytest + 66 node** зелёные (`pwsh -File scripts/test.ps1`);
   клиент: `:shared:test`, `:desktop:test`, сборки Android и Windows зелёные.
 - Клиент: **0.1.51-dmu** (Android code 65, desktop code 1051). Опубликованы
   `/DMU.apk`, `/version.json`, `/DMU-windows.zip`, `/desktop-version.json` в
@@ -38,7 +38,7 @@
   по треку (`seed_track`), радио артиста (`seed`), явные `genre`/`subgenre` (свои
   жанровые волны и discovery YouTube), станции (`station`). Лимит 60/5 мин.
 - **Жанры по трекам:** `track_sources` / `track_genres` (Deezer-альбом, YouTube-теги,
-  MB-fallback); в клиенте 0.1.45 — чипы поджанров на Главной и переключатель
+  MB-fallback); в клиентах 0.1.45+ — чипы поджанров на Главной и переключатель
   «Жанры по трекам в волне» в настройках.
 - **Импорт:** список текстом (parse → resolve → commit), Яндекс Музыка по токену/ссылке
   в клиентах; CLI пользователей и инвайтов (`scripts_users`, `tools.invite`).
@@ -54,10 +54,10 @@
 - Открытые долги и решения — [TECH_DEBT.md](TECH_DEBT.md): E3 клиентский резолв YouTube,
   `/api/download/{id}` из источника, owner-UI для пользователей и инвайтов, вывоз
   бэкапов БД вне VPS.
-- Проверить руками 0.1.45: обновление APK/десктопа, чипы поджанров на Главной,
-  переключатель «Жанры по трекам в волне» в настройках, пустой поджанр; 0.1.44 UI —
-  станция → «Волна», текст при свайпе, отступы, громкость/окно десктопа.
-- Архивные документы (не отражают текущее состояние): [plan.md](plan.md),
-  [TASKS.md](TASKS.md), [tempus-contract.md](tempus-contract.md),
-  [android/README.md](android/README.md); [decisions.md](decisions.md) — журнал истории
-  решений.
+- Проверить руками 0.1.51: обновление APK/десктопа, офлайн-вкладка «Любимое» при
+  недоступном сервере, гибридный стрим (`fallback=1` → CDN, при сбое `proxy=1`), чипы
+  поджанров на Главной и пустой поджанр.
+- [decisions.md](decisions.md) — журнал истории решений (не текущее описание);
+  [docs/plans/README.md](docs/plans/README.md) — архив датированных дизайнов и планов.
+  Устаревшие архивные документы (`plan.md`, `TASKS.md`, `questions.md`,
+  `tempus-contract.md`, `docs/TECH_DEBT.md`) удалены 2026-12-21.

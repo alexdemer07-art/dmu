@@ -1,7 +1,8 @@
 # HANDOFF — Dmu
 
 Обновлено: 2026-12-21 · сессии «Главная: станция lo-fi», «ревью UI 0.1.44», «техдолг»,
-«per-track жанры, поджанры и discovery YouTube», «фикс фонового обогащения и подгрузки».
+«per-track жанры, поджанры и discovery YouTube», «фикс фонового обогащения и подгрузки»,
+«удаление P2P/воркера и деплой БД v14».
 
 ## Цель
 
@@ -13,12 +14,12 @@
 
 - `music.demerdxbx.ru`: `/` 200, `dmu-core` active; прод-файлы `app/` (включая
   `track_genres.py`, `enrich.py`, `youtube_meta.py`, `discovery.py`) и `web/` совпадают с
-  репозиторием; миграция БД **v13** применена 2026-12-21 (бэкап
-  `data/backups/dmu-pre-v13-20261221.db`, код — `app.bak-20261221-track-genres`).
-  Миграция **v14** (удаление P2P/воркера) лежит в репозитории и применится при ближайшем
-  деплое/рестарте `dmu-core`: дропает `jobs`, `peers`, `peer_blobs`, `blobs`,
-  `track_blobs`, `rtc_signals`. Перед деплоем — штатный бэкап БД.
-  Локальный smoke сервера+реального воркера: 23/23 OK.
+  репозиторием; схема БД **v14** применена на проде 2026-12-21 (удалены `jobs`, `peers`,
+  `peer_blobs`, `blobs`, `track_blobs`, `rtc_signals`; бэкап
+  `data/backups/dmu-20261221-1832.db`, код — `app.bak-20261221-p2p-removal`).
+  `/healthz` 200, `/` 200, `/rest` 200; данные (users/tracks/likes/plays/listens/
+  track_genres) совпали до и после. Ранее 2026-12-21 применена миграция v13
+  (`track_sources`/`track_genres`/`track_enrich_queue`).
 - Сервер: `stations.py` + `home._work_music_shelf` — полка `mood:work` «Музыка для работы»
   (плейлист Deezer `6399372064` «Lofi Girl's favorites», фильтр explicit/вокала, до 20 треков,
   сдвиг окна по дням); `wave.wave_for_user(..., station="work")` — бесконечная станция,
@@ -33,7 +34,7 @@
   и постоянный `yt-dlp` каждые ~20 с); `enrich_loop` растит backoff до суток на повторных
   ошибках, `_enqueue_missing_genres` кладёт выбранные треки + хвост пула с лимитом 60.
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
-- Тесты: **785 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
+- Тесты: **786 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
   `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
 - Артефакты **0.1.51-dmu**: `build/DMU.apk` (code 65), `build/DMU-windows.zip` (code 1051);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
@@ -52,8 +53,8 @@
   нижним уведомлением с автоскрытием (обе платформы).
 - Фолбэк обложек: при отсутствии/ошибке загрузки cover art на Android и desktop
   показывается `dance_01.png` (через общий `CoverArtImage` в sharedUi).
-- Per-track жанры: `track_sources`/`track_genres`/`track_enrich_queue`, воркер отдаёт
-  `source_meta`, фон `enrich_loop` (Deezer-альбом + YouTube-метаданные), MusicBrainz —
+- Per-track жанры: `track_sources`/`track_genres`/`track_enrich_queue`; фон `enrich_loop`
+  (Deezer-альбом + YouTube-метаданные через `youtube_meta`/`discovery`), MusicBrainz —
   только fallback; волна: `track_genres=1|0`, `genre`, `subgenre`; Главная — чипы
   `subgenres`; клиент — чипы и тумблер «Жанры по трекам в волне» в настройках;
   discovery YouTube (`discovery.py`) читает кэш и добирает фоном.
@@ -79,27 +80,28 @@
 
 ## Открытые петли
 
-- **Приёмка 0.1.45 руками:** телефон/десктоп — обновление до 0.1.45, чипы поджанров на
-  Главной, волна по зонтику/листу, пустой поджанр, тумблер «Жанры по трекам в волне»;
-  плюс хвост 0.1.44 (станция → «Волна», текст при свайпе, отступы, громкость/окно десктопа).
-- **Загрузка трека на мобиле:** сервер `/rest/download` проверен на свежих лайках —
-  206 `audio/mpeg` за <1 с; если в 0.1.45 повторится, нужен трек/экран и лог `NaviDownload`.
+- **Приёмка 0.1.51 руками:** телефон/десктоп — обновление до 0.1.51, офлайн-вкладка
+  «Любимое» при недоступном сервере, гибридный стрим (`fallback=1` → CDN, при сбое
+  клиент повторяет `proxy=1`), чипы поджанров и пустой поджанр, обновление APK/десктопа.
 - **TECH_DEBT (осталось):** E3 клиентский резолв YouTube; `/api/download/{id}` из
   источника; owner-UI пользователей/инвайтов в `/admin`; вывоз бэкапов БД вне VPS.
-- **Документация:** STATUS/HANDOFF/TECH_DEBT актуализированы 2026-12-20; старые
-  `plan.md`, `TASKS.md`, `tempus-contract.md`, `android/README.md` помечены архивом;
-  `decisions.md` — журнал истории. Свежие дизайны — `docs/plans/2026-12-*.md`.
+- **Документация:** STATUS/HANDOFF/TECH_DEBT актуальны на 2026-12-21; устаревшие
+  архивные `plan.md`, `TASKS.md`, `questions.md`, `tempus-contract.md`, `docs/TECH_DEBT.md`
+  удалены. `decisions.md` — журнал истории (с решением 24 об удалении P2P/воркера);
+  `docs/plans/` — архив датированных дизайнов, см. `docs/plans/README.md`.
 - **P2P/воркер удалены:** `worker/` целиком, `hitmo.py` перенесён в `core/app/hitmo.py`;
   `media.py` и `player.py` больше не ходят в туннель ПК; импорт ставит лайк без задания.
+  На сервере удалён `/home/demer/dmu/worker`.
 - **Хвост резолва:** YouTube 13–60 с, при «я не робот» — HitMo/превью; серверный поиск
   сериализован (один за раз), второй клик ждёт до 15 с.
 
 ## Дальше — 3 шага
 
-1. Обновить APK/десктоп до 0.1.44 и пройти чеклист приёмки выше.
+1. Пройти чеклист приёмки 0.1.51 руками (выше).
 2. Взять один из долгов: owner-UI пользователей/инвайтов в `/admin` или вывоз бэкапов БД
    на домашний ПК (pull по SSH + `PRAGMA integrity_check`).
-3. Следующий долг из TECH_DEBT: owner-UI пользователей/инвайтов в `/admin`.
+3. Следующий крупный долг из TECH_DEBT: клиентский резолв YouTube (E3) или
+   `/api/download/{id}` из источника.
 
 ## Не делать заново
 
@@ -109,8 +111,8 @@
   должны совпадать).
 - Не удалять скачанное у пользователя при обновлении APK: подпись debug-keystore одна
   (`~/.android/debug.keystore` — бэкапить).
-- Не трогать архивные `plan.md`/`TASKS.md` как источник текущего статуса; правду смотреть
-  в STATUS/HANDOFF/TECH_DEBT и `docs/plans/2026-12-*`.
+- Не искать текущий статус в `decisions.md` и `docs/plans/`: это журнал истории и архив
+  дизайнов; правду смотреть в STATUS/HANDOFF/TECH_DEBT.
 
 ## Где копать
 

@@ -27,7 +27,7 @@ Android/Windows (плюс веб-PWA): сервер сам достаёт зву
   ошибка/превью. Subsonic/OpenSubsonic-поверхность для сторонних клиентов.
 - **Дашборд владельца** `/admin`: реальное время прослушивания (`listens`, 30 дней),
   онлайн, люди, топы, устройства. Аккаунты — `scripts_users` / инвайты по CLI.
-- **Тесты:** 785 pytest + 66 node + клиентские `:shared:test`/`:desktop:test`.
+- **Тесты:** 786 pytest + 66 node + клиентские `:shared:test`/`:desktop:test`.
 
 ## Состав
 
@@ -407,6 +407,7 @@ seed}`, где `seed.mode` = `history` / `artist` / `chart`. `GET /rest/getSimil
 
 ## Прочее
 
-- Этапы: [plan.md](plan.md)
-- Контракт Subsonic для Tempus: [tempus-contract.md](tempus-contract.md)
-- Открытые вопросы: [questions.md](questions.md)
+- Статус и передача: [STATUS.md](STATUS.md), [HANDOFF.md](HANDOFF.md), [TECH_DEBT.md](TECH_DEBT.md)
+- Журнал решений (история): [decisions.md](decisions.md)
+- Архив датированных дизайнов и планов: [docs/plans/README.md](docs/plans/README.md)
+- Android-архив (WebView-обёртка): [android/README.md](android/README.md)
