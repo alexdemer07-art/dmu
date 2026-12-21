@@ -3,10 +3,11 @@
 Три пути, по порядку: файл на своём ПК (через обратный SSH-туннель узла),
 серверный источник с 302 на CDN или прокси.
 
-- `/rest/stream` и `/rest/download` проксируют поток через VPS и для HitMo,
-  и для YouTube: прямой 302 на HitMo-CDN с мобильных сетей часто недоступен,
-  а редирект вместе с Range ломает кэш клиента и даёт вечную буферизацию.
-  Адрес источника клиенту не отдаётся, аудио на диск не пишется.
+- `/rest/stream` и `/rest/download` с `fallback=1` (клиенты 0.1.50+) отдают
+  HitMo 302-м на CDN (трафик мимо VPS, E0); если CDN не открылся, клиент
+  повторяет запрос с `&proxy=1` — поток проксируется через VPS. Старые клиенты
+  без `fallback=1` проксируются по умолчанию для совместимости. YouTube-адрес
+  всегда проксируется (привязан к IP сервера).
 - ПК-держатель (v1) остаётся первым: если файл уже лежит дома, искать в
   интернете нечего. На VPS ничего не оседает на диск.
 """
@@ -274,11 +275,18 @@ async def _serve(request: Request, track_id: str, endpoint: str, user: Principal
     # Импорт внутри: `player` сам импортирует `media` — на уровне модуля был бы цикл.
     from . import player
 
-    # Subsonic-клиенты (Android/десктоп/Tempus) проксируем через сервер, а не
-    # отдаём 302 на CDN: с мобильных сетей домены HitMo-CDN часто недоступны,
-    # а редирект с Range ломает кэш и даёт вечную буферизацию. `/api/stream`
-    # и так работает через VPS; трафик у нескольких пользователей небольшой.
-    return await player._play_from_source(request, track_id, redirect=False)
+    # Гибрид: клиенты нового образца присылают `fallback=1` и по умолчанию
+    # получают HitMo 302-м на CDN (трафик мимо VPS); если CDN не открылся,
+    # клиент повторяет запрос с `&proxy=1` — тогда поток идёт через сервер.
+    # Старые клиенты без `fallback=1` остаются на прокси, чтобы обновление не
+    # ломало им воспроизведение; Tempus/DSub тоже проксируются.
+    params = request.query_params
+    truthy = {"1", "true", "yes"}
+    proxied = (params.get("proxy") or "").strip().lower() in truthy
+    hybrid_capable = (params.get("fallback") or "").strip().lower() in truthy
+    return await player._play_from_source(
+        request, track_id, redirect=hybrid_capable and not proxied
+    )
 
 
 @router.get("/stream.view")

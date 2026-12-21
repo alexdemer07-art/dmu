@@ -9,9 +9,9 @@
   MemoryHigh=800M / MemoryMax=1G). VPS: 2 vCPU / 1967 МиБ RAM / диск 19 ГБ (занято ~59%).
   Схема БД **v13**: `track_sources`, `track_genres`, `track_enrich_queue`; фоновый
   `enrich_loop` наполняет per-track жанры из Deezer/YouTube.
-- Тесты репозитория: **1030 pytest + 66 node** зелёные (`pwsh -File scripts/test.ps1`);
+- Тесты репозитория: **1033 pytest + 66 node** зелёные (`pwsh -File scripts/test.ps1`);
   клиент: `:shared:test`, `:desktop:test`, сборки Android и Windows зелёные.
-- Клиент: **0.1.49-dmu** (Android code 63, desktop code 1049). Опубликованы
+- Клиент: **0.1.50-dmu** (Android code 64, desktop code 1050). Опубликованы
   `/DMU.apk`, `/version.json`, `/DMU-windows.zip`, `/desktop-version.json` в
   `/home/demer/dmu/web`.
 - Веб: `/` 200, PWA оболочка `dmu-shell-v13` (кэшируется только оболочка, не данные).

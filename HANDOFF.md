@@ -29,18 +29,18 @@
   и постоянный `yt-dlp` каждые ~20 с); `enrich_loop` растит backoff до суток на повторных
   ошибках, `_enqueue_missing_genres` кладёт выбранные треки + хвост пула с лимитом 60.
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
-- Тесты: **1030 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
+- Тесты: **1033 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
   `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
-- Артефакты **0.1.49-dmu**: `build/DMU.apk` (code 63), `build/DMU-windows.zip` (code 1049);
+- Артефакты **0.1.50-dmu**: `build/DMU.apk` (code 64), `build/DMU-windows.zip` (code 1050);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
   `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v13`. В 0.1.48 у чипов поджанров на Главной
-  добавлен нижний отступ 4dp; в 0.1.49 версия ключа кэша потоков `stream:v2:` (старые
-  спаны от редиректов/недокачанного Range не переиспользуются).
-- `/rest/stream` и `/rest/download` проксируют звук через VPS (включая HitMo), а не
-  отдают 302 на CDN: с мобильных сетей HitMo-CDN бывает недоступен, редирект+Range
-  давал вечную буферизацию. `sources.pick_hitmo` выбирает оригинал без live/remix/cover
-  и ближайший по длительности, затем старую загрузку (исправлен выбор
-  `Life Goes On [UnreleasedLive]` вместо оригинала).
+  нижний отступ 4dp; в 0.1.49 ключ кэша потоков `stream:v2:`; в 0.1.50 гибридный стрим:
+  `fallback=1` → 302 на CDN, при ошибке direct клиент повторяет `proxy=1` и запоминает
+  proxy-режим (Android DataStore / desktop settings.json).
+- `/rest/stream` и `/rest/download`: с `fallback=1` HitMo по умолчанию идёт 302-м на CDN
+  (мимо VPS), с `proxy=1` — через VPS; старые клиенты без `fallback=1` проксируются для
+  совместимости. `sources.pick_hitmo` выбирает оригинал без live/remix/cover и ближайший
+  по длительности, затем старую загрузку (исправлен выбор `Life Goes On [UnreleasedLive]`).
 - Чипы поджанров на Главной: сервер отдаёт только листья, по которым после
   фильтров волны есть треки (`track_genres.available_leaves` + `_playable_leaves`);
   на клиенте чип подсвечивается на время запроса, а пустой ответ показывается
