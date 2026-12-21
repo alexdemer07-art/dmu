@@ -502,9 +502,35 @@ def tracks_with_tag(
     return out
 
 
+def available_leaves(
+    db_path: Path, candidates: Iterable[str] | None = None
+) -> set[str]:
+    """Листья, по которым в каталоге есть хотя бы один трек.
+
+    Чипы поджанров на Главной должны вести на звук, а не в пустую волну:
+    учитываем только строки `track_genres` для треков из `tracks`.
+    """
+    allowed: set[str] | None = None
+    if candidates is not None:
+        allowed = {str(item) for item in candidates if str(item or "").strip()}
+        if not allowed:
+            return set()
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT tg.name FROM track_genres tg "
+            "JOIN tracks t ON t.id = tg.track_id "
+            "WHERE tg.kind = 'leaf'"
+        ).fetchall()
+    out = {str(row["name"]) for row in rows}
+    if allowed is not None:
+        out &= allowed
+    return out
+
+
 __all__ = [
     "STORED_SOURCES",
     "TRACK_GENRE_KINDS",
+    "available_leaves",
     "evidence_from_meta",
     "genres_for_track",
     "merge_evidence",

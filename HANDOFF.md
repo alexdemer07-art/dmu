@@ -23,11 +23,15 @@
   поиск ждёт замок не дольше `RESOLVE_WAIT_TIMEOUT=15 с` и возвращает понятное «занят»,
   не запоминая это как неудачу трека (тест `test_foreground_gives_up_instead_of_waiting_minute`).
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
-- Тесты: **1022 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
+- Тесты: **1024 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
   `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
-- Артефакты **0.1.46-dmu**: `build/DMU.apk` (code 60), `build/DMU-windows.zip` (code 1046);
+- Артефакты **0.1.47-dmu**: `build/DMU.apk` (code 61), `build/DMU-windows.zip` (code 1047);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
   `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v13`.
+- Чипы поджанров на Главной: сервер отдаёт только листья, по которым после
+  фильтров волны есть треки (`track_genres.available_leaves` + `_playable_leaves`);
+  на клиенте чип подсвечивается на время запроса, а пустой ответ показывается
+  нижним уведомлением с автоскрытием (обе платформы).
 - Фолбэк обложек: при отсутствии/ошибке загрузки cover art на Android и desktop
   показывается `dance_01.png` (через общий `CoverArtImage` в sharedUi).
 - Per-track жанры: `track_sources`/`track_genres`/`track_enrich_queue`, воркер отдаёт

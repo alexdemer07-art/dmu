@@ -136,6 +136,22 @@ def test_tracks_with_tag_and_validation(db_path):
         track_genres.tracks_with_tag(db_path, "leaf", "Not A Genre")
 
 
+def test_available_leaves_only_counts_tracks_in_catalog(db_path):
+    with connect(db_path) as conn:
+        conn.execute("INSERT INTO artists(id, name) VALUES('ar_1', 'Artist')")
+        conn.execute(
+            "INSERT INTO tracks(id, artist_id, title) VALUES('tr_1', 'ar_1', 'Song')"
+        )
+    track_genres.save_evidence(db_path, "tr_1", "deezer", {"genres": ["Deep House"]})
+    # Строки жанра для трека вне каталога не делают чип доступным.
+    track_genres.save_evidence(db_path, "tr_404", "deezer", {"genres": ["Rock"]})
+
+    assert track_genres.available_leaves(db_path) == {"Deep House"}
+    assert track_genres.available_leaves(db_path, ["Deep House", "House"]) == {"Deep House"}
+    assert track_genres.available_leaves(db_path, []) == set()
+    assert track_genres.available_leaves(db_path, ["House"]) == set()
+
+
 def test_renormalize_rebuilds_from_stored_raw_without_network(db_path):
     track_genres.save_evidence(db_path, "tr_1", "youtube", {"tags": ["unknown noise"]})
     assert track_genres.genres_for_track(db_path, "tr_1")["leaves"] == []

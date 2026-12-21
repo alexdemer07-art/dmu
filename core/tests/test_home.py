@@ -630,11 +630,31 @@ async def test_genre_shelf_is_wave_preview_with_subgenres_and_no_alien(db, monke
         )
     monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
 
+    # В каталоге есть треки с per-track листьями: только они и должны попасть в чипы.
+    from app import track_genres
+
+    with connect(db) as conn:
+        conn.execute("INSERT INTO artists(id, name) VALUES('ar_801', 'Electronic Artist')")
+        conn.execute("INSERT INTO artists(id, name) VALUES('ar_802', 'Elec Two')")
+        conn.execute(
+            "INSERT INTO tracks(id, artist_id, title) VALUES('tr_801', 'ar_801', 'Elec One')"
+        )
+        conn.execute(
+            "INSERT INTO tracks(id, artist_id, title) VALUES('tr_802', 'ar_802', 'Elec Two')"
+        )
+    track_genres.save_evidence(db, "tr_801", "deezer", {"genres": ["Deep House"]})
+    track_genres.save_evidence(db, "tr_802", "youtube", {"tags": ["house"]})
+    # Строка листа без трека в каталоге не должна показываться чипом.
+    track_genres.save_evidence(db, "tr_999", "deezer", {"genres": ["Tech House"]})
+
     result = await home.home_shelves(db, user_id(db), force=True, now=NOW)
     shelf = next(s for s in result["shelves"] if s["key"] == "genre:Electronic")
     expected_subgenres = [
-        leaf for leaf in LEAVES if LEAF_TO_UMBRELLA.get(leaf) == "Electronic"
+        leaf
+        for leaf in LEAVES
+        if LEAF_TO_UMBRELLA.get(leaf) == "Electronic" and leaf in {"House", "Deep House"}
     ]
+    assert expected_subgenres == ["House", "Deep House"]
     assert shelf["subgenres"] == expected_subgenres
     ids = [song["id"] for song in shelf["songs"]]
     assert "tr_801" in ids
@@ -645,6 +665,24 @@ async def test_genre_shelf_is_wave_preview_with_subgenres_and_no_alien(db, monke
     cached_shelf = next(s for s in cached["shelves"] if s["key"] == "genre:Electronic")
     assert cached_shelf["subgenres"] == expected_subgenres
     assert [song["id"] for song in cached_shelf["songs"]] == ids
+
+
+async def test_genre_shelf_hides_subgenre_with_only_excluded_tracks(db, monkeypatch):
+    from app import track_genres
+
+    # Трек с листом уже отыгран/лайкнут — волна поджанра вернула бы пусто.
+    seed_like(db, 811, 811, "Played Artist", "Played Song")
+    track_genres.save_evidence(db, "tr_811", "youtube", {"tags": ["pop punk"]})
+    routes = _all_genre_chart_routes()
+    routes["/artist/811/albums"] = {"data": []}
+    routes["/chart/116/tracks"] = {
+        "data": [raw_track(812, 812, "Other Artist", "Other Song", 1)]
+    }
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    result = await home.home_shelves(db, user_id(db), force=True, now=NOW)
+    shelf = next(s for s in result["shelves"] if s["key"] == "genre:Rock & Alternative")
+    assert "Pop Punk" not in shelf["subgenres"]
 
 
 async def test_genre_shelf_chanson_without_deezer_chart_uses_artist_tops(db, monkeypatch):

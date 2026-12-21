@@ -13,7 +13,7 @@ import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import artist_prefs, catalog, mix, recommend, stations, wave
+from . import artist_prefs, catalog, mix, recommend, stations, track_genres, wave
 from .charts import msk_now, read_chart
 from .db import connect
 from .genres import LEAF_TO_UMBRELLA, LEAVES, UMBRELLA_DEEZER_GENRES
@@ -492,6 +492,51 @@ def _compose_shelf(
     return selected
 
 
+def _playable_leaves(
+    db_path: Path,
+    leaves: set[str],
+    *,
+    history_data: dict,
+    disliked: set[str],
+    muted: set[str],
+) -> set[str]:
+    """Листья, для которых после фильтров волны остаётся хотя бы один трек.
+
+    `available_leaves` смотрит только на каталог; здесь учитываем те же
+    исключения, что `wave._keep`: лайки/недавние прослушивания, дизлайки и
+    заглушённых артистов. Иначе чип «Pop Punk» вёл бы в пустую волну.
+    """
+    if not leaves:
+        return set()
+    excluded = set(history_data.get("liked_keys") or ()) | set(
+        history_data.get("played_keys") or ()
+    )
+    ordered = sorted(leaves)
+    marks = ",".join("?" for _ in ordered)
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT tg.name AS name, t.id AS id, t.title AS title, "
+            "ar.name AS artist, t.artist_id AS artist_id "
+            "FROM track_genres tg "
+            "JOIN tracks t ON t.id = tg.track_id "
+            "LEFT JOIN artists ar ON ar.id = t.artist_id "
+            f"WHERE tg.kind = 'leaf' AND tg.name IN ({marks})",
+            ordered,
+        ).fetchall()
+    out: set[str] = set()
+    for row in rows:
+        track_id = str(row["id"] or "")
+        if track_id in disliked:
+            continue
+        if muted and wave.deezer_artist_id(row["artist_id"]) in muted:
+            continue
+        key = wave.track_key({"artist": row["artist"], "title": row["title"]})
+        if key in excluded:
+            continue
+        out.add(str(row["name"]))
+    return out
+
+
 async def _genre_shelf(
     db_path: Path,
     user_id: str,
@@ -526,7 +571,17 @@ async def _genre_shelf(
     selected = preview.get("tracks") or []
     if not selected:
         return None
-    subgenres = [leaf for leaf in LEAVES if LEAF_TO_UMBRELLA.get(leaf) == umbrella]
+    all_leaves = [leaf for leaf in LEAVES if LEAF_TO_UMBRELLA.get(leaf) == umbrella]
+    available = track_genres.available_leaves(db_path, all_leaves)
+    available = _playable_leaves(
+        db_path,
+        available,
+        history_data=history_data,
+        disliked=disliked,
+        muted=muted,
+    )
+    # Пустой поджанр честно не показываем чипом: он всё равно вернул бы пусто.
+    subgenres = [leaf for leaf in all_leaves if leaf in available]
     return {
         "key": f"genre:{umbrella}",
         "kind": "genre",
