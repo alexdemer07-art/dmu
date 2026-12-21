@@ -29,7 +29,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
 mimetypes.add_type("application/vnd.android.package-archive", ".apk", strict=True)
 
 from .config import Settings, load_settings
-from . import catalog, charts, covers, genres, home, listenbrainz
+from . import catalog, charts, covers, enrich, genres, home
 from .csrf import CsrfError
 from .db import connect, init_db, prune_legacy_mix_playlists
 from .listens import prune as prune_listens
@@ -103,10 +103,10 @@ async def _lifespan(app: FastAPI):
             logger.info("удалён старый плейлист «Микс дня»: %s", dropped_mix)
     except Exception as exc:  # noqa: BLE001 — чистка не повод не подниматься
         logger.warning("чистка старого микса не удалась: %s", type(exc).__name__)
-    # Метки жанров догружаются фоном: один запрос в секунду к MusicBrainz и
-    # никогда — в ответе на запрос человека. Первый прогон отложен, чтобы старт
-    # сервиса не конкурировал с первым открытием волны. Отменяется штатно.
-    tags_task = asyncio.create_task(listenbrainz.tags_loop(app.state.settings.db_path))
+    # Per-track метаданные и жанры: воркер отдаёт то, что уже видит при
+    # скачивании, а фон добирает лайкнутое и кандидатов пула. Старый фоновый
+    # рост MusicBrainz-меток выключен: MB остаётся последним fallback'ом.
+    enrich_task = asyncio.create_task(enrich.enrich_loop(app.state.settings.db_path))
     # Дневные снимки чартов мира и РФ: на старте догоняют пропущенный день,
     # дальше обновляются в 00:00 МСК. Ошибки сети не роняют сервис.
     charts_task = asyncio.create_task(charts.charts_loop(app.state.settings.db_path))
@@ -119,11 +119,11 @@ async def _lifespan(app: FastAPI):
     try:
         yield
     finally:
-        tags_task.cancel()
+        enrich_task.cancel()
         charts_task.cancel()
         genres_task.cancel()
         albums_task.cancel()
-        for task in (tags_task, charts_task, genres_task, albums_task):
+        for task in (enrich_task, charts_task, genres_task, albums_task):
             try:
                 await task
             except asyncio.CancelledError:

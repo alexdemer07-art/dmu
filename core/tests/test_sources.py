@@ -353,6 +353,26 @@ def test_foreground_click_does_not_wait_for_background_warm(db, monkeypatch):
         background.join(timeout=5)
 
 
+def test_foreground_gives_up_instead_of_waiting_minute(db, monkeypatch):
+    """Второй клик не висит за первым весь yt-dlp-таймаут: ждёт лимит и говорит «занято»."""
+    monkeypatch.setattr(sources, "RESOLVE_WAIT_TIMEOUT", 0.05)
+    monkeypatch.setattr(sources, "_resolve_hitmo", lambda *a, **k: None)
+    monkeypatch.setattr(sources, "_resolve_youtube", lambda *a, **k: None)
+    now = dt.datetime(2026, 11, 21, 12, 0, 0)
+
+    with sources._RESOLVE_LOCK:
+        began = time.monotonic()
+        with pytest.raises(sources.SourceError, match="занят"):
+            sources.resolve(db, "tr_2", "Сплин", "Выхода нет", 200, now=now)
+        elapsed = time.monotonic() - began
+
+    assert elapsed < 1.0, "второй поиск ждал дольше лимита"
+    # Отказ «занято» не должен запоминаться как «трек не нашёлся»:
+    # как только лок свободен, тот же трек ищется снова.
+    with sources._RESOLVE_LOCK:
+        assert not sources._recently_failed("tr_2", now)
+
+
 def test_cache_is_rechecked_inside_lock(db, monkeypatch):
     """Пока второй ждал семафор, первый уже нашёл: второй берёт из кэша.
 

@@ -49,46 +49,51 @@ def profile(
     actions: Iterable[Mapping],
     tags_by_artist: Mapping[str, Iterable[str]] | None = None,
     *,
+    tags_by_track: Mapping[str, Iterable[str]] | None = None,
     half_life_days: float = HALF_LIFE_DAYS,
 ) -> dict:
     """Действия → вес артистов и вес меток.
 
-    `actions` — словари `{"artist_id", "kind", "age_days"}`. Порядок не важен:
-    внутри сортируем по свежести, чтобы убывание повторов не зависело от того,
-    как их отдал SQL.
+    `actions` — словари `{"artist_id", "kind", "age_days"}`, могут нести
+    `track_id`. Порядок не важен: внутри сортируем по свежести, чтобы убывание
+    повторов не зависело от того, как их отдал SQL.
 
-    `tags_by_artist` — метки жанров. Артист без меток всё равно получает вес, но
-    меткам ничего не отдаёт: так нишевый андеграунд участвует в подборе, не
-    притворяясь, что мы знаем его жанр.
+    `tags_by_artist` — метки жанров артиста. Если для действия передан
+    `tags_by_track[track_id]` (per-track жанры), вес действия раскладывается по
+    ним; иначе — по меткам артиста. Артист без меток всё равно получает вес, но
+    меткам ничего не отдаёт.
     """
     tags_by_artist = tags_by_artist or {}
+    tags_by_track = tags_by_track or {}
 
-    known: list[tuple[str, str, float]] = []
+    known: list[tuple[str, str, str, float]] = []
     for action in actions:
         artist = str(action.get("artist_id") or "")
         kind = action.get("kind")
         if not artist or kind not in WEIGHTS:
             continue
-        known.append((artist, kind, float(action.get("age_days") or 0.0)))
+        track_id = str(action.get("track_id") or "")
+        known.append((artist, track_id, kind, float(action.get("age_days") or 0.0)))
 
     # Свежие первыми: полный вес получает то, что было недавно.
-    known.sort(key=lambda item: item[2])
+    known.sort(key=lambda item: item[3])
 
     artists: dict[str, float] = {}
     repeats: dict[str, int] = {}
-    for artist, kind, age_days in known:
+    tags: dict[str, float] = {}
+    for artist, track_id, kind, age_days in known:
         value = WEIGHTS[kind] * decay(age_days, half_life_days)
         if kind in POSITIVE:
             repeats[artist] = repeats.get(artist, 0) + 1
             value /= math.sqrt(repeats[artist])
         artists[artist] = artists.get(artist, 0.0) + value
 
-    tags: dict[str, float] = {}
-    for artist, weight in artists.items():
-        names = list(tags_by_artist.get(artist) or ())
+        names = list(tags_by_track.get(track_id) or ())
+        if not names:
+            names = list(tags_by_artist.get(artist) or ())
         if not names:
             continue
-        share = weight / len(names)
+        share = value / len(names)
         for name in names:
             tags[name] = tags.get(name, 0.0) + share
 

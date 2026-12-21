@@ -1,5 +1,9 @@
 # Dmu v2 — технические задачи
 
+> **АРХИВ (2026-12-20).** Чеклист от 2026-12-01; часть пунктов уже сделана, часть
+> устарела. Актуальное состояние — [STATUS.md](STATUS.md), [HANDOFF.md](HANDOFF.md) и
+> [TECH_DEBT.md](TECH_DEBT.md); живые задачи — в `docs/plans/2026-12-*.md`.
+
 Живой чеклист. Статусы: `[ ]` todo · `[~]` в работе · `[x]` готово · `[!]` нужен Demer.
 Дизайн — [2026-12-01-dmu-v2-device-architecture-design.md](docs/plans/2026-12-01-dmu-v2-device-architecture-design.md)
 (на пункт «Subsonic вырезаем» **устарел** — см. ниже, обновим позже).

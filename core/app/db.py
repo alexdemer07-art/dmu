@@ -411,7 +411,56 @@ _IDENTITY_TABLES = "".join(
 
 SCHEMA = SCHEMA + "\n" + _IDENTITY_TABLES
 
-SCHEMA_VERSION = 12
+# Жанры и метаданные на уровне трека: сырьё источников (`track_sources`),
+# нормализованные листья/зонтики с весом и источником (`track_genres`) и
+# очередь фонового добора кандидатов пула (`track_enrich_queue`).
+# Внешних ключей на `tracks` намеренно нет: как и `artist_genres`, строки могут
+# появиться у кандидата до `persist_tracks`.
+_TRACK_GENRE_TABLE_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS track_sources (
+        track_id   TEXT NOT NULL,
+        provider   TEXT NOT NULL,
+        ref        TEXT,
+        payload    TEXT NOT NULL,
+        fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (track_id, provider)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS track_genres (
+        track_id   TEXT NOT NULL,
+        kind       TEXT NOT NULL CHECK (kind IN ('leaf', 'umbrella')),
+        name       TEXT NOT NULL,
+        source     TEXT NOT NULL,
+        weight     REAL NOT NULL,
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (track_id, kind, name, source)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_track_genres_name ON track_genres(kind, name)",
+    """
+    CREATE TABLE IF NOT EXISTS track_enrich_queue (
+        track_id   TEXT PRIMARY KEY,
+        title      TEXT,
+        artist     TEXT,
+        duration   INTEGER,
+        priority   INTEGER NOT NULL DEFAULT 0,
+        attempts   INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        last_error TEXT
+    )
+    """,
+)
+
+_TRACK_GENRE_TABLES = "".join(
+    statement.strip() + ";\n" for statement in _TRACK_GENRE_TABLE_STATEMENTS
+)
+
+SCHEMA = SCHEMA + "\n" + _TRACK_GENRE_TABLES
+
+SCHEMA_VERSION = 13
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -1125,6 +1174,84 @@ def _merge_blobs(conn: sqlite3.Connection, dups: list[str], canonical_id: str) -
     conn.execute(f"DELETE FROM track_blobs WHERE track_id IN ({marks})", dups)
 
 
+def _merge_track_meta(
+    conn: sqlite3.Connection, dups: list[str], canonical_id: str
+) -> None:
+    """Переносит per-track метаданные и жанры с дублей на канон.
+
+    Таблицы v13 могут ещё не существовать, когда `_merge_cluster` вызывает эту
+    функцию из миграции v12 на старой базе: тогда просто пропускаем шаг.
+    """
+    marks = ",".join("?" for _ in dups)
+    if _table_exists(conn, "track_sources"):
+        for row in conn.execute(
+            f"SELECT track_id, provider, ref, payload, fetched_at FROM track_sources "
+            f"WHERE track_id IN ({marks})",
+            dups,
+        ).fetchall():
+            existing = conn.execute(
+                "SELECT fetched_at FROM track_sources WHERE track_id = ? AND provider = ?",
+                (canonical_id, row["provider"]),
+            ).fetchone()
+            if existing is None or str(row["fetched_at"] or "") > str(existing["fetched_at"] or ""):
+                conn.execute(
+                    "INSERT INTO track_sources(track_id, provider, ref, payload, fetched_at) "
+                    "VALUES(?, ?, ?, ?, ?) ON CONFLICT(track_id, provider) DO UPDATE SET "
+                    "ref = excluded.ref, payload = excluded.payload, "
+                    "fetched_at = excluded.fetched_at",
+                    (canonical_id, row["provider"], row["ref"], row["payload"], row["fetched_at"]),
+                )
+        conn.execute(f"DELETE FROM track_sources WHERE track_id IN ({marks})", dups)
+
+    if _table_exists(conn, "track_genres"):
+        for row in conn.execute(
+            f"SELECT track_id, kind, name, source, weight, is_primary, updated_at "
+            f"FROM track_genres WHERE track_id IN ({marks})",
+            dups,
+        ).fetchall():
+            conn.execute(
+                "INSERT INTO track_genres(track_id, kind, name, source, weight, "
+                "is_primary, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(track_id, kind, name, source) DO UPDATE SET "
+                "weight = MAX(track_genres.weight, excluded.weight), "
+                "is_primary = MAX(track_genres.is_primary, excluded.is_primary), "
+                "updated_at = MAX(track_genres.updated_at, excluded.updated_at)",
+                (
+                    canonical_id,
+                    row["kind"],
+                    row["name"],
+                    row["source"],
+                    row["weight"],
+                    row["is_primary"],
+                    row["updated_at"],
+                ),
+            )
+        conn.execute(f"DELETE FROM track_genres WHERE track_id IN ({marks})", dups)
+
+    if _table_exists(conn, "track_enrich_queue"):
+        for row in conn.execute(
+            f"SELECT track_id, title, artist, duration, priority, attempts, created_at, "
+            f"last_error FROM track_enrich_queue WHERE track_id IN ({marks})",
+            dups,
+        ).fetchall():
+            existing = conn.execute(
+                "SELECT track_id FROM track_enrich_queue WHERE track_id = ?",
+                (canonical_id,),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "UPDATE track_enrich_queue SET track_id = ? WHERE track_id = ?",
+                    (canonical_id, row["track_id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE track_enrich_queue SET priority = MAX(priority, ?) "
+                    "WHERE track_id = ?",
+                    (row["priority"], canonical_id),
+                )
+        conn.execute(f"DELETE FROM track_enrich_queue WHERE track_id IN ({marks})", dups)
+
+
 def _fill_canonical_metadata(
     conn: sqlite3.Connection, canonical: dict, dups: list[dict]
 ) -> None:
@@ -1183,6 +1310,7 @@ def _merge_cluster(
     _merge_sources(conn, dups, canonical_id)
     _merge_streams(conn, dups, canonical_id)
     _merge_blobs(conn, dups, canonical_id)
+    _merge_track_meta(conn, dups, canonical_id)
     _merge_jobs(
         conn,
         jobs,
@@ -1248,7 +1376,12 @@ def _merge_duplicate_tracks(conn: sqlite3.Connection) -> None:
         "sources",
         "source_streams",
         "track_blobs",
+        "track_sources",
+        "track_genres",
     ):
+        # Таблиц v13 ещё нет, когда v12 едет по старой базе.
+        if not _table_exists(conn, table):
+            continue
         for track_id, count in _table_counts(conn, table).items():
             if track_id in links:
                 links[track_id] += count
@@ -1356,6 +1489,9 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     # v11 → v12: идентичность трека — таблицы ключей и alias'ов плюс глобальное
     # слияние дублей всех пользователей. Бэкап снимается внутри шага.
     12: [_migrate_v12],
+    # v12 → v13: per-track метаданные источников и жанры + очередь фонового
+    # обогащения. Только новые таблицы, данные не трогаем.
+    13: list(_TRACK_GENRE_TABLE_STATEMENTS),
 }
 
 

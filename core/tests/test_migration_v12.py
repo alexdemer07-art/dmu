@@ -209,7 +209,7 @@ def test_v11_to_v12_creates_tables_and_is_idempotent_schema(migrated_db, tmp_pat
     init_db(fresh)
     with connect(migrated_db) as old, connect(fresh) as new:
         assert old.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        assert SCHEMA_VERSION == 12
+        assert SCHEMA_VERSION >= 12
         for table in ("track_keys", "track_aliases"):
             old_cols = [(row[1], row[2], row[3], row[4], row[5]) for row in old.execute(f"PRAGMA table_info({table})")]
             new_cols = [(row[1], row[2], row[3], row[4], row[5]) for row in new.execute(f"PRAGMA table_info({table})")]

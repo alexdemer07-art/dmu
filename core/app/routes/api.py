@@ -7,14 +7,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .. import artist_prefs, catalog, home, importer, wave, yandex
+from .. import artist_prefs, catalog, home, importer, track_genres, wave, yandex
 from ..db import connect
 from ..sharing import visible_peer_condition
 from ..subsonic import SubsonicError, current_user
@@ -24,6 +25,7 @@ from ..users import Principal
 from . import player
 
 router = APIRouter()
+log = logging.getLogger("dmu.api")
 
 # Сколько раз пробуем задание, прежде чем сдаться. Источники нестабильны: один сбой
 # не должен отправлять трек в вечный «failed».
@@ -76,6 +78,9 @@ class JobResult(BaseModel):
     bitrate: int | None = None
     duration: int | None = None
     sha256: str | None = None
+    # Сырые метаданные YouTube, увиденные воркером при поиске/скачивании.
+    # Валидируются и режутся в `finish_job`: чужой форме задание не ломаем.
+    source_meta: Any = None
 
 
 class ParseRequest(BaseModel):
@@ -219,6 +224,10 @@ async def my_wave(
     limit: int = 20,
     exclude: str = "",
     seed_track: str = "",
+    station: str = "",
+    genre: str = "",
+    subgenre: str = "",
+    track_genres: bool = True,
     user: Principal = Depends(current_user),
 ) -> object:
     """«Моя волна»: треки из каталога по истории пользователя.
@@ -227,7 +236,8 @@ async def my_wave(
     кодом. `seed` говорит, от чего волна оттолкнулась — это единственное, что
     пользователь может проверить глазами. `exclude` — id треков, которые уже
     стоят в очереди и не должны повториться в следующем куске; `seed_track`
-    включает явный режим «Волна по треку».
+    включает явный режим «Волна по треку», `station` — бесконечную станцию
+    («work» — «Музыка для работы»).
     """
     limiter = getattr(request.app.state, "wave_limiter", None)
     if limiter is not None and not limiter.allow(user.user_id):
@@ -239,7 +249,11 @@ async def my_wave(
             user.user_id,
             max(1, min(limit, wave.MAX_LIMIT)),
             seed_track=seed_track or None,
+            station=station or None,
+            genre=genre or None,
+            subgenre=subgenre or None,
             exclude_ids=wave.parse_exclude(exclude),
+            track_genres=track_genres,
         )
     except wave.WaveTrackNotFound as exc:
         raise SubsonicError(70, str(exc)) from None
@@ -657,6 +671,19 @@ def finish_job(
                 "UPDATE jobs SET state = 'pending', updated_at = datetime('now') WHERE id = ?",
                 (job_id,),
             )
+
+    # Метаданные YouTube сохраняем после коммита основного отчёта: кривой
+    # `source_meta` не должен откатывать файл и задание.
+    if result.state == "done" and track_id and result.source_meta is not None:
+        clean = track_genres.sanitize_source_meta(result.source_meta)
+        provider = str(result.provider or "").strip().lower()
+        if clean is not None and provider in ("", "yt-dlp", "youtube"):
+            try:
+                track_genres.save_evidence(
+                    request.app.state.settings.db_path, track_id, "youtube", clean
+                )
+            except Exception as exc:  # noqa: BLE001 — метаданные не дороже скачанного трека
+                log.warning("source_meta трека %s не сохранены: %s", track_id, type(exc).__name__)
 
     return {
         "status": "ok",

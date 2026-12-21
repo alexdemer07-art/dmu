@@ -132,6 +132,16 @@ def _umbrella(name: str) -> Spec:
     return ((), (name,))
 
 
+# Вес доверия источника жанров: структурный жанр альбома Deezer сильнее
+# свободного тега YouTube, а community-жанры MusicBrainz — последний fallback.
+# Хранится вместе с каждым evidence в `track_genres`, чтобы первичный лист/зонтик
+# выбирался предсказуемо, а не по порядку прихода источников.
+SOURCE_WEIGHTS: dict[str, float] = {
+    "deezer": 1.0,
+    "youtube": 0.4,
+    "musicbrainz": 0.2,
+}
+
 # Не-жанровые корзины и шум свободных тегов: они не должны попадать в профиль.
 _IGNORED_KEYS = frozenset(
     {
@@ -156,6 +166,24 @@ _IGNORED_KEYS = frozenset(
         "instrumental",
         "instrumental music",
         "vocal",
+        # Частый шум тегов и заголовков YouTube (не жанр).
+        "music",
+        "official",
+        "official video",
+        "official audio",
+        "official music video",
+        "music video",
+        "lyrics",
+        "lyric video",
+        "shorts",
+        "short",
+        "video",
+        "audio",
+        "clip",
+        "премьера",
+        "клип",
+        "новинка",
+        "новинки",
     }
 )
 
@@ -420,10 +448,12 @@ def normalize(
 
     `source="deezer"` знает, что широкие жанры Deezer — это только зонтик;
     `source="musicbrainz"` (и сырые метки) раскладывает и конкретные поджанры.
-    Не-жанровые корзины (`Films/Games`, `Kids`, регионы, `seen live`) дают
-    пустой результат.
+    `source="youtube"` — строгое совпадение свободных тегов/маркеров названия
+    ролика по словарю Demer (целые токены/фразы); шум вроде `official video`,
+    `shorts`, годов и незнакомых слов не даёт жанра. Не-жанровые корзины
+    (`Films/Games`, `Kids`, регионы, `seen live`) дают пустой результат.
     """
-    if source not in ("deezer", "musicbrainz"):
+    if source not in SOURCE_WEIGHTS:
         raise ValueError(f"неизвестный источник жанров: {source!r}")
     if isinstance(names, str):
         names = [names]
@@ -445,6 +475,9 @@ def normalize(
             # перехвачены таблицей выше.
             spec = _mb_spec(key)
         else:
+            # YouTube и свободные метки идут по той же таблице, но матчинг
+            # `_mb_spec` проверяет границы слов/фраз: подстрока «pop» внутри
+            # «popular» или «rap» внутри «trap» жанром не считается.
             spec = _mb_spec(key)
         if spec is not None:
             _merge(leaf_set, umbrella_set, spec)
@@ -774,6 +807,7 @@ __all__ = [
     "LIKED_GENRES_FIRST_DELAY",
     "LIKED_GENRES_IDLE",
     "LIKED_GENRES_INTERVAL",
+    "SOURCE_WEIGHTS",
     "TAGS_TTL",
     "UMBRELLAS",
     "UMBRELLA_DEEZER_GENRES",

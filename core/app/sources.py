@@ -286,6 +286,10 @@ _FAILURES_LOCK = threading.Lock()
 # `is_resolving()` (занята ли пользовательская блокировка).
 _RESOLVE_LOCK = threading.Lock()
 _BACKGROUND_RESOLVE_LOCK = threading.Lock()
+# Сколько пользовательский клик ждёт чужой поиск. Раньше ждал до 60 с
+# (пока yt-dlp не сдастся): два пропуска подряд — и второй трек висел минуту.
+# Лучше через 15 с честно сказать «занято», чем держать телефон в тишине.
+RESOLVE_WAIT_TIMEOUT = 15.0
 
 # Поколение прогрева: растёт, когда человек нажимает «играть». Фон видит смену
 # и бросает остаток очереди — прогревать то, что уже не сыграет, незачем.
@@ -398,7 +402,15 @@ def resolve(
     # Ждём семафор только те, кому действительно надо искать. Фоновый
     # прогрев не занимает пользовательскую блокировку — клик не ждёт его 60 с.
     lock = _BACKGROUND_RESOLVE_LOCK if background else _RESOLVE_LOCK
-    with lock:
+    if background:
+        acquired = lock.acquire()
+    else:
+        acquired = lock.acquire(timeout=RESOLVE_WAIT_TIMEOUT)
+    if not acquired:
+        raise SourceError(
+            "источник сейчас занят другим поиском, попробуй ещё раз через несколько секунд"
+        )
+    try:
         cached = _cached(db_path, track_id, moment, mirrors, cdn, providers=providers)
         if cached is not None:
             return cached
@@ -460,6 +472,8 @@ def resolve(
         # `/api/stream`, где сработал бы другой источник.
         if providers is None:
             _remember_failure(track_id, moment)
+    finally:
+        lock.release()
 
     raise SourceError(f"источник для трека {track_id} не найден")
 

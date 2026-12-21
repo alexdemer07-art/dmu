@@ -1,75 +1,108 @@
 # HANDOFF — Dmu
 
-Обновлено: 2026-12-01 (вечер) · из сессии «дашборд прослушиваний»
+Обновлено: 2026-12-21 · сессии «Главная: станция lo-fi», «ревью UI 0.1.44», «техдолг»,
+«per-track жанры, поджанры и discovery YouTube».
 
 ## Цель
 
-Свой музыкальный сервис: VPS-мозг (каталог, волна, лайки, резолв, без хранения аудио) + клиенты,
-где любимое лежит на устройстве. Курс — **мобильный клиент Android** (форк NaviCloud в KMP), ПК отложен.
+Свой музыкальный сервис: VPS-мозг (каталог, волна, лайки, резолв, дашборд, без хранения
+аудио) + KMP-клиенты Android/Windows в `client/` + веб-PWA. ПК-воркер и P2P — спящий legacy.
 
 ## Состояние (проверяемое)
 
-- Сервер `music.demerdxbx.ru`: `/` 200, `/rest/wave?count=5` 200, `dmu-core` — active. `/healthz` отдаёт **404** (не признак падения).
-- **Дашборд прослушиваний задеплоен**: `/admin` → 200 text/html, `GET /api/admin/stats` без cookie → Subsonic-конверт `failed` (код 10). Схема базы `user_version = 8`, таблица `listens` создана миграцией, бэкап базы `data/dmu.db.bak-20261201-pre-listens`.
-- **Закрыты четыре дыры из ревью**: заголовки безопасности на `music` (HSTS/X-Frame/nosniff/Referrer; бэкап `Caddyfile.bak-20261202`, Caddy пришлось **перезапустить** — файл смонтирован bind'ом, `mv` подменил inode и контейнер читал старый конфиг); потолок 3600 с и лимит 120 пакетов/мин на замеры; смена пароля рвёт сессии; `scripts_users kick`.
-- Замер проверен на боевом: сессия владельца → `POST /api/listens {seconds:42}` → `seconds_30` +42; пара телефонных скроблов временного пользователя → один `listens` на 240 с `source=phone`, затем пользователь удалён вместе с данными.
-- Тесты: **697 pytest + 62 node** зелёные (`pwsh -File scripts/test.ps1`), JS-синтаксис `lib/app/listen/admin.mjs` чистый.
-- Задеплоенное = локальному: sha256 `app/covers.py` `4435ae17…`, `app/routes/media.py` `3c068d16…` совпали с `/home/demer/dmu`.
-- `/version.json`: **0.1.8-dmu, code 27**, sha256 `2e9a7837…bc9d61`, 78 836 252 байт; локально тот же хеш у `build/DMU.apk`, `build/DMU-0.1.8.apk`, `Desktop\DMU-0.1.8.apk`.
-- Клиент: `versionCode = 27` ([build.gradle.kts](client/app/build.gradle.kts:18)), git чистый, HEAD `ff8ed19`.
-- Аккаунты (`scripts_users list`): `demer` owner, `karina_m` user (0/0/0), `morgachev_I` user (0/0/0, пароль `gigapenis_12cm` — тестовый, словарный).
+- `music.demerdxbx.ru`: `/` 200, `dmu-core` active; прод-файлы `app/` (включая
+  `track_genres.py`, `enrich.py`, `youtube_meta.py`, `discovery.py`) и `web/` совпадают с
+  репозиторием; миграция БД **v13** применена 2026-12-21 (бэкап
+  `data/backups/dmu-pre-v13-20261221.db`, код — `app.bak-20261221-track-genres`).
+  Локальный smoke сервера+реального воркера: 23/23 OK.
+- Сервер: `stations.py` + `home._work_music_shelf` — полка `mood:work` «Музыка для работы»
+  (плейлист Deezer `6399372064` «Lofi Girl's favorites», фильтр explicit/вокала, до 20 треков,
+  сдвиг окна по дням); `wave.wave_for_user(..., station="work")` — бесконечная станция,
+  `exclude` + заворот по кругу, `seed.mode=station`.
+- `sources.resolve`: фоновый прогрев на отдельном `_BACKGROUND_RESOLVE_LOCK`; пользовательский
+  поиск ждёт замок не дольше `RESOLVE_WAIT_TIMEOUT=15 с` и возвращает понятное «занят»,
+  не запоминая это как неудачу трека (тест `test_foreground_gives_up_instead_of_waiting_minute`).
+- `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
+- Тесты: **1022 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
+  `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
+- Артефакты **0.1.45-dmu**: `build/DMU.apk` (code 59), `build/DMU-windows.zip` (code 1045);
+  опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
+  `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v13`.
+- Per-track жанры: `track_sources`/`track_genres`/`track_enrich_queue`, воркер отдаёт
+  `source_meta`, фон `enrich_loop` (Deezer-альбом + YouTube-метаданные), MusicBrainz —
+  только fallback; волна: `track_genres=1|0`, `genre`, `subgenre`; Главная — чипы
+  `subgenres`; клиент — чипы и тумблер «Жанры по трекам в волне» в настройках;
+  discovery YouTube (`discovery.py`) читает кэш и добирает фоном.
 
-## Решения и почему
+## Решения и почему (коротко)
 
-- **Дашборд живёт на `/admin` того же `dmu-core`**, а не на поддомене: DNS у reg.ru, новая A-запись — руками, а путь даёт тот же сертификат и выключается одной строкой. Доступ — только роль `owner` (403 остальным), IP не пишем, храним 30 дней.
-- **Время считается, а не оценивается**: веб-плеер шлёт реально проигранное медиавремя, `min(Δ позиции, Δ реального времени)` отсекает перемотки. Телефон — исключение: Subsonic длительность не передаёт, поэтому `submission=true` = полный `tracks.duration` (верхняя оценка, названа вслух).
-- **Отдельная таблица `listens`**, а не колонки в `plays`: `plays` кормит волну и живёт 180 дней, журналу времени нужно окно 30 дней и своя чистка на каждой записи.
-- **HitMo первым для всех**, YouTube — запас (yt-dlp 13–21 с, googlevideo 0,06–2,4 МБ/с); зеркала HitMo параллельно, таймаут 6 с (decisions 12).
-- `/rest/stream` и `/rest/download` для HitMo отдают **302 на CDN** — звук мимо VPS (E0).
-- Загрузки в клиенте: 3 нитки, 3 попытки, атомарный счётчик; в настройках «N из M любимых» (13).
-- Офлайн-очередь держит `DownloadService` (`dataSync` + partial wake-lock), не WorkManager (14).
-- Скачивание обновления держит `UpdateService` (`dataSync` + wake-lock), прогресс в синглтоне `UpdateDownloads` (16).
-- Промах обложки — **404**, а не 200 с конвертом; версионные ключи кэша `c2:` (API) и `art2:` (картинки) (15).
-- Выгрузка обложек: single-flight на адрес, семафор 6, один повтор, общий keep-alive клиент (17).
-- Вкладки «Любимое» и «Скачанное» слиты в одну (зелёная галочка = на устройстве); поиск — строкой на главной, внизу два таба; вход — логин+пароль, адрес зашит (0.1.5/0.1.8).
-- Подпись debug keystore одна для debug/release → всегда ставится поверх, скачанное сохраняется.
+- **Станция отдельно от персональной волны:** `station=work` игнорирует историю и не
+  смешивается с taste-профилем; пул один с полкой, значит полка и волна не расходятся.
+- **Клиенты играют полку станции как `PlaybackContext.Wave(station=...)`**: автодозаправка
+  50 треков, `allowExisting=true` после заворота пула; вкладку «Волна» станция не
+  перехватывает (`shouldExpandPlayerOnWaveEntry`/`shouldAutoStartWave` смотрят `station == null`).
+- **0.1.44 UI-фиксы:** вход на «Волну» из станции снова раскрывает плеер; текст не
+  перетирается старым запросом и грузится на новом треке; Welcome показывается один раз
+  (`welcome_seen` в DataStore/DesktopPrefs); `statusBarsPadding` убран с экранов внутри
+  Scaffold; Login safe-insets/спиннер/пустой пароль; поиск показывает ошибку/мин. 2 символа;
+  FAB не перекрывает список; очередь без лишнего нижнего отступа; баннер обновления
+  локализован и не наезжает на «Продолжить»; у Главной есть refresh, у альбома/плейлиста —
+  pull-to-refresh и пункт меню; громкость главного/мини-плеера через общий `VolumeController.state`;
+  десктоп-окно ≥800×560 с запоминанием размера/позиции; настройки десктопа локализованы
+  и ограничены 720dp; язык по умолчанию — системный; заголовок `mood:work` локализован.
+- **Тексты/язык:** новые ключи добавлены в `keys/en/ru/tr/de.json`; `appLanguageOf(null)`
+  теперь `SYSTEM` (русская ОС открывает русский, иначе EN); явно выбранный язык сохраняется.
 
 ## Открытые петли
 
-- **Боевой `subsonic.py` старее репозитория**: в репозитории `/rest` принимает еще и Bearer device-токен (`_from_bearer`), на проде — только сервисный `_from_api_token`. Значит device-токен на `/rest` в бою не работает; деплой этого файла меняет поверхность авторизации — решать отдельно, не в этой сессии.
-- **Нативные клиенты 0.1.40+ присылают точные секунды** (`POST /api/listens`, `source=app`, `ListenMeter` как в вебе) и помечают скробл `reportsTime=true`, чтобы сервер не писал приблизительную оценку. Старые версии и сторонние Subsonic-клиенты по-прежнему попадают в журнал через пару скроблов.
-- **Дашборд смотрели глазами** (вёрстка ок), но реальные минуты с телефона появятся только после следующего прослушивания.
-- **Приёмка 0.1.8 на телефоне**: картинки артистов стабильны, «Треки» не пусты, вход в 2 поля, обновление доезжает при погашенном экране.
-- **`karina_m` и `morgachev_I`**: пароли заданы руками, короткие и словарные → сменить (`scripts_users passwd`), если аккаунты не тестовые.
-- Убил приложение после скачивания APK — флаг «скачано» теряется (он в памяти), сам файл в кэше остаётся.
-- `BOOT_COMPLETED` есть с 0.1.40: `BootReceiver` после перезагрузки досверяет лайкнутое с сервера, если включена галочка «Скачивать лайкнутые».
-- Хвост резолва: 1 из 20 треков 15+ с; ~2 из 8 нет ни на HitMo, ни на YouTube (пустой ответ 70) → E3 (клиентский резолв YouTube).
-- Документация отстала: [HANDOFF.md](HANDOFF.md) (20:28) и [TASKS.md](TASKS.md) (20:25) описывают 0.1.4–0.1.5; `STATUS.md`, `plan.md`, D2/D3 — вообще v1.
-- **Demer-3**: сменить засветившийся пароль и `worker/.env`.
-- Импорт Яндекс.Музыки в приложении: только исследование (A — OAuth device flow 2–3 дня, B — WebView 2 дня, C — вставка списка 0,5 дня), Demer сказал «пока забыли».
+- **Приёмка 0.1.45 руками:** телефон/десктоп — обновление до 0.1.45, чипы поджанров на
+  Главной, волна по зонтику/листу, пустой поджанр, тумблер «Жанры по трекам в волне»;
+  плюс хвост 0.1.44 (станция → «Волна», текст при свайпе, отступы, громкость/окно десктопа).
+- **Загрузка трека на мобиле:** сервер `/rest/download` проверен на свежих лайках —
+  206 `audio/mpeg` за <1 с; если в 0.1.45 повторится, нужен трек/экран и лог `NaviDownload`.
+- **TECH_DEBT (осталось):** E3 клиентский резолв YouTube; `/api/download/{id}` из
+  источника; решение по P2P/WebRTC/воркеру (доделать или выпилить legacy); owner-UI
+  пользователей/инвайтов в `/admin`; вывоз бэкапов БД вне VPS.
+- **Документация:** STATUS/HANDOFF/TECH_DEBT актуализированы 2026-12-20; старые
+  `plan.md`, `TASKS.md`, `tempus-contract.md`, `android/README.md` помечены архивом;
+  `decisions.md` — журнал истории. Свежие дизайны — `docs/plans/2026-12-*.md`.
+- **ПК-воркер:** legacy-код в `worker/` не удалён; на проде не обязателен. `worker/.env`
+  и тестовые пароли — сменить при необходимости.
+- **Хвост резолва:** YouTube 13–60 с, при «я не робот» — HitMo/превью; серверный поиск
+  сериализован (один за раз), второй клик ждёт до 15 с.
 
 ## Дальше — 3 шага
 
-1. Открыть `https://music.demerdxbx.ru/admin` и послушать пару треков в вебе: минуты должны прибавиться, устройство — `Windows`.
-2. Телефон: обновиться до 0.1.8 и проверить картинки артистов, вкладку «Треки», вход в два поля; затем доиграть трек — должен появиться замер `phone`.
-3. Второе устройство: вход `karina_m` → каталог открывается, «Любимое» пустое, а в дашборде видно её вход.
+1. Обновить APK/десктоп до 0.1.44 и пройти чеклист приёмки выше.
+2. Взять один из долгов: owner-UI пользователей/инвайтов в `/admin` или вывоз бэкапов БД
+   на домашний ПК (pull по SSH + `PRAGMA integrity_check`).
+3. Решить судьбу P2P/воркера (E2/P3) — доделывать пиры по `tunnel_port` + Android-раздачу
+   или выпилить legacy, оставив сервер единственным держателем.
 
 ## Не делать заново
 
-- Не пересобирать APK из-за серверных правок — каталог, обложки, поиск, `search3` живут на сервере.
-- Не удалять приложение при обновлении: подпись `c8f2dee2…aa72de` одна, ставится поверх (ключ `~/.android/debug.keystore` — бэкапить).
-- Не искать причину пустых вкладок/битых плиток на сервере — это были телефонные кэши, ключи уже версионированы.
-- Не возвращать YouTube первым и не гонять HitMo транзитом через VPS.
-- Не править пароли в базе руками — разойдутся веб-хеш и Subsonic-шифр; только `scripts_users passwd`.
-- `DMU-0.1.2-setup.apk` из `build/` удалён; актуальный — `build/DMU.apk`.
+- Не пересобирать APK/десктоп из-за серверных правок; клиент — `client/`, сервер — `core/`.
+- Не возвращать YouTube первым: `provider_order` = HitMo → YouTube.
+- Не править пароли в БД руками — только `scripts_users passwd` (веб-хеш и Subsonic-шифр
+  должны совпадать).
+- Не удалять скачанное у пользователя при обновлении APK: подпись debug-keystore одна
+  (`~/.android/debug.keystore` — бэкапить).
+- Не трогать архивные `plan.md`/`TASKS.md` как источник текущего статуса; правду смотреть
+  в STATUS/HANDOFF/TECH_DEBT и `docs/plans/2026-12-*`.
 
 ## Где копать
 
-- Деплой: `scp core/app/<файл> demer-ee:/home/demer/dmu/app/` (роуты — в `app/routes/`), затем `sudo systemctl restart dmu-core`; старт ~20 с, `curl` сразу после может отдать 000.
-- Дашборд: `core/app/listens.py` (запись, чистка, сводка), `core/app/routes/usage.py` (`POST /api/listens`, `GET /api/admin/stats`), `core/web/{admin.html,admin.mjs}` (страница), `core/web/listen.mjs` (счётчик + `node --test core/web/tests/listen.test.mjs`). Дизайн и задачи — `docs/plans/2026-12-01-dmu-listening-dashboard-{design,tasks}.md`.
-- Сборка/публикация: `pwsh -File scripts/build_apk.ps1` (→ `build/DMU.apk`), `-Publish` кладёт APK + `version.json` в `web/`.
-- Тесты: `pwsh -File scripts/test.ps1`; клиент — `client/gradlew.bat :shared:test`.
-- Сервер: `core/app/{covers,sources,wave,importer}.py`, `core/app/routes/{media,browsing,lists,player}.py`, CLI `core/app/scripts_users.py`.
-- Клиент: `client/app/.../data/{DownloadRepository,DownloadService}.kt`, `client/app/.../update/{AppUpdater,UpdateService,UpdateDownloads}.kt`, `client/sharedUi/.../ui/screens/{library,home,login}`.
-- Решения: [decisions.md](decisions.md) (12–17). Живой чеклист: [TASKS.md](TASKS.md). Пользователи: [README.md](README.md) → «Пользователи сервиса».
-- Полный диалог: `C:\Users\Demer\.cache\opencode\handoff\ses_dce3eb26bffeRWC4fF9NUQkrIW\dialog.md`
+- Деплой сервера: `scp core/app/<файл> demer-ee:/home/demer/dmu/app/` (роуты — в
+  `app/routes/`), затем `sudo systemctl restart dmu-core` (старт ~3–20 с).
+- Сборка/публикация: APK — `pwsh -File scripts/build_apk.ps1 -Release -Publish` (→
+  `build/DMU.apk` + `version.json`); десктоп — `pwsh -File scripts/build_desktop.ps1 -Publish
+  -RemoteHost demer-ee` (→ `build/DMU-windows.zip` + `desktop-version.json`).
+- Тесты: `pwsh -File scripts/test.ps1`; клиент — `cd client && .\gradlew.bat :shared:test
+  :desktop:test`.
+- Сервер: `core/app/{home,stations,wave,sources,catalog,listens}.py`,
+  `core/app/routes/{api,browsing,media,player,usage}.py`, `core/web/{app.mjs,lib.mjs,sw.js}`.
+- Клиент: `client/shared/src/main/kotlin/.../{playback,data}`, `client/sharedUi/.../ui/screens`,
+  `client/desktop/.../desktop/{Main,MpvPlayerController,MiniPlayer,DesktopSettings}.kt`,
+  `client/app/.../MainActivity.kt`.
+- Долги и решения: [TECH_DEBT.md](TECH_DEBT.md), [decisions.md](decisions.md),
+  [STATUS.md](STATUS.md); свежие планы — `docs/plans/`.

@@ -123,3 +123,20 @@ def test_no_actions_is_an_empty_profile():
 def test_nan_free_for_absurd_age():
     """Мусорный возраст не должен давать NaN: деление на бесконечность тихое."""
     assert math.isfinite(weights(profile([act("a", "like", 1e9)]))["a"])
+
+
+def test_track_tags_override_artist_tags_per_action_and_fallback():
+    actions = [
+        {"artist_id": "a", "track_id": "tr_1", "kind": "full", "age_days": 0.0},
+        {"artist_id": "a", "track_id": "tr_2", "kind": "full", "age_days": 0.0},
+        {"artist_id": "a", "track_id": "tr_3", "kind": "like", "age_days": 0.0},
+    ]
+    source = profile(
+        actions,
+        {"a": ["rock"]},
+        tags_by_track={"tr_1": ["phonk"], "tr_2": ["pop"]},
+    )
+    assert source["tags"]["phonk"] > source["tags"]["pop"] > source["tags"]["rock"] > 0
+    assert source["tags"]["phonk"] == pytest.approx(2.0)
+    assert source["tags"]["pop"] == pytest.approx(2.0 / math.sqrt(2))
+    assert source["tags"]["rock"] == pytest.approx(1.0 / math.sqrt(3))

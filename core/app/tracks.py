@@ -111,6 +111,8 @@ def _track_links(conn: sqlite3.Connection, track_ids: list[str]) -> dict[str, in
         "sources",
         "source_streams",
         "track_blobs",
+        "track_sources",
+        "track_genres",
     ):
         for row in conn.execute(
             f"SELECT track_id, COUNT(*) AS n FROM {table} "

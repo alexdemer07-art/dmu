@@ -108,6 +108,47 @@ def test_normalize_musicbrainz_aliases_and_noise():
     assert noise == {"leaves": [], "umbrellas": []}
 
 
+def test_normalize_youtube_aliases_and_noise():
+    """YouTube-теги: только словарь Demer, целые токены/фразы, шум мимо."""
+    result = genres.normalize(
+        ["Deep House", "official video", "shorts", "2026", "music"],
+        source="youtube",
+    )
+    assert result["leaves"] == ["Deep House"]
+    assert result["umbrellas"] == ["Electronic"]
+
+    russian = genres.normalize(["рэп", "хип-хоп", "шансон"], source="youtube")
+    assert set(russian["leaves"]) == {"Hip-Hop / Rap", "Chanson"}
+    assert set(russian["umbrellas"]) == {"Hip-Hop & R&B", "Chanson"}
+
+    unknown = genres.normalize(
+        ["some random vlog", "popular", "trap music"], source="youtube"
+    )
+    # `popular` не содержит целого токена `pop`; `trap music` — Trap по правилу.
+    assert unknown["leaves"] == ["Trap"]
+    assert unknown["umbrellas"] == ["Hip-Hop & R&B"]
+
+    assert genres.normalize(["unrelated tag"], source="youtube") == {
+        "leaves": [],
+        "umbrellas": [],
+    }
+
+
+def test_source_weights_priority_and_validation():
+    assert genres.SOURCE_WEIGHTS == {
+        "deezer": 1.0,
+        "youtube": 0.4,
+        "musicbrainz": 0.2,
+    }
+    assert (
+        genres.SOURCE_WEIGHTS["deezer"]
+        > genres.SOURCE_WEIGHTS["youtube"]
+        > genres.SOURCE_WEIGHTS["musicbrainz"]
+    )
+    with pytest.raises(ValueError):
+        genres.normalize(["Rock"], source="some-forum")
+
+
 def test_normalize_deezer_broad_genres_are_umbrellas_only():
     broad = genres.normalize(
         ["Rock", "Pop", "Dance", "Rap/Hip Hop", "R&B", "Soul & Funk"],

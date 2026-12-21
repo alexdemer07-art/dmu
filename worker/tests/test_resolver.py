@@ -94,6 +94,39 @@ def test_pick_best_returns_none_when_nothing_matches():
     assert pick_best([], "Сплин", "Романс", None) is None
 
 
+def test_from_ytdlp_carries_compact_source_meta():
+    entry = {
+        "id": "vid1",
+        "title": "Artist - Song",
+        "duration": 215,
+        "uploader": "Channel",
+        "webpage_url": "https://www.youtube.com/watch?v=vid1",
+        "tags": ["phonk", "official video", 123],
+        "categories": ["Music"],
+        "artist": "Artist",
+        "track": "Song",
+        "album": "Album",
+        "release_date": "20250101",
+        "release_year": 2025,
+        "secret": "must not leak",
+    }
+    candidate = Candidate.from_ytdlp(entry)
+    assert candidate.meta == {
+        "id": "vid1",
+        "title": "Artist - Song",
+        "uploader": "Channel",
+        "tags": ["phonk", "official video"],
+        "categories": ["Music"],
+        "duration": 215,
+        "artist": "Artist",
+        "track": "Song",
+        "album": "Album",
+        "release_date": "20250101",
+        "release_year": 2025,
+        "webpage_url": "https://www.youtube.com/watch?v=vid1",
+    }
+
+
 def test_queries_put_uncensored_first():
     queries = build_queries("Сплин", "Романс")
     assert queries[0].endswith("без цензуры")

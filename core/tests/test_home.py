@@ -607,6 +607,46 @@ async def test_genre_shelf_caps_two_tracks_per_artist_and_excludes_liked(db, mon
     assert all(ids[i] != ids[i + 1] for i in range(len(ids) - 1)), ids
 
 
+async def test_genre_shelf_is_wave_preview_with_subgenres_and_no_alien(db, monkeypatch):
+    import json
+
+    from app.genres import LEAF_TO_UMBRELLA, LEAVES
+
+    seed_like(db, 555, 27, "Daft Punk", "Liked Song")
+    routes = _all_genre_chart_routes()
+    routes["/artist/27/albums"] = {"data": []}
+    routes["/chart/106/tracks"] = {
+        "data": [
+            raw_track(801, 801, "Electronic Artist", "Elec One", 1),
+            raw_track(9999, 9999, "Alien Artist", "Alien Song", 1),
+        ]
+    }
+    routes["/chart/113/tracks"] = {"data": [raw_track(802, 802, "Elec Two", "Elec Two", 1)]}
+    with connect(db) as conn:
+        conn.execute(
+            "INSERT INTO artist_genres(artist_id, genres, source, fetched_at) "
+            "VALUES('9999', ?, 'deezer', datetime('now'))",
+            (json.dumps({"leaves": ["Rock"], "umbrellas": ["Rock & Alternative"]}),),
+        )
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    result = await home.home_shelves(db, user_id(db), force=True, now=NOW)
+    shelf = next(s for s in result["shelves"] if s["key"] == "genre:Electronic")
+    expected_subgenres = [
+        leaf for leaf in LEAVES if LEAF_TO_UMBRELLA.get(leaf) == "Electronic"
+    ]
+    assert shelf["subgenres"] == expected_subgenres
+    ids = [song["id"] for song in shelf["songs"]]
+    assert "tr_801" in ids
+    assert "tr_9999" not in ids, "чужой зонтик не попадает на полку"
+    assert len(shelf["songs"]) <= home.GENRE_SHELF_MAX
+
+    cached = await home.home_shelves(db, user_id(db), force=False, now=NOW)
+    cached_shelf = next(s for s in cached["shelves"] if s["key"] == "genre:Electronic")
+    assert cached_shelf["subgenres"] == expected_subgenres
+    assert [song["id"] for song in cached_shelf["songs"]] == ids
+
+
 async def test_genre_shelf_chanson_without_deezer_chart_uses_artist_tops(db, monkeypatch):
     import json
 
@@ -687,3 +727,121 @@ async def test_chart_shelves_absent_when_snapshot_missing(db, monkeypatch):
     monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
     shelves = (await home.home_shelves(db, user_id(db), force=True, now=NOW))["shelves"]
     assert all(s["kind"] != "chart" for s in shelves)
+
+
+# --- «Музыка для работы» ----------------------------------------------------
+
+
+def _work_playlist_routes() -> dict:
+    return {
+        f"/playlist/{home.WORK_PLAYLIST_ID}/tracks": {
+            "data": [
+                raw_track(7101, 701, "amies", "Come Find Me", 1),
+                raw_track(7102, 701, "amies", "Second Wind", 2),
+                raw_track(7103, 701, "amies", "Third Time", 3),
+                raw_track(7104, 702, "Muted Artist", "Muted Song", 1),
+                raw_track(7105, 703, "Disliked Artist", "Disliked Song", 1),
+                raw_track(7106, 704, "Good Artist", "Good One", 1),
+                raw_track(7107, 705, "Liked Artist", "Liked Song", 1),
+                raw_track(7108, 706, "Feat Artist", "Vocal Song (feat. Singer)", 1),
+                {**raw_track(7109, 707, "Explicit Artist", "Explicit One", 1), "explicit_lyrics": True},
+            ]
+        }
+    }
+
+
+def test_instrumental_filter_rejects_explicit_and_vocal_markers():
+    assert home.is_instrumental_track(raw_track(1, 1, "A", "Calm Loop", 1))
+    assert not home.is_instrumental_track(
+        {**raw_track(2, 1, "A", "Calm Loop", 1), "explicit_lyrics": True}
+    )
+    assert not home.is_instrumental_track(raw_track(3, 1, "A", "Song (feat. Singer)", 1))
+    assert not home.is_instrumental_track(
+        {**raw_track(4, 1, "A", "Song", 1), "title_version": "Vocal Version"}
+    )
+    assert not home.is_instrumental_track(raw_track(5, 1, "A", "Acapella Take", 1))
+
+
+def test_rotate_work_pool_rotates_daily_and_caps_window():
+    tracks = [{"id": i} for i in range(100)]
+    day1 = home.rotate_work_pool(tracks, datetime(2026, 12, 19).date(), pool=10)
+    day2 = home.rotate_work_pool(tracks, datetime(2026, 12, 20).date(), pool=10)
+    assert len(day1) == len(day2) == 10
+    assert day1 != day2
+    assert [(day2[i]["id"] - day1[i]["id"]) % 100 for i in range(10)] == [20] * 10
+    # Короткий список не падает и отдаётся целиком.
+    assert [t["id"] for t in home.rotate_work_pool(tracks[:2], datetime(2026, 12, 19).date())] == [
+        0,
+        1,
+    ]
+    assert home.rotate_work_pool([], datetime(2026, 12, 19).date()) == []
+
+
+async def test_work_shelf_from_lofi_playlist_filters_and_persists(db, monkeypatch):
+    seed_like(db, 555, 705, "Liked Artist", "Liked Song")
+    seed_mute(db, "702")
+    with connect(db) as conn:
+        conn.execute("INSERT OR IGNORE INTO artists(id, name) VALUES('ar_703', 'Disliked Artist')")
+        conn.execute(
+            "INSERT OR IGNORE INTO albums(id, artist_id, name) VALUES('al_7105', 'ar_703', 'x')"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO tracks(id, album_id, artist_id, title, duration) "
+            "VALUES('tr_7105', 'al_7105', 'ar_703', 'Disliked Song', 200)"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO dislikes(user_id, track_id) VALUES(?, 'tr_7105')",
+            (user_id(db),),
+        )
+    routes = _all_genre_chart_routes()
+    routes["/artist/27/albums"] = {"data": []}
+    routes.update(_work_playlist_routes())
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    shelves = (await home.home_shelves(db, user_id(db), force=True, now=NOW))["shelves"]
+    assert all(s["key"] != "new_releases" for s in shelves)
+    shelf = next(s for s in shelves if s["key"] == "mood:work")
+    assert shelf["kind"] == "mood" and shelf["genre"] is None
+    assert shelf["title"] == "Музыка для работы"
+    ids = [s["id"] for s in shelf["songs"]]
+    # 7104 заглушен, 7105 дизлайк, 7107 уже лайкнут, 7108/7109 со словами;
+    # с артиста 701 — не больше двух треков, и порядок зависит от дневного окна.
+    assert all(x not in ids for x in ("tr_7104", "tr_7105", "tr_7107", "tr_7108", "tr_7109"))
+    assert "tr_7106" in ids
+    assert len(ids) == 3
+    assert len([x for x in ids if x in ("tr_7101", "tr_7102", "tr_7103")]) == 2
+    artist_ids = [s["artistId"] for s in shelf["songs"]]
+    assert all(artist_ids[i] != artist_ids[i + 1] for i in range(len(artist_ids) - 1))
+    with connect(db) as conn:
+        for song_id in ids:
+            assert conn.execute("SELECT 1 FROM tracks WHERE id = ?", (song_id,)).fetchone()
+
+
+async def test_work_shelf_falls_back_to_search_when_playlist_fails(db, monkeypatch):
+    routes = _all_genre_chart_routes()
+    routes["/artist/27/albums"] = {"data": []}
+    routes["/search"] = {
+        "data": [raw_track(7201, 721, "Chillhop Artist", "Study Loop", 1)]
+    }
+    calls: list[str] = []
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes, calls))
+    seed_like(db, 555, 27, "Daft Punk", "Liked Song")
+
+    shelves = (await home.home_shelves(db, user_id(db), force=True, now=NOW))["shelves"]
+    shelf = next(s for s in shelves if s["key"] == "mood:work")
+    assert [s["id"] for s in shelf["songs"]] == ["tr_7201"]
+    assert f"/playlist/{home.WORK_PLAYLIST_ID}/tracks" in calls
+    assert "/search" in calls
+
+
+async def test_work_shelf_absent_when_playlist_and_search_fail(db, monkeypatch):
+    seed_like(db, 555, 27, "Daft Punk", "Liked Song")
+    routes = _all_genre_chart_routes()
+    routes["/artist/27/albums"] = {"data": []}
+    routes[f"/playlist/{home.WORK_PLAYLIST_ID}/tracks"] = catalog.CatalogError("boom")
+    routes["/search"] = catalog.CatalogError("boom")
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
+
+    shelves = (await home.home_shelves(db, user_id(db), force=True, now=NOW))["shelves"]
+    assert all(s["key"] != "mood:work" for s in shelves)
+    assert any(s["kind"] == "genre" for s in shelves)

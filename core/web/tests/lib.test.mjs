@@ -173,6 +173,10 @@ test('waveRequestParams собирает лимит, seed_track и exclude бе�
     waveRequestParams({ limit: 0, seedTrackId: 'not-a-number', excludeLimit: 2, excludeIds: ['1', '2', '3'] }),
     { limit: 1, exclude: '2,3' },
   );
+  assert.deepEqual(
+    waveRequestParams({ limit: 20, station: 'work', excludeIds: ['tr_7'] }),
+    { limit: 20, station: 'work', exclude: '7' },
+  );
 });
 
 test('mergeTracks доклеивает волну без повторов по id и артист+название', () => {
@@ -188,6 +192,12 @@ test('mergeTracks доклеивает волну без повторов по i
   const { tracks, added } = mergeTracks(queue, incoming);
   assert.deepEqual(tracks.map((track) => track.id), ['tr_1', '2', '4']);
   assert.deepEqual(added.map((track) => track.id), ['4']);
+
+  // Станция пошла по кругу: старые треки из очереди разрешены, но внутри
+  // нового куска дубли всё равно отбрасываются.
+  const repeated = mergeTracks(queue, incoming, { allowRepeats: true });
+  assert.deepEqual(repeated.tracks.map((track) => track.id), ['tr_1', '2', '1', '4']);
+  assert.deepEqual(repeated.added.map((track) => track.id), ['1', '4']);
 });
 
 test('shouldPrefetchWave просит дозаправку перед концом очереди', () => {

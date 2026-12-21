@@ -165,6 +165,102 @@ def test_finish_job_does_not_store_pc_path(client):
     assert (row["size"], row["suffix"]) == (1234, "mp3")
 
 
+def test_finish_job_saves_youtube_source_meta_and_track_genres(client):
+    track_id = _want(client)
+    job = client.get("/api/jobs/next", params=auth()).json()["job"]
+    body = _finish(
+        client,
+        job["id"],
+        provider="yt-dlp",
+        ref="https://youtube.example/watch?v=vid",
+        source_meta={
+            "id": "vid",
+            "title": "Test Song",
+            "tags": ["phonk", "official video"],
+            "categories": ["Music"],
+            "uploader": "U" * 400,
+            "secret": "must not be stored",
+            "nested": {"drop": True},
+        },
+    )
+    assert body["status"] == "ok"
+
+    with connect(client.app.state.settings.db_path) as conn:
+        raw = conn.execute(
+            "SELECT provider, ref, payload FROM track_sources WHERE track_id = ?",
+            (track_id,),
+        ).fetchone()
+        genres_rows = conn.execute(
+            "SELECT kind, name, source, weight, is_primary FROM track_genres "
+            "WHERE track_id = ? ORDER BY kind, name",
+            (track_id,),
+        ).fetchall()
+
+    assert raw["provider"] == "youtube"
+    assert raw["ref"] == "vid"
+    stored = json.loads(raw["payload"])
+    assert stored["tags"] == ["phonk", "official video"]
+    assert "secret" not in stored and "nested" not in stored
+    assert len(stored["uploader"]) <= 300
+    assert [(row["kind"], row["name"], row["source"], row["weight"], row["is_primary"]) for row in genres_rows] == [
+        ("leaf", "Phonk", "youtube", 0.4, 1),
+        ("umbrella", "Hip-Hop & R&B", "youtube", 0.4, 1),
+    ]
+
+
+def test_finish_job_ignores_malformed_source_meta(client):
+    track_id = _want(client)
+    job = client.get("/api/jobs/next", params=auth()).json()["job"]
+    body = _finish(
+        client,
+        job["id"],
+        provider="yt-dlp",
+        source_meta=["not", "an", "object"],
+    )
+    assert body["status"] == "ok"
+
+    with connect(client.app.state.settings.db_path) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM track_sources WHERE track_id = ?", (track_id,)
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT state FROM jobs WHERE id = ?", (job["id"],)
+        ).fetchone()["state"] == "done"
+
+
+def test_finish_job_caps_oversized_source_meta_and_ignores_hitmo_meta(client):
+    track_id = _want(client)
+    job = client.get("/api/jobs/next", params=auth()).json()["job"]
+    _finish(
+        client,
+        job["id"],
+        provider="yt-dlp",
+        source_meta={"id": "vid", "tags": [f"tag-{i}-" + "x" * 500 for i in range(100)]},
+    )
+    with connect(client.app.state.settings.db_path) as conn:
+        raw = conn.execute(
+            "SELECT payload FROM track_sources WHERE track_id = ?", (track_id,)
+        ).fetchone()
+    stored = json.loads(raw["payload"])
+    assert len(stored["tags"]) == 50
+    assert all(len(tag) <= 300 for tag in stored["tags"])
+
+    other_track = client.post(
+        "/api/want", params=auth(), json={**TRACK, "id": "556", "title": "Other Song"}
+    ).json()["track_id"]
+    job = client.get("/api/jobs/next", params=auth()).json()["job"]
+    _finish(
+        client,
+        job["id"],
+        provider="hitmo",
+        source_meta={"id": "h1", "tags": ["phonk"]},
+    )
+    with connect(client.app.state.settings.db_path) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM track_sources WHERE track_id = ?", (other_track,)
+        ).fetchone()[0] == 0
+
+
 def test_stream_queued_track_says_queued(client):
     track_id = _want(client)
     body = client.get("/rest/stream.view", params={**auth(), "id": track_id}).json()

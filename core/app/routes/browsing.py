@@ -346,17 +346,22 @@ async def my_wave(
     count: int = wave.DEFAULT_LIMIT,
     seed: str = "",
     seed_track: str = "",
+    station: str = "",
+    genre: str = "",
+    subgenre: str = "",
     id: str = "",
     exclude: str = "",
+    track_genres: bool = True,
     user: Principal = Depends(current_user),
 ) -> object:
     """«Волна» для бесконечного радио: список песен в Subsonic-форме.
 
     Отдельный метод, а не `getSimilarSongs2`, потому что у волны свой смысл:
     клиент просит её без артиста (по истории), с `seed` — явный «радио
-    артист», или с `seed_track` — «Волна по треку». `exclude` — id треков,
-    которые нельзя повторять в следующем куске. `id` принимаем как синоним
-    `seed`: так клиенту не надо помнить два имени одного поля.
+    артист», с `seed_track` — «Волна по треку», со `station` — бесконечную
+    станцию («work» — «Музыка для работы»). `exclude` — id треков, которые
+    нельзя повторять в следующем куске. `id` принимаем как синоним `seed`: так
+    клиенту не надо помнить два имени одного поля.
     """
     result = await _wave_result(
         request,
@@ -364,7 +369,11 @@ async def my_wave(
         max(1, min(count, wave.MAX_LIMIT)),
         seed_artist=seed or id,
         seed_track=seed_track,
+        station=station,
+        genre=genre,
+        subgenre=subgenre,
         exclude_ids=wave.parse_exclude(exclude),
+        track_genres=track_genres,
     )
     # `seed` — это объяснение волны: режим, артисты и жанровые метки. Без него
     # клиент показывает «волну» без причины, а человек не понимает, почему ему
@@ -405,7 +414,11 @@ async def _wave_result(
     *,
     seed_artist: str = "",
     seed_track: str = "",
+    station: str = "",
+    genre: str = "",
+    subgenre: str = "",
     exclude_ids: Iterable[str] = (),
+    track_genres: bool = True,
 ) -> dict:
     """Волна → карточки `Child` и объяснение (`seed`).
 
@@ -425,7 +438,11 @@ async def _wave_result(
             limit,
             seed_artist=seed_artist or None,
             seed_track=seed_track or None,
+            station=station or None,
+            genre=genre or None,
+            subgenre=subgenre or None,
             exclude_ids=exclude_ids,
+            track_genres=track_genres,
         )
     except wave.WaveTrackNotFound as exc:
         raise SubsonicError(70, str(exc)) from None

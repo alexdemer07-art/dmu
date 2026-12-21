@@ -153,3 +153,61 @@ def test_no_tunnel_settings_means_no_tunnel_fields(worker):
     }
     assert worker.client.calls[0]["tunnel_port"] is None
     assert worker.client.calls[0]["tunnel_url"] is None
+
+
+def _fake_download(tmp_path, monkeypatch):
+    from worker import resolver
+
+    settings = replace(make_settings(tmp_path), p2p=False)
+    worker = Worker(settings, client=FakeClient())
+    produced = settings.state_dir / "tmp" / "tr_1.m4a"
+    produced.parent.mkdir(parents=True, exist_ok=True)
+    produced.write_bytes(b"audio")
+    monkeypatch.setattr(
+        resolver,
+        "download_track",
+        lambda candidate, destination, ffmpeg_dir=None: (produced, "m4a", "audio/mp4"),
+    )
+    return worker, resolver
+
+
+def test_process_reports_source_meta_from_ytdlp(tmp_path, monkeypatch):
+    worker, resolver = _fake_download(tmp_path, monkeypatch)
+    candidate = resolver.Candidate(
+        id="vid",
+        title="Artist - Song",
+        duration=200,
+        uploader="Channel",
+        url="https://y/vid",
+        meta={"id": "vid", "title": "Song", "tags": ["phonk"]},
+    )
+    monkeypatch.setattr(resolver, "search", lambda *args, **kwargs: candidate)
+
+    result = worker.process(
+        {"track_id": "tr_1", "title": "Song", "artist": "Artist", "duration": 200}
+    )
+
+    assert result["state"] == "done"
+    assert result["provider"] == "yt-dlp"
+    assert result["source_meta"] == {"id": "vid", "title": "Song", "tags": ["phonk"]}
+
+
+def test_process_reports_no_source_meta_for_hitmo(tmp_path, monkeypatch):
+    worker, resolver = _fake_download(tmp_path, monkeypatch)
+    candidate = resolver.Candidate(
+        id="h1",
+        title="Song",
+        duration=200,
+        uploader="Artist",
+        url="https://hitmo/1",
+        source=resolver.SOURCE_HITMO,
+    )
+    monkeypatch.setattr(resolver, "search", lambda *args, **kwargs: candidate)
+
+    result = worker.process(
+        {"track_id": "tr_1", "title": "Song", "artist": "Artist", "duration": 200}
+    )
+
+    assert result["state"] == "done"
+    assert result["provider"] == "hitmo"
+    assert result["source_meta"] is None

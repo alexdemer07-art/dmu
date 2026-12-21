@@ -238,6 +238,7 @@ class Worker:
         duration = payload.get("duration")
 
         # Порядок выдачи: пиры → источник. Файл от пира уже с тегами и проверен по sha256.
+        source_meta = None
         peer = self.try_peer_download(track_id)
         if peer is not None:
             produced, sha256, size, suffix, content_type = peer
@@ -262,6 +263,7 @@ class Worker:
                 candidate, temp, ffmpeg_dir=self.settings.ffmpeg_dir
             )
             provider, ref = candidate.source, candidate.url
+            source_meta = candidate.meta
 
             # Теги и хеш считаем на временном файле, и только потом переносим на место:
             # падение посередине не должно уничтожить уже существующую копию.
@@ -297,6 +299,7 @@ class Worker:
             "bitrate": 320 if suffix == "mp3" else None,
             "duration": duration,
             "sha256": sha256,
+            "source_meta": source_meta,
         }
 
     # --- цикл ---

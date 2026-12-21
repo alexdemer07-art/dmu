@@ -112,6 +112,19 @@ def test_device_token_works_as_bearer(tmp_path, secret_key, monkeypatch):
     assert anonymous["error"]["code"] == 10
 
 
+def test_device_token_works_on_rest_ping(tmp_path, secret_key):
+    """`/rest/*` тоже принимает Bearer device-токен — как в бою, без cookie."""
+    client, _ = make_client(tmp_path, secret_key)
+    token = issue_token(client)
+
+    body = client.get(
+        "/rest/ping.view", headers={"authorization": f"Bearer {token}"}
+    ).json()["subsonic-response"]
+
+    assert body["status"] == "ok"
+    assert body["version"] == "1.15.0"
+
+
 def test_revoked_device_token_is_rejected(tmp_path, secret_key, monkeypatch):
     """Отзыв = удаление строки сессии: токен сразу бесполезен."""
     client, settings = make_client(tmp_path, secret_key)

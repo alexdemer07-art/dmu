@@ -48,7 +48,7 @@ const state = {
   homeLoading: false,
   searching: false,
   // Волна — бесконечная: дозаправляем очередь кусками, помня контекст.
-  waveMode: { active: false, seedTrackId: null, loading: false },
+  waveMode: { active: false, seedTrackId: null, station: null, loading: false },
 };
 
 const audio = $('audio');
@@ -226,10 +226,15 @@ function renderHome(list, empty) {
     list.appendChild(sectionTitle(shelf.title || 'Полка'));
     const cards = document.createElement('div');
     cards.className = 'cards';
+    // Полка-станция («Музыка для работы») играет вечной волной, а не обрывается
+    // на последнем из своих 20 треков.
+    const station = typeof shelf.key === 'string' && shelf.key.startsWith('mood:')
+      ? shelf.key.slice('mood:'.length)
+      : null;
     songs.forEach((song) =>
       cards.appendChild(
         trackCardEl(song, {
-          onPlay: () => playQueue(songs, song),
+          onPlay: () => playQueue(songs, song, { station }),
           onWave: () => startWaveFromTrack(song),
         }),
       ),
@@ -853,7 +858,7 @@ function sourceForCurrentView() {
   return state.data[state.tab] || state.data.tracks || [];
 }
 
-async function playQueue(items, item, { wave = false, seedTrackId = null } = {}) {
+async function playQueue(items, item, { wave = false, seedTrackId = null, station = null } = {}) {
   // В очередь идут все треки: полный файл сервер достанет сам, превью — запас.
   state.queue = playableQueue(items);
   state.index = state.queue.findIndex(
@@ -864,7 +869,13 @@ async function playQueue(items, item, { wave = false, seedTrackId = null } = {})
     state.queue = [item];
     state.index = 0;
   }
-  state.waveMode = { active: Boolean(wave), seedTrackId: wave ? seedTrackId : null, loading: false };
+  const endless = Boolean(wave || station);
+  state.waveMode = {
+    active: endless,
+    seedTrackId: wave ? seedTrackId : null,
+    station: station || null,
+    loading: false,
+  };
   if (wave && state.tab === 'wave' && !state.subview) state.data.wave = state.queue.slice();
   await startTrack(item);
   maybePrefetchWave();
@@ -887,7 +898,7 @@ async function startWaveFromTrack(item) {
   syncTabs();
   state.queue = [item];
   state.index = 0;
-  state.waveMode = { active: true, seedTrackId: seed, loading: false };
+  state.waveMode = { active: true, seedTrackId: seed, station: null, loading: false };
   render();
   await startTrack(item);
   maybePrefetchWave();
@@ -908,10 +919,13 @@ async function ensureWaveChunk() {
     const params = waveRequestParams({
       limit: 20,
       seedTrackId: mode.seedTrackId,
+      station: mode.station,
       excludeIds: state.queue.map((track) => track.id),
     });
     const res = await api('wave', { params });
-    const { tracks, added } = mergeTracks(state.queue, res.tracks || []);
+    const { tracks, added } = mergeTracks(state.queue, res.tracks || [], {
+      allowRepeats: Boolean(mode.station),
+    });
     state.queue = tracks;
     if (state.tab === 'wave' && !state.subview) {
       state.data.wave = tracks.slice();
@@ -1415,7 +1429,7 @@ async function loadHome(force = false) {
  * `seed` показываем строкой — иначе непонятно, откуда вообще взялись треки.
  */
 async function loadWave() {
-  state.waveMode = { active: true, seedTrackId: null, loading: false };
+  state.waveMode = { active: true, seedTrackId: null, station: null, loading: false };
   try {
     const res = await api('wave', { params: { limit: 30 } });
     state.data.wave = res.tracks || [];
@@ -1564,7 +1578,7 @@ $('logout').addEventListener('click', async () => {
   state.subview = null;
   state.queue = [];
   state.index = -1;
-  state.waveMode = { active: false, seedTrackId: null, loading: false };
+  state.waveMode = { active: false, seedTrackId: null, station: null, loading: false };
   state.tab = 'home';
   searchSettled = false;
   state.searching = false;

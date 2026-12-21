@@ -1,5 +1,8 @@
 # Открытые вопросы
 
+> **Статус на 2026-12-20.** Файл исторический (вопросы v1); открытые петли и долги
+> смотри в [HANDOFF.md](HANDOFF.md), [TECH_DEBT.md](TECH_DEBT.md) и [STATUS.md](STATUS.md).
+
 ## Решено
 
 1. ~~Что такое «Dmu»?~~ → **Demer Music Ultimate**.

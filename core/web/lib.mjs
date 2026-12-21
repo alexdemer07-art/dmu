@@ -232,7 +232,8 @@ export function bareId(value) {
 }
 
 /**
- * Параметры дозаправки волны: лимит, сид трека и исключение уже стоящих в очереди.
+ * Параметры дозаправки волны: лимит, сид трека, станция и исключение уже стоящих
+ * в очереди.
  *
  * Сервер понимает и голые Deezer id, и префикс `tr_`; приводим к голым, чтобы
  * один и тот же трек из поиска и из волны не задваивался в `exclude`.
@@ -240,6 +241,7 @@ export function bareId(value) {
 export function waveRequestParams({
   limit = 20,
   seedTrackId = null,
+  station = null,
   excludeIds = [],
   excludeLimit = 200,
 } = {}) {
@@ -247,6 +249,7 @@ export function waveRequestParams({
   const params = { limit: safeLimit };
   const seed = bareId(seedTrackId);
   if (/^\d+$/.test(seed)) params.seed_track = seed;
+  if (station) params.station = String(station);
   const max = Number.isFinite(Number(excludeLimit)) ? Math.max(0, Math.floor(Number(excludeLimit))) : 200;
   const ids = [...new Set((excludeIds || []).map(bareId).filter(Boolean))];
   if (ids.length) params.exclude = ids.slice(-max || ids.length).join(',');
@@ -256,8 +259,10 @@ export function waveRequestParams({
 /**
  * Доклеивает кусок волны к очереди без повторов: по id и по паре «артист + название».
  * Возвращает новую очередь и только добавленные треки (их же греем на сервере).
+ * `allowRepeats` — для станций: когда пул прошёл по кругу, трек из старой части
+ * очереди разрешено поставить снова (внутри куска дубли всё равно отбрасываются).
  */
-export function mergeTracks(existing, incoming) {
+export function mergeTracks(existing, incoming, { allowRepeats = false } = {}) {
   const seenIds = new Set();
   const seenKeys = new Set();
   const tracks = [];
@@ -274,7 +279,23 @@ export function mergeTracks(existing, incoming) {
     if (intoAdded) added.push(item);
   };
   for (const item of Array.isArray(existing) ? existing : []) take(item, false);
-  for (const item of Array.isArray(incoming) ? incoming : []) take(item, true);
+  if (allowRepeats) {
+    const incomingIds = new Set();
+    const incomingKeys = new Set();
+    for (const item of Array.isArray(incoming) ? incoming : []) {
+      if (!item || typeof item !== 'object') continue;
+      const id = bareId(item.id);
+      const key = trackKey(item);
+      if (id && incomingIds.has(id)) continue;
+      if (key !== '|' && incomingKeys.has(key)) continue;
+      if (id) incomingIds.add(id);
+      if (key !== '|') incomingKeys.add(key);
+      tracks.push(item);
+      added.push(item);
+    }
+  } else {
+    for (const item of Array.isArray(incoming) ? incoming : []) take(item, true);
+  }
   return { tracks, added };
 }
 

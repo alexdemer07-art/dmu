@@ -61,6 +61,9 @@ class Candidate:
     source: str = SOURCE_YTDLP
     # Дата загрузки (YYYYMMDD) — есть только у HitMo: у старых копий звук обычно целее.
     date: int | None = None
+    # Компактный срез метаданных исходника (YouTube): сервер сохраняет его в
+    # `track_sources` и строит per-track жанры. У HitMo метаданных нет.
+    meta: dict | None = None
 
     @classmethod
     def from_ytdlp(cls, entry: dict) -> "Candidate":
@@ -71,6 +74,7 @@ class Candidate:
             duration=int(entry["duration"]) if entry.get("duration") else None,
             uploader=entry.get("uploader") or entry.get("channel"),
             url=entry.get("webpage_url") or f"https://www.youtube.com/watch?v={video_id}",
+            meta=_entry_meta(entry),
         )
 
     @classmethod
@@ -85,6 +89,46 @@ class Candidate:
             source=SOURCE_HITMO,
             date=track.date,
         )
+
+
+def _entry_meta(entry: dict) -> dict:
+    """Компактные метаданные ролика YouTube: только то, что нужно серверу."""
+    def _text(value: object, limit: int = 300) -> str:
+        return str(value or "").strip()[:limit]
+
+    def _list(value: object, limit: int) -> list[str]:
+        if not isinstance(value, (list, tuple)):
+            return []
+        items: list[str] = []
+        for raw in value:
+            if not isinstance(raw, str):
+                continue
+            text = raw.strip()[:300]
+            if text:
+                items.append(text)
+            if len(items) >= limit:
+                break
+        return items
+
+    meta: dict = {
+        "id": _text(entry.get("id"), 100),
+        "title": _text(entry.get("title")),
+        "uploader": _text(entry.get("uploader") or entry.get("channel")),
+        "tags": _list(entry.get("tags"), 50),
+        "categories": _list(entry.get("categories"), 10),
+    }
+    duration = entry.get("duration")
+    if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+        meta["duration"] = int(duration)
+    for key in ("artist", "track", "album", "release_date", "release_year"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip():
+            meta[key] = _text(value)
+        elif isinstance(value, int) and not isinstance(value, bool):
+            meta[key] = value
+    if entry.get("webpage_url"):
+        meta["webpage_url"] = _text(entry.get("webpage_url"))
+    return {key: value for key, value in meta.items() if value not in ("", None, [], {})}
 
 
 def normalize(text: str) -> str:
