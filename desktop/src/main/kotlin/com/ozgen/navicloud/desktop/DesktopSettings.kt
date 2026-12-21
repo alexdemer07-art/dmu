@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Delete
@@ -723,6 +724,12 @@ fun DesktopSettingsScreen(navController: NavHostController) {
             title = s.importTitle,
             subtitle = s.importSettingsHint,
             onClick = { navController.navigate("import") },
+        )
+        SettingRow(
+            icon = { Icon(Icons.Rounded.BarChart, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = s.statsTitle,
+            subtitle = s.statsSettingsDesc,
+            onClick = { navController.navigate("stats") },
         )
 
         SectionHeader(s.settingsAppearanceSection)

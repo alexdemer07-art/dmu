@@ -5,6 +5,8 @@ data class ListenPacket(
     val trackId: String?,
     val seconds: Int,
     val completed: Boolean,
+    /** true один раз на сессию трека, когда реально проиграно ≥30 секунд. */
+    val qualified: Boolean = false,
 )
 
 /**
@@ -26,6 +28,10 @@ class ListenMeter(
     private var lastWallMs: Long? = null
     private var pending = 0.0
     private var completed = false
+    // Секунды всей сессии трека (не сбрасываются на паузе/пакете) и признак,
+    // что qualified уже отправлен: сервер считает прослушивание ровно один раз.
+    private var sessionSeconds = 0.0
+    private var qualifiedSent = false
 
     private fun resetClock() {
         lastPosMs = null
@@ -40,15 +46,18 @@ class ListenMeter(
             completed = false
             return false
         }
+        val qualified = !qualifiedSent && sessionSeconds >= QUALIFY_SECONDS
         val packet = ListenPacket(
             trackId = trackId,
             seconds = whole.coerceAtMost(MAX_SECONDS),
             completed = completed,
+            qualified = qualified,
         )
         pending -= whole.toDouble()
         completed = false
         return try {
             send(packet)
+            if (qualified) qualifiedSent = true
             true
         } catch (_: Exception) {
             false
@@ -76,7 +85,9 @@ class ListenMeter(
         lastPosMs = positionMs
         lastWallMs = wall
         if (media <= 0 || real <= 0.0) return
-        pending += minOf(media / 1000.0, real)
+        val counted = minOf(media / 1000.0, real)
+        pending += counted
+        sessionSeconds += counted
         if (pending >= chunkSeconds) doFlush()
     }
 
@@ -87,7 +98,12 @@ class ListenMeter(
 
     /** Трек доиграл. `false` — превью или трек не целиком. */
     fun end(wasCompleted: Boolean = true) {
-        if (wasCompleted) completed = true
+        if (wasCompleted) {
+            completed = true
+        } else {
+            // Превью/неполный трек не должен получить qualified даже в остатке.
+            qualifiedSent = true
+        }
         resetClock()
         doFlush()
     }
@@ -97,6 +113,8 @@ class ListenMeter(
         doFlush()
         trackId = id?.trim()?.takeIf { it.isNotEmpty() }
         pending = 0.0
+        sessionSeconds = 0.0
+        qualifiedSent = false
         completed = false
         resetClock()
     }
@@ -112,6 +130,7 @@ class ListenMeter(
     companion object {
         const val CHUNK_SECONDS = 30
         const val MIN_SECONDS = 5
+        const val QUALIFY_SECONDS = 30.0
         private const val MAX_SECONDS = 3600
     }
 }

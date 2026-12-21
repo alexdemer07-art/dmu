@@ -10,7 +10,12 @@ interface PlaybackMedia {
     suspend fun streamUrl(songId: String, maxKbps: Int? = null, format: String? = null): String
     suspend fun coverArtUrl(coverArtId: String?, size: Int? = null): String?
     suspend fun scrobble(songId: String, submission: Boolean)
-    suspend fun reportListen(trackId: String?, seconds: Int, completed: Boolean)
+    suspend fun reportListen(
+        trackId: String?,
+        seconds: Int,
+        completed: Boolean,
+        qualified: Boolean = false,
+    )
 
     /** Локальное зеркало запретов (без сети): что нельзя возвращать в очередь. */
     suspend fun dislikedIds(): Set<String> = emptySet()

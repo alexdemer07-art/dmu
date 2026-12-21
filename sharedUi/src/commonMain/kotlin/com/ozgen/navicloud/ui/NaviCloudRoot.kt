@@ -225,6 +225,9 @@ private fun MainShell(
             }
             composable("servers") { platformSettings(navController) }
             composable("import") { com.ozgen.navicloud.ui.screens.import.ImportScreen(navController) }
+            composable("stats") {
+                com.ozgen.navicloud.ui.screens.stats.StatsScreen(navController)
+            }
         }
     }
 

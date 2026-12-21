@@ -112,7 +112,7 @@ private class ShuffleFakeMusic : PlaybackMedia {
         "https://example.test/stream/$songId"
     override suspend fun coverArtUrl(coverArtId: String?, size: Int?): String? = null
     override suspend fun scrobble(songId: String, submission: Boolean) = Unit
-    override suspend fun reportListen(trackId: String?, seconds: Int, completed: Boolean) = Unit
+    override suspend fun reportListen(trackId: String?, seconds: Int, completed: Boolean, qualified: Boolean) = Unit
 }
 
 private class ShuffleFakeQueue : PlaybackQueue {

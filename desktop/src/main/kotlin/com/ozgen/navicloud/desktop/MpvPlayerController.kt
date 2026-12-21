@@ -77,7 +77,14 @@ class MpvPlayerController(
     // Точные секунды прослушивания для дашборда и волны (как listen.mjs в вебе).
     private val listenMeter = ListenMeter(
         send = { packet: ListenPacket ->
-            scope.launch { musicRepository.reportListen(packet.trackId, packet.seconds, packet.completed) }
+            scope.launch {
+                musicRepository.reportListen(
+                    packet.trackId,
+                    packet.seconds,
+                    packet.completed,
+                    packet.qualified,
+                )
+            }
         },
         now = nowMs,
     )

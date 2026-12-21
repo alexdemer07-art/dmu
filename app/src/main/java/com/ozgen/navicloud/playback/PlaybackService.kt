@@ -78,7 +78,12 @@ class PlaybackService : MediaSessionService() {
         val meter = ListenMeter(
             send = { packet ->
                 scope.launch {
-                    musicRepository.reportListen(packet.trackId, packet.seconds, packet.completed)
+                    musicRepository.reportListen(
+                        packet.trackId,
+                        packet.seconds,
+                        packet.completed,
+                        packet.qualified,
+                    )
                 }
             },
         )

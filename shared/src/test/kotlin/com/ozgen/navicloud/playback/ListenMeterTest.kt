@@ -32,7 +32,7 @@ class ListenMeterTest {
         listen("tr_1", 31)
 
         assertEquals(1, packets.size)
-        assertEquals(ListenPacket("tr_1", 30, false), packets[0])
+        assertEquals(ListenPacket("tr_1", 30, false, qualified = true), packets[0])
     }
 
     @Test
@@ -48,7 +48,7 @@ class ListenMeterTest {
         meter.tick(65_000)
         meter.flush()
 
-        assertEquals(listOf(ListenPacket("tr_1", 6, false)), packets)
+        assertEquals(listOf(ListenPacket("tr_1", 6, false, qualified = false)), packets)
     }
 
     @Test
@@ -67,7 +67,7 @@ class ListenMeterTest {
         clock.advance(5.0)
         meter.tick(8_000)
         assertTrue(meter.flush())
-        assertEquals(listOf(ListenPacket("tr_1", 5, false)), packets)
+        assertEquals(listOf(ListenPacket("tr_1", 5, false, qualified = false)), packets)
     }
 
     @Test
@@ -121,6 +121,66 @@ class ListenMeterTest {
         assertEquals("tr_99", packets[0].trackId)
         assertEquals("tr_2", packets[1].trackId)
         assertEquals(2, packets.size)
+    }
+
+    @Test
+    fun qualified_is_sent_once_after_thirty_seconds_and_reset_on_switch() {
+        meter.switchTo("tr_1")
+        meter.play(0)
+        var pos = 0L
+        repeat(75) {
+            clock.advance(1.0)
+            pos += 1000
+            meter.tick(pos)
+        }
+        assertEquals(2, packets.size)
+        assertTrue(packets[0].qualified)
+        assertFalse(packets[1].qualified)
+
+        meter.switchTo("tr_2")
+        meter.play(0)
+        pos = 0L
+        repeat(35) {
+            clock.advance(1.0)
+            pos += 1000
+            meter.tick(pos)
+        }
+        // switchTo закрыл остаток старого трека (15 с), затем новый трек дал свой пакет.
+        assertEquals(4, packets.size)
+        assertFalse(packets[2].qualified)
+        assertEquals("tr_2", packets[3].trackId)
+        assertTrue(packets[3].qualified)
+    }
+
+    @Test
+    fun skip_before_thirty_seconds_is_not_qualified() {
+        meter.switchTo("tr_1")
+        meter.play(0)
+        var pos = 0L
+        repeat(20) {
+            clock.advance(1.0)
+            pos += 1000
+            meter.tick(pos)
+        }
+        meter.switchTo("tr_2")
+        assertEquals(1, packets.size)
+        assertEquals("tr_1", packets[0].trackId)
+        assertFalse(packets[0].qualified)
+    }
+
+    @Test
+    fun preview_end_never_qualifies_remainder() {
+        meter.switchTo("tr_1")
+        meter.play(0)
+        var pos = 0L
+        repeat(25) {
+            clock.advance(1.0)
+            pos += 1000
+            meter.tick(pos)
+        }
+        meter.end(false)
+        assertEquals(1, packets.size)
+        assertFalse(packets[0].qualified)
     }
 
     @Test

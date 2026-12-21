@@ -6,6 +6,7 @@ import com.ozgen.navicloud.core.network.dto.ImportCommitRequest
 import com.ozgen.navicloud.core.network.dto.ImportCommitResponse
 import com.ozgen.navicloud.core.network.dto.ImportResolveResponse
 import com.ozgen.navicloud.core.network.dto.ImportTextRequest
+import com.ozgen.navicloud.core.network.dto.StatsResponse
 import com.ozgen.navicloud.core.network.dto.SubsonicEnvelope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -22,6 +23,8 @@ data class ListenRequest(
     val seconds: Int,
     val completed: Boolean = false,
     val source: String = "app",
+    /** Один раз на трек после ≥30 секунд: сервер засчитывает его в постоянную статистику. */
+    val qualified: Boolean = false,
 )
 
 /** Ответ `/api/track/{id}/info`: год выпуска, если сервер его знает или догрузил у Deezer. */
@@ -59,4 +62,8 @@ interface DmuApi {
     /** Точные секунды прослушивания с нативного клиента (дашборд и волна). */
     @POST("listens")
     suspend fun submitListen(@Body body: ListenRequest): SubsonicEnvelope
+
+    /** Личная статистика прослушивания за календарный week/month/year. */
+    @GET("stats/me")
+    suspend fun stats(@Query("period") period: String): StatsResponse
 }

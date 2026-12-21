@@ -190,7 +190,7 @@ private class DislikeFakeMusic(
     override suspend fun streamUrl(songId: String, maxKbps: Int?, format: String?): String = url(songId)
     override suspend fun coverArtUrl(coverArtId: String?, size: Int?): String? = null
     override suspend fun scrobble(songId: String, submission: Boolean) = Unit
-    override suspend fun reportListen(trackId: String?, seconds: Int, completed: Boolean) = Unit
+    override suspend fun reportListen(trackId: String?, seconds: Int, completed: Boolean, qualified: Boolean) = Unit
     override suspend fun dislikedIds(): Set<String> = disliked
 }
 

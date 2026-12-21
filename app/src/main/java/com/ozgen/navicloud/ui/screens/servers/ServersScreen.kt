@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -541,6 +542,12 @@ fun ServersScreen(navController: NavController, vm: SettingsViewModel = hiltView
             title = strings.importTitle,
             subtitle = strings.importSettingsHint,
             onClick = { navController.navigate("import") },
+        )
+        SettingRow(
+            icon = { Icon(Icons.Rounded.BarChart, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            title = strings.statsTitle,
+            subtitle = strings.statsSettingsDesc,
+            onClick = { navController.navigate("stats") },
         )
 
         // ---- ÖNBELLEK ----

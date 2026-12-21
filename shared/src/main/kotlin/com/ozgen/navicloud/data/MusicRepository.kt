@@ -4,11 +4,13 @@ import com.ozgen.navicloud.core.model.Album
 import com.ozgen.navicloud.core.model.Artist
 import com.ozgen.navicloud.core.model.HomeShelf
 import com.ozgen.navicloud.core.model.HomeSectionType
+import com.ozgen.navicloud.core.model.ListeningStats
 import com.ozgen.navicloud.core.model.Lyrics
 import com.ozgen.navicloud.core.model.LyricsLine
 import com.ozgen.navicloud.core.model.Playlist
 import com.ozgen.navicloud.core.model.SearchResult
 import com.ozgen.navicloud.core.model.Song
+import com.ozgen.navicloud.core.model.StatsPeriod
 import com.ozgen.navicloud.core.model.Wave
 import com.ozgen.navicloud.core.model.WaveSeed
 import com.ozgen.navicloud.core.network.dto.AlbumDto
@@ -174,6 +176,7 @@ private const val TTL_STABLE = 24L * 60 * 60 * 1000
 private const val TTL_LIBRARY = 2L * 60 * 60 * 1000
 private const val TTL_SEARCH = 15L * 60 * 1000
 private const val TTL_LYRICS = 7L * 24 * 60 * 60 * 1000
+private const val TTL_STATS = 60L * 1000
 
 /** Ключ локального зеркала запретов в ApiCacheStore (без TTL: живёт до снятия). */
 private const val DISLIKE_KEY = "dislikes"
@@ -296,6 +299,22 @@ class MusicRepository @Inject constructor(
         if (offline.offlineMode.first()) return null
         return servers.activeClient().dmu.trackInfo(songId).year?.takeIf { it > 0 }
     }
+
+    /**
+     * Личная статистика прослушивания. Короткий кеш по периоду, чтобы открытие
+     * экрана не дёргало сервер каждый раз; pull-to-refresh передаёт force=true,
+     * офлайн показывает последний снимок.
+     */
+    suspend fun stats(period: StatsPeriod, force: Boolean = false): ListeningStats =
+        cached("stats:${period.apiValue}", TTL_STATS, force) {
+            val response = servers.activeClient().dmu.stats(period.apiValue)
+            if (response.failed) {
+                throw IllegalStateException(
+                    response.error ?: com.ozgen.navicloud.i18n.I18n.strings.statsLoadError
+                )
+            }
+            response.toModel()
+        }
 
     suspend fun albumList(type: HomeSectionType, size: Int = 50, offset: Int = 0, force: Boolean = false): List<Album> =
         cached("albums:${type.name}:$size:$offset", TTL_LISTS, force) {
@@ -426,10 +445,21 @@ class MusicRepository @Inject constructor(
         runCatching { api().scrobble(songId, submission, reportsTime = true).unwrap() }
     }
 
-    override suspend fun reportListen(trackId: String?, seconds: Int, completed: Boolean) {
+    override suspend fun reportListen(
+        trackId: String?,
+        seconds: Int,
+        completed: Boolean,
+        qualified: Boolean,
+    ) {
         runCatching {
             servers.activeClient().dmu.submitListen(
-                ListenRequest(trackId = trackId, seconds = seconds, completed = completed, source = "app")
+                ListenRequest(
+                    trackId = trackId,
+                    seconds = seconds,
+                    completed = completed,
+                    source = "app",
+                    qualified = qualified,
+                )
             ).unwrap()
         }
     }
