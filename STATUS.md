@@ -11,7 +11,7 @@
   `enrich_loop` наполняет per-track жанры из Deezer/YouTube.
 - Тесты репозитория: **1033 pytest + 66 node** зелёные (`pwsh -File scripts/test.ps1`);
   клиент: `:shared:test`, `:desktop:test`, сборки Android и Windows зелёные.
-- Клиент: **0.1.50-dmu** (Android code 64, desktop code 1050). Опубликованы
+- Клиент: **0.1.51-dmu** (Android code 65, desktop code 1051). Опубликованы
   `/DMU.apk`, `/version.json`, `/DMU-windows.zip`, `/desktop-version.json` в
   `/home/demer/dmu/web`.
 - Веб: `/` 200, PWA оболочка `dmu-shell-v13` (кэшируется только оболочка, не данные).

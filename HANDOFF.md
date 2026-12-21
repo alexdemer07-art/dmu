@@ -31,12 +31,13 @@
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
 - Тесты: **1033 pytest + 66 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
   `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
-- Артефакты **0.1.50-dmu**: `build/DMU.apk` (code 64), `build/DMU-windows.zip` (code 1050);
+- Артефакты **0.1.51-dmu**: `build/DMU.apk` (code 65), `build/DMU-windows.zip` (code 1051);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
   `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v13`. В 0.1.48 у чипов поджанров на Главной
   нижний отступ 4dp; в 0.1.49 ключ кэша потоков `stream:v2:`; в 0.1.50 гибридный стрим:
   `fallback=1` → 302 на CDN, при ошибке direct клиент повторяет `proxy=1` и запоминает
-  proxy-режим (Android DataStore / desktop settings.json).
+  proxy-режим (Android DataStore / desktop settings.json). В 0.1.51 вкладка «Любимое»
+  в офлайне и при несработавшем серверном списке показывает скачанные на устройство треки.
 - `/rest/stream` и `/rest/download`: с `fallback=1` HitMo по умолчанию идёт 302-м на CDN
   (мимо VPS), с `proxy=1` — через VPS; старые клиенты без `fallback=1` проксируются для
   совместимости. `sources.pick_hitmo` выбирает оригинал без live/remix/cover и ближайший
