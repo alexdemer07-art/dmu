@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -123,6 +125,7 @@ private data class BottomTab(
 private val tabs = listOf(
     BottomTab("home", Icons.Outlined.Home, Icons.Rounded.Home),
     BottomTab("wave", Icons.Outlined.Waves, Icons.Rounded.Waves),
+    BottomTab("podcasts", Icons.Outlined.Headphones, Icons.Rounded.Headphones),
     // Поиск живёт строкой на главной: вкладка внизу была лишним экраном-посредником.
     BottomTab("library", Icons.Outlined.LibraryMusic, Icons.Rounded.LibraryMusic),
 )
@@ -133,6 +136,7 @@ private fun tabLabel(route: String): String {
     return when (route) {
         "home" -> s.rootTabHome
         "wave" -> s.homeWaveSection
+        "podcasts" -> s.rootTabPodcasts
         "search" -> s.rootTabSearch
         else -> s.rootTabLibrary
     }
@@ -206,6 +210,15 @@ private fun MainShell(
         ) {
             composable("home") { HomeScreen(navController) }
             composable("wave") { WaveScreen(navController) }
+            composable("podcasts") {
+                com.ozgen.navicloud.ui.screens.podcasts.PodcastsScreen(navController)
+            }
+            composable("podcast/{id}") { entry ->
+                com.ozgen.navicloud.ui.screens.podcasts.PodcastShowScreen(
+                    navController,
+                    entry.arguments?.getString("id").orEmpty(),
+                )
+            }
             composable("search") { SearchScreen(navController) }
             composable("library") { LibraryScreen(navController) }
             composable("album/{id}") { entry ->

@@ -97,6 +97,26 @@ class SubsonicClient(
     fun downloadUrl(songId: String): String =
         authedUrl("download").addQueryParameter("id", songId).build().toString()
 
+    private fun apiAuthedUrl(vararg segments: String): HttpUrl.Builder {
+        val builder = (server.baseUrl.trimEnd('/') + "/api/").toHttpUrl().newBuilder()
+        segments.forEach { builder.addPathSegment(it) }
+        return builder
+            .addQueryParameter("u", server.username)
+            .addQueryParameter("t", token)
+            .addQueryParameter("s", salt)
+            .addQueryParameter("v", API_VERSION)
+            .addQueryParameter("c", CLIENT_NAME)
+    }
+
+    /** Звук подкаста: тот же гибрид `fallback=1`/`proxy=1`, что у музыки. */
+    fun podcastStreamUrl(episodeId: String): String =
+        apiAuthedUrl("podcasts", "episodes", episodeId, "stream")
+            .addQueryParameter("fallback", "1")
+            .build().toString()
+
+    fun podcastCoverUrl(showId: String): String =
+        apiAuthedUrl("podcasts", showId, "cover").build().toString()
+
     companion object {
         fun md5Hex(input: String): String =
             MessageDigest.getInstance("MD5").digest(input.toByteArray())

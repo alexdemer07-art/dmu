@@ -42,7 +42,14 @@ sealed interface PlaybackContext {
         /** Явная волна по листу-поджанру из словаря Demer. */
         val subgenre: String? = null,
     ) : PlaybackContext
+
+    /** Подкаст: очередь — все выпуски шоу, автопереход заворачивает по кругу. */
+    @Serializable data class Podcast(val showId: String) : PlaybackContext
 }
+
+/** Дефолтные потоки для фейков/платформ, которым скорость и ошибка подкастов не нужны. */
+val DEFAULT_PLAYBACK_SPEED: StateFlow<Float> = kotlinx.coroutines.flow.MutableStateFlow(1.0f)
+val NO_PLAYBACK_ERROR: StateFlow<String?> = kotlinx.coroutines.flow.MutableStateFlow(null)
 
 enum class RepeatMode { OFF, ALL, ONE }
 
@@ -88,6 +95,14 @@ interface PlayerController {
 
     val positionMs: Long
     val durationMs: Long
+
+    /** Скорость подкаста (0.5–2.0); музыка всегда 1.0, при запуске приложения 1.0. */
+    val playbackSpeed: StateFlow<Float> get() = DEFAULT_PLAYBACK_SPEED
+    fun setSpeed(speed: Float) {}
+
+    /** Ошибка подкаста (прямой поток и прокси не заиграли) — для кнопки «Повторить». */
+    val playbackError: StateFlow<String?> get() = NO_PLAYBACK_ERROR
+    fun retryFailedPlayback() {}
 
     fun play(
         songs: List<Song>,

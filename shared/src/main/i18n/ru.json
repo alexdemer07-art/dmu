@@ -437,5 +437,19 @@
   "statsLoadError": "Не удалось загрузить статистику",
   "statsRetry": "Повторить",
   "statsUnknownGenre": "Без жанра",
-  "statsVsPrevious": "к прошлому периоду"
+  "statsVsPrevious": "к прошлому периоду",
+  "rootTabPodcasts": "Подкасты",
+  "podcastsSearchHint": "Поиск подкастов",
+  "podcastsNewEpisodes": "Новые выпуски",
+  "podcastsFavoritesEmpty": "Лайкните подкаст, чтобы он появился в избранном",
+  "podcastsContinueEmpty": "Нет начатых выпусков",
+  "podcastsSearchEmpty": "Ничего не найдено",
+  "podcastsLoadError": "Не удалось загрузить подкасты",
+  "podcastsAddFavorite": "В избранное",
+  "podcastsRemoveFavorite": "Убрать из избранного",
+  "podcastsPlayed": "Прослушано",
+  "podcastsSpeed": "Скорость",
+  "podcastsPlaybackError": "Не удалось воспроизвести выпуск",
+  "podcastsTabFavorites": "Избранное",
+  "podcastsTabContinue": "Дослушать"
 }

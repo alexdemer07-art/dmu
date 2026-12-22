@@ -42,6 +42,7 @@ interface AudioEngine {
     fun setMediaTitle(title: String)
     fun setPaused(paused: Boolean)
     fun seekTo(seconds: Double)
+    fun setSpeed(speed: Float) {}
 }
 
 class MpvEngine : AudioEngine {
@@ -113,6 +114,10 @@ class MpvEngine : AudioEngine {
 
     override fun seekTo(seconds: Double) {
         command("seek", seconds.toString(), "absolute")
+    }
+
+    override fun setSpeed(speed: Float) {
+        lib.mpv_set_property_string(ctx, "speed", speed.coerceIn(0.5f, 2.0f).toString())
     }
 
     /**

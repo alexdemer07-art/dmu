@@ -437,5 +437,19 @@
   "statsLoadError": "İstatistikler yüklenemedi",
   "statsRetry": "Tekrar dene",
   "statsUnknownGenre": "Tür bilinmiyor",
-  "statsVsPrevious": "önceki döneme göre"
+  "statsVsPrevious": "önceki döneme göre",
+  "rootTabPodcasts": "Podcast'ler",
+  "podcastsSearchHint": "Podcast ara",
+  "podcastsNewEpisodes": "Yeni bölümler",
+  "podcastsFavoritesEmpty": "Favorilere eklemek için bir podcast'i beğenin",
+  "podcastsContinueEmpty": "Devam eden bölüm yok",
+  "podcastsSearchEmpty": "Sonuç bulunamadı",
+  "podcastsLoadError": "Podcast'ler yüklenemedi",
+  "podcastsAddFavorite": "Favorilere ekle",
+  "podcastsRemoveFavorite": "Favorilerden kaldır",
+  "podcastsPlayed": "Dinlendi",
+  "podcastsSpeed": "Hız",
+  "podcastsPlaybackError": "Bölüm oynatılamadı",
+  "podcastsTabFavorites": "Favoriler",
+  "podcastsTabContinue": "Devam et"
 }

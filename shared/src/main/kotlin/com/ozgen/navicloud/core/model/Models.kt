@@ -45,6 +45,8 @@ data class Song(
     val samplingRate: Int? = null,
     val channelCount: Int? = null,
     val bitDepth: Int? = null,
+    /** Для выпусков подкастов: с какой миллисекунды продолжать (1–94%). */
+    val resumePositionMs: Long = 0L,
 )
 
 @Serializable

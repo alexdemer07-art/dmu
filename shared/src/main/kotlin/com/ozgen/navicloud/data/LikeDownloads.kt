@@ -1,6 +1,7 @@
 package com.ozgen.navicloud.data
 
 import com.ozgen.navicloud.core.model.Song
+import com.ozgen.navicloud.playback.isPodcastId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,6 +87,8 @@ class LikeDownloads(
 
     /** Вызывается после успешной смены лайка. Не блокирует UI. */
     fun onChanged(song: Song, starred: Boolean) {
+        // Подкасты никогда не автоскачиваются, даже при включённой галочке музыки.
+        if (isPodcastId(song.id)) return
         events.trySend(if (starred) Event.Liked(song) else Event.Unliked(song.id))
     }
 
@@ -95,7 +98,7 @@ class LikeDownloads(
      */
     fun syncMissing(starred: List<Song>, have: Set<String>) {
         if (!on) return
-        val missing = starred.filter { it.id !in have }
+        val missing = starred.filter { it.id !in have && !isPodcastId(it.id) }
         if (missing.isNotEmpty()) events.trySend(Event.Sync(missing))
     }
 
@@ -134,6 +137,7 @@ class LikeDownloads(
     /** Первый запуск после включения галочки: всё любимое, чего нет на устройстве. */
     private suspend fun handleFill() {
         val all = runCatching { starred() }.getOrDefault(emptyList())
+            .filter { !isPodcastId(it.id) }
         val have = runCatching { downloads.downloadedIds.first().toSet() }.getOrDefault(emptySet())
         handleSync(all.filter { it.id !in have })
     }

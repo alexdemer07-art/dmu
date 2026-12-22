@@ -19,6 +19,9 @@ interface PlaybackMedia {
 
     /** Локальное зеркало запретов (без сети): что нельзя возвращать в очередь. */
     suspend fun dislikedIds(): Set<String> = emptySet()
+
+    /** Прогресс подкаста; ошибка записи не должна ломать воспроизведение. */
+    suspend fun reportPodcastProgress(episodeId: String, positionMs: Long, durationMs: Long) {}
 }
 
 /** The slice of [QueueCore] a player needs; a fake lets playback failure rules run offline. */

@@ -924,6 +924,49 @@ private fun FullPlayerContent(
                 )
             }
 
+            val currentContext by vm.player.currentContext.collectAsStateWithLifecycle()
+            val isPodcast = currentContext is com.ozgen.navicloud.playback.PlaybackContext.Podcast
+            val playbackError by vm.player.playbackError.collectAsStateWithLifecycle()
+            val playbackSpeed by vm.player.playbackSpeed.collectAsStateWithLifecycle()
+            if (isPodcast && !playbackError.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        playbackError ?: strings.podcastsPlaybackError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { vm.player.retryFailedPlayback() }) {
+                        Text(strings.commonRetry, color = Color.White)
+                    }
+                }
+            }
+            if (isPodcast) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        strings.podcastsSpeed,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xB3FFFFFF),
+                    )
+                    com.ozgen.navicloud.playback.PODCAST_SPEED_PRESETS.forEach { preset ->
+                        val label = if (preset == preset.toInt().toFloat()) "${preset.toInt()}×" else "${preset}×"
+                        com.ozgen.navicloud.ui.components.NaviChip(
+                            selected = kotlin.math.abs(playbackSpeed - preset) < 0.01f,
+                            label = label,
+                            onClick = { vm.player.setSpeed(preset) },
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

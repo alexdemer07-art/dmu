@@ -142,6 +142,7 @@ class QueueCore(
                     ).songs
                 PlaybackContext.Favorites ->
                     favoritesContinuation(music.starred().songs, excludeIds, chunk)
+                is PlaybackContext.Podcast -> emptyList()
                 is PlaybackContext.Playlist,
                 is PlaybackContext.Genre,
                 PlaybackContext.AllSongs,

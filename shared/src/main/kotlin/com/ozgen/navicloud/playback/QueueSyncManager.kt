@@ -124,6 +124,8 @@ class QueueSyncManager(
             val st = player.state.value
             val currentId = st.currentTrack?.song?.id ?: return@withLock
             if (st.queue.isEmpty()) return@withLock
+            // Подкасты не участвуют в музыкальной синхронизации очереди между устройствами.
+            if (isPodcastId(currentId) || st.queue.any { isPodcastId(it.song.id) }) return@withLock
             val now = System.currentTimeMillis()
             if (!force && now - lastPushMs < MIN_PUSH_MS) return@withLock
 
@@ -164,6 +166,7 @@ class QueueSyncManager(
             if (offline.offlineMode.first()) return
             val remote = repo.getPlayQueue() ?: return
             val ids = remote.songs.map { it.id }
+            if (isPodcastId(remote.currentId) || ids.any { isPodcastId(it) }) return
             val remoteSig = queueSignature(remote.currentId, ids)
             val lastSynced = currentLastSynced()
             if (!shouldOfferResume(remoteSig, lastSynced)) return

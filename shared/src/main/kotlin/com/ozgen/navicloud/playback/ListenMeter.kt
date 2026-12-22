@@ -111,7 +111,8 @@ class ListenMeter(
     /** Смена трека: остаток старого закрываем его же id. */
     fun switchTo(id: String?) {
         doFlush()
-        trackId = id?.trim()?.takeIf { it.isNotEmpty() }
+        val normalized = id?.trim()?.takeIf { it.isNotEmpty() }
+        trackId = if (isPodcastId(normalized)) null else normalized
         pending = 0.0
         sessionSeconds = 0.0
         qualifiedSent = false

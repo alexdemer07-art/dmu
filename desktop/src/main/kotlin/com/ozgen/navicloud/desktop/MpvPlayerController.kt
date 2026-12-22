@@ -11,12 +11,16 @@ import com.ozgen.navicloud.playback.PlaybackMedia
 import com.ozgen.navicloud.playback.PlaybackQueue
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.playback.PlayerUiState
+import com.ozgen.navicloud.playback.PodcastProgressMeter
 import com.ozgen.navicloud.playback.QueueTrack
 import com.ozgen.navicloud.playback.RepeatMode
 import com.ozgen.navicloud.playback.ShuffleCycle
 import com.ozgen.navicloud.playback.WaveQueuePolicy
+import com.ozgen.navicloud.playback.clampPodcastSpeed
 import com.ozgen.navicloud.playback.continuationFor
 import com.ozgen.navicloud.playback.endlessAfterPlay
+import com.ozgen.navicloud.playback.isPodcastId
+import com.ozgen.navicloud.playback.podcastAdvanceIndex
 import com.ozgen.navicloud.playback.shouldSubmitScrobble
 import com.ozgen.navicloud.playback.warmAheadIds
 import com.ozgen.navicloud.playback.withProxyStreamFlag
@@ -129,10 +133,97 @@ class MpvPlayerController(
     private val _expandRequests = MutableStateFlow(0)
     override val expandRequests: StateFlow<Int> = _expandRequests
 
+    private val _playbackSpeed = MutableStateFlow(1.0f)
+    override val playbackSpeed: StateFlow<Float> = _playbackSpeed
+    private val _playbackError = MutableStateFlow<String?>(null)
+    override val playbackError: StateFlow<String?> = _playbackError
+
     override val streamQuality: StateFlow<StreamQuality> get() = quality
 
     override val positionMs: Long get() = (engine.positionSec * 1000).toLong()
     override val durationMs: Long get() = (engine.durationSec * 1000).toLong()
+
+    override fun setSpeed(speed: Float) {
+        val clamped = clampPodcastSpeed(speed)
+        _playbackSpeed.value = clamped
+        if (playbackContext is PlaybackContext.Podcast) {
+            engine.setSpeed(clamped)
+            syncState()
+        }
+    }
+
+    override fun retryFailedPlayback() {
+        _playbackError.value = null
+        if (queue.isEmpty() || index !in queue.indices) return
+        playAt(index, startMs = queue[index].song.resumePositionMs, useProxy = false)
+    }
+
+    private val podcastProgressMeter = PodcastProgressMeter(intervalMs = 15_000L, nowMs = nowMs)
+    private var podcastEpisodeId: String? = null
+    private var podcastDurationMs: Long = 0L
+    private var podcastWasPlaying = false
+
+    private fun isPodcastContext(): Boolean = playbackContext is PlaybackContext.Podcast
+
+    private fun sendPodcastProgress(episodeId: String, positionMs: Long, durationMs: Long) {
+        if (episodeId.isBlank()) return
+        scope.launch {
+            musicRepository.reportPodcastProgress(
+                episodeId,
+                positionMs.coerceAtLeast(0),
+                durationMs.coerceAtLeast(0),
+            )
+        }
+    }
+
+    private fun flushPodcastProgress(positionOverride: Long? = null) {
+        val epId = podcastEpisodeId ?: return
+        val pos = positionOverride ?: positionMs
+        val dur = if (podcastDurationMs > 0) podcastDurationMs else durationMs
+        sendPodcastProgress(epId, pos, dur)
+    }
+
+    private fun completePodcastEpisode() {
+        val epId = podcastEpisodeId ?: queue.getOrNull(index)?.song?.id ?: return
+        val dur = podcastDurationMs.takeIf { it > 0 } ?: durationMs
+        sendPodcastProgress(epId, dur, dur)
+        podcastEpisodeId = null
+        podcastDurationMs = 0L
+        podcastWasPlaying = false
+    }
+
+    private fun pollPodcastProgress(idle: Boolean, posSec: Double) {
+        val cur = queue.getOrNull(index)
+        val isPod = cur != null && isPodcastContext() && isPodcastId(cur.song.id)
+        if (!isPod) {
+            if (podcastEpisodeId != null) {
+                flushPodcastProgress()
+                podcastEpisodeId = null
+                podcastDurationMs = 0L
+                podcastWasPlaying = false
+            }
+            return
+        }
+        val epId = cur!!.song.id
+        if (epId != podcastEpisodeId) {
+            flushPodcastProgress()
+            podcastEpisodeId = epId
+            podcastDurationMs = 0L
+            podcastWasPlaying = false
+            podcastProgressMeter.reset()
+        }
+        val engineDuration = durationMs
+        if (engineDuration > 0) podcastDurationMs = engineDuration
+        val duration = podcastDurationMs.coerceAtLeast(0)
+        val pos = (posSec * 1000).toLong().coerceAtLeast(0)
+        val playing = trackActive && !engine.isPaused && !idle
+        if (playing) {
+            if (podcastProgressMeter.due(epId)) sendPodcastProgress(epId, pos, duration)
+        } else if (podcastWasPlaying) {
+            sendPodcastProgress(epId, pos, duration)
+        }
+        podcastWasPlaying = playing
+    }
 
     private var playbackContext: PlaybackContext? = null
     private var fetchingContinuation = false
@@ -186,6 +277,7 @@ class MpvPlayerController(
     /** Giden parça için Navidrome submit kuralı (Android paritesi: yarı/4dk ya da doğal bitiş). */
     private fun submitScrobbleIfDue(naturalEnd: Boolean) {
         val t = queue.getOrNull(index) ?: return
+        if (isPodcastId(t.song.id) || isPodcastContext()) return
         if (shouldSubmitScrobble(t.song.duration, positionMs, naturalEnd)) {
             val id = t.song.id
             scope.launch { runCatching { musicRepository.scrobble(id, submission = true) } }
@@ -205,6 +297,7 @@ class MpvPlayerController(
                     listenMeter.end(true)
                     meterPlaying = false
                     meterTrackId = null
+                    if (isPodcastContext()) completePodcastEpisode()
                     // Doğal bitiş = scrobble submission (Navidrome kuralı)
                     submitScrobbleIfDue(naturalEnd = true)
                     // "Parça bitince dur": doğal bitişte tetikle, ilerletme
@@ -225,6 +318,7 @@ class MpvPlayerController(
                     trackActive = true
                 }
                 trackListenMeter(idle, pos)
+                pollPodcastProgress(idle, pos)
                 syncState()
                 maybeContinueEndless()
                 if (queue.isNotEmpty() && now - lastSaveMs > 10_000) saveQueue()
@@ -283,31 +377,49 @@ class MpvPlayerController(
     private fun playAt(i: Int, skipAttempts: Int = 0, startMs: Long = 0L, useProxy: Boolean = false) {
         scope.launch {
             val track = queue.getOrNull(i) ?: return@launch
+            if (podcastEpisodeId != null) flushPodcastProgress()
+            podcastProgressMeter.reset()
+            podcastEpisodeId = null
+            podcastDurationMs = 0L
+            podcastWasPlaying = false
+            _playbackError.value = null
+            val podcast = isPodcastId(track.song.id) || isPodcastContext()
+            val effectiveStartMs = if (podcast && startMs <= 0L) track.song.resumePositionMs else startMs
             val gen = ++playbackGeneration
             index = i
             if (shuffle) shuffleCycle.noteStarted(track.uid)
             currentSkipAttempts = skipAttempts
-            currentStartMs = startMs
+            currentStartMs = effectiveStartMs
             awaitingStart = false
             trackActive = false
+            engine.setSpeed(if (isPodcastContext()) _playbackSpeed.value else 1.0f)
             warmAhead()
             val local = runCatching { localFile(track.song.id) }.getOrNull()
             val offline = runCatching { queueCore.isOffline() }.getOrDefault(false)
             // Offline modda indirilmemiş parça atlanır (en çok kuyruk boyu deneme)
             if (local == null && offline) {
+                if (podcast) {
+                    _playbackError.value = "Выпуск недоступен офлайн"
+                    syncState()
+                    return@launch
+                }
                 skipUnplayable("offline: трек не скачан")
                 return@launch
             }
             val q = quality.value
             currentIsLocal = local != null
-            val proxy = local == null && (useProxy || proxyFallbackEnabled())
+            val proxy = local == null && if (podcast) useProxy else (useProxy || proxyFallbackEnabled())
             currentUsedProxy = proxy
             val url = try {
                 local ?: musicRepository.streamUrl(track.song.id, q.kbps, if (q.kbps != null) "mp3" else null)
                     .let { if (proxy) withProxyStreamFlag(it) else it }
             } catch (e: Exception) {
                 if (gen == playbackGeneration) {
-                    skipUnplayable("не удалось получить ссылку: ${e.message ?: e.javaClass.simpleName}")
+                    if (podcast) {
+                        retryWithProxyOrSkip("не удалось получить ссылку: ${e.message ?: e.javaClass.simpleName}")
+                    } else {
+                        skipUnplayable("не удалось получить ссылку: ${e.message ?: e.javaClass.simpleName}")
+                    }
                 }
                 return@launch
             }
@@ -334,7 +446,7 @@ class MpvPlayerController(
             }
             syncState()
             // Kaldığın yerden: dosya yüklenince (durationSec>0) hedef konuma ara
-            if (startMs > 0) {
+            if (effectiveStartMs > 0) {
                 var waited = 0L
                 while (waited < 6000 && engine.durationSec <= 0.0) {
                     if (gen != playbackGeneration) return@launch
@@ -342,10 +454,10 @@ class MpvPlayerController(
                     waited += 100
                 }
                 if (gen != playbackGeneration) return@launch
-                engine.seekTo(startMs / 1000.0)
+                engine.seekTo(effectiveStartMs / 1000.0)
             }
             if (gen != playbackGeneration) return@launch
-            runCatching { musicRepository.scrobble(track.song.id, submission = false) }
+            if (!podcast) runCatching { musicRepository.scrobble(track.song.id, submission = false) }
             syncState()
             saveQueue()
         }
@@ -357,8 +469,10 @@ class MpvPlayerController(
      * через прокси, не тратя 20 секунд на таймаут.
      */
     private fun retryWithProxyOrSkip(reason: String) {
+        val currentSongId = queue.getOrNull(index)?.song?.id
+        val podcast = isPodcastContext() || isPodcastId(currentSongId)
         if (!currentIsLocal && !currentUsedProxy) {
-            markProxyFallback()
+            if (!podcast) markProxyFallback()
             if (index in queue.indices) {
                 playAt(
                     index,
@@ -368,6 +482,15 @@ class MpvPlayerController(
                 )
                 return
             }
+        }
+        if (podcast) {
+            playbackGeneration++
+            awaitingStart = false
+            trackActive = false
+            engine.command("stop")
+            _playbackError.value = "Не удалось воспроизвести выпуск"
+            syncState()
+            return
         }
         skipUnplayable(reason)
     }
@@ -408,6 +531,15 @@ class MpvPlayerController(
     /** Parça bitti: repeat/shuffle kurallarına göre sıradakini seç. */
     private fun advance() {
         if (queue.isEmpty()) return
+        if (isPodcastContext()) {
+            val next = podcastAdvanceIndex(index, queue.size, 1)
+            if (next == null) {
+                syncState()
+                return
+            }
+            playAt(next, startMs = queue.getOrNull(next)?.song?.resumePositionMs ?: 0L)
+            return
+        }
         val next: Int? = when {
             repeat == RepeatMode.ONE -> index
             shuffle && queue.size > 1 ->
@@ -445,6 +577,7 @@ class MpvPlayerController(
 
     /** Endless: kuyruğun sonuna yaklaşınca bağlama uygun şarkılarla besle. */
     private fun maybeContinueEndless() {
+        if (isPodcastContext()) return
         if (playbackContext is PlaybackContext.Wave) {
             ensureWavePrefetch()
             appendWaveBufferIfNeeded()
@@ -551,7 +684,14 @@ class MpvPlayerController(
             val tracks = playable.map { it.toQueueTrack() }
             queue.clear()
             queue.addAll(tracks)
-            playAt(target, startMs = startPositionMs)
+            _playbackError.value = null
+            if (context !is PlaybackContext.Podcast) engine.setSpeed(1.0f)
+            val startMs = if (context is PlaybackContext.Podcast && startPositionMs <= 0L) {
+                playable.getOrNull(target)?.resumePositionMs ?: 0L
+            } else {
+                startPositionMs
+            }
+            playAt(target, startMs = startMs)
             ensureWavePrefetch()
         }
     }
@@ -592,10 +732,41 @@ class MpvPlayerController(
         }
     }
 
-    override fun seekTo(positionMs: Long) = engine.seekTo(positionMs / 1000.0)
-    override fun skipNext() { scope.launch { submitScrobbleIfDue(naturalEnd = false); advance() } }
+    override fun seekTo(positionMs: Long) {
+        engine.seekTo(positionMs / 1000.0)
+        if (isPodcastContext()) {
+            val epId = queue.getOrNull(index)?.song?.id ?: return
+            if (isPodcastId(epId)) {
+                sendPodcastProgress(epId, positionMs, podcastDurationMs.takeIf { it > 0 } ?: durationMs)
+            }
+        }
+    }
+
+    override fun skipNext() {
+        scope.launch {
+            if (isPodcastContext()) {
+                val next = podcastAdvanceIndex(index, queue.size, 1) ?: return@launch
+                flushPodcastProgress()
+                playAt(next, startMs = queue.getOrNull(next)?.song?.resumePositionMs ?: 0L)
+                return@launch
+            }
+            submitScrobbleIfDue(naturalEnd = false)
+            advance()
+        }
+    }
+
     override fun skipPrevious() {
         scope.launch {
+            if (isPodcastContext()) {
+                if (positionMs > 3000) {
+                    engine.seekTo(0.0)
+                    return@launch
+                }
+                val prev = podcastAdvanceIndex(index, queue.size, -1) ?: return@launch
+                flushPodcastProgress()
+                playAt(prev, startMs = queue.getOrNull(prev)?.song?.resumePositionMs ?: 0L)
+                return@launch
+            }
             if (positionMs > 3000 || index <= 0) engine.seekTo(0.0)
             else { submitScrobbleIfDue(naturalEnd = false); playAt(index - 1) }
         }
@@ -779,13 +950,19 @@ class MpvPlayerController(
 
     private fun stopInternal() {
         cancelSleepTimer()
+        if (podcastEpisodeId != null) flushPodcastProgress()
         engine.command("stop")
+        engine.setSpeed(1.0f)
         playbackGeneration++
         wavePolicy.reset()
         queue.clear()
         index = -1
         trackActive = false
         awaitingStart = false
+        podcastEpisodeId = null
+        podcastDurationMs = 0L
+        podcastWasPlaying = false
+        _playbackError.value = null
         playbackContext = null
         _currentContext.value = null
         _contextLabel.value = null

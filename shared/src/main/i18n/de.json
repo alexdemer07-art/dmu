@@ -437,5 +437,19 @@
   "statsLoadError": "Statistik konnte nicht geladen werden",
   "statsRetry": "Erneut versuchen",
   "statsUnknownGenre": "Ohne Genre",
-  "statsVsPrevious": "zum vorherigen Zeitraum"
+  "statsVsPrevious": "zum vorherigen Zeitraum",
+  "rootTabPodcasts": "Podcasts",
+  "podcastsSearchHint": "Podcasts suchen",
+  "podcastsNewEpisodes": "Neue Folgen",
+  "podcastsFavoritesEmpty": "Like einen Podcast, um ihn in Favoriten zu sehen",
+  "podcastsContinueEmpty": "Keine angefangenen Folgen",
+  "podcastsSearchEmpty": "Nichts gefunden",
+  "podcastsLoadError": "Podcasts konnten nicht geladen werden",
+  "podcastsAddFavorite": "Zu Favoriten",
+  "podcastsRemoveFavorite": "Aus Favoriten entfernen",
+  "podcastsPlayed": "Gehört",
+  "podcastsSpeed": "Geschwindigkeit",
+  "podcastsPlaybackError": "Folge konnte nicht abgespielt werden",
+  "podcastsTabFavorites": "Favoriten",
+  "podcastsTabContinue": "Weiterhören"
 }

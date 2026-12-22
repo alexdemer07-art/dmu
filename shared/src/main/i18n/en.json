@@ -437,5 +437,19 @@
   "statsLoadError": "Could not load statistics",
   "statsRetry": "Retry",
   "statsUnknownGenre": "Unknown genre",
-  "statsVsPrevious": "vs previous period"
+  "statsVsPrevious": "vs previous period",
+  "rootTabPodcasts": "Podcasts",
+  "podcastsSearchHint": "Search podcasts",
+  "podcastsNewEpisodes": "New episodes",
+  "podcastsFavoritesEmpty": "Like a podcast to see it in favorites",
+  "podcastsContinueEmpty": "No episodes in progress",
+  "podcastsSearchEmpty": "Nothing found",
+  "podcastsLoadError": "Failed to load podcasts",
+  "podcastsAddFavorite": "Add to favorites",
+  "podcastsRemoveFavorite": "Remove from favorites",
+  "podcastsPlayed": "Played",
+  "podcastsSpeed": "Speed",
+  "podcastsPlaybackError": "Failed to play episode",
+  "podcastsTabFavorites": "Favorites",
+  "podcastsTabContinue": "Continue"
 }

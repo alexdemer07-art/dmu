@@ -608,5 +608,19 @@
   "statsLoadError": {},
   "statsRetry": {},
   "statsUnknownGenre": {},
-  "statsVsPrevious": {}
+  "statsVsPrevious": {},
+  "rootTabPodcasts": {},
+  "podcastsSearchHint": {},
+  "podcastsNewEpisodes": {},
+  "podcastsFavoritesEmpty": {},
+  "podcastsContinueEmpty": {},
+  "podcastsSearchEmpty": {},
+  "podcastsLoadError": {},
+  "podcastsAddFavorite": {},
+  "podcastsRemoveFavorite": {},
+  "podcastsPlayed": {},
+  "podcastsSpeed": {},
+  "podcastsPlaybackError": {},
+  "podcastsTabFavorites": {},
+  "podcastsTabContinue": {}
 }

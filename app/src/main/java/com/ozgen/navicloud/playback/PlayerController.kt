@@ -48,6 +48,101 @@ class Media3PlayerController @Inject constructor(
     private val _state = MutableStateFlow(PlayerUiState())
     override val state: StateFlow<PlayerUiState> = _state
 
+    private val _playbackSpeed = MutableStateFlow(1.0f)
+    override val playbackSpeed: StateFlow<Float> = _playbackSpeed
+    private val _playbackError = MutableStateFlow<String?>(null)
+    override val playbackError: StateFlow<String?> = _playbackError
+
+    private val podcastProgressMeter = PodcastProgressMeter(intervalMs = 15_000L)
+    private var podcastEpisodeId: String? = null
+    private var podcastDurationMs: Long = 0L
+    private var podcastLastPosMs: Long = 0L
+    private var podcastWasPlaying = false
+
+    private fun isPodcastContext(): Boolean = playbackContext is PlaybackContext.Podcast
+
+    override fun setSpeed(speed: Float) {
+        val clamped = clampPodcastSpeed(speed)
+        _playbackSpeed.value = clamped
+        if (isPodcastContext()) {
+            _controller.value?.setPlaybackParameters(
+                androidx.media3.common.PlaybackParameters(clamped)
+            )
+        }
+    }
+
+    override fun retryFailedPlayback() {
+        _playbackError.value = null
+        val c = _controller.value ?: return
+        if (c.mediaItemCount == 0) return
+        c.prepare()
+        c.play()
+    }
+
+    private fun reportPodcastProgress(episodeId: String, positionMs: Long, durationMs: Long) {
+        if (episodeId.isBlank()) return
+        scope.launch {
+            musicRepository.reportPodcastProgress(
+                episodeId,
+                positionMs.coerceAtLeast(0),
+                durationMs.coerceAtLeast(0),
+            )
+        }
+    }
+
+    private fun flushPodcastProgress(positionOverride: Long? = null) {
+        val epId = podcastEpisodeId ?: return
+        reportPodcastProgress(epId, positionOverride ?: podcastLastPosMs, podcastDurationMs)
+    }
+
+    private fun completePodcastEpisode() {
+        val epId = podcastEpisodeId ?: _state.value.currentTrack?.song?.id ?: return
+        val dur = podcastDurationMs.takeIf { it > 0 } ?: ((_state.value.currentTrack?.song?.duration ?: 0) * 1000L)
+        reportPodcastProgress(epId, dur, dur)
+        podcastEpisodeId = null
+        podcastDurationMs = 0L
+        podcastLastPosMs = 0L
+        podcastWasPlaying = false
+    }
+
+    private fun pollPodcastProgress() {
+        val c = _controller.value ?: return
+        val track = _state.value.currentTrack
+        val isPod = track != null && (isPodcastContext() || isPodcastId(track.song.id))
+        if (!isPod) {
+            if (podcastEpisodeId != null) {
+                flushPodcastProgress()
+                podcastEpisodeId = null
+                podcastDurationMs = 0L
+                podcastLastPosMs = 0L
+                podcastWasPlaying = false
+            }
+            return
+        }
+        val epId = track!!.song.id
+        if (epId != podcastEpisodeId) {
+            flushPodcastProgress()
+            podcastEpisodeId = epId
+            podcastDurationMs = ((track.song.duration ?: 0) * 1000L).coerceAtLeast(0L)
+            podcastLastPosMs = 0L
+            podcastWasPlaying = false
+            podcastProgressMeter.reset()
+        }
+        val dur = c.duration.takeIf { it > 0 } ?: ((track.song.duration ?: 0) * 1000L)
+        if (dur > 0) podcastDurationMs = dur
+        val pos = c.currentPosition.coerceAtLeast(0L)
+        podcastLastPosMs = pos
+        val playing = c.isPlaying
+        if (playing) {
+            if (podcastProgressMeter.due(epId)) {
+                reportPodcastProgress(epId, pos, podcastDurationMs)
+            }
+        } else if (podcastWasPlaying) {
+            reportPodcastProgress(epId, pos, podcastDurationMs)
+        }
+        podcastWasPlaying = playing
+    }
+
     // --- Uyku zamanlayıcı (saf app mantığı; motora dokunmaz) ---
     private val _sleepTimer = MutableStateFlow(SleepTimerState())
     override val sleepTimer: StateFlow<SleepTimerState> = _sleepTimer
@@ -112,6 +207,13 @@ class Media3PlayerController @Inject constructor(
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     // Wave: while this track plays, resolve the next few sources (4-13 s cold).
                     mediaItem?.let { _ -> warmAhead() }
+                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                        (isPodcastContext() || isPodcastId(mediaItem?.mediaId))
+                    ) {
+                        completePodcastEpisode()
+                        val resume = mediaItem?.toSong()?.resumePositionMs ?: 0L
+                        if (resume > 0) _controller.value?.seekTo(resume)
+                    }
                     val st = _sleepTimer.value
                     if (st.active && st.preset == SleepTimerPreset.EndOfTrack &&
                         (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -125,6 +227,16 @@ class Media3PlayerController @Inject constructor(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) errorStreak = 0
                     if (playbackState != Player.STATE_ENDED) return
+                    if (isPodcastContext()) {
+                        val c = _controller.value
+                        if (c != null && c.mediaItemCount > 0) {
+                            completePodcastEpisode()
+                            c.seekTo(0, 0L)
+                            c.prepare()
+                            c.play()
+                            return
+                        }
+                    }
                     val st = _sleepTimer.value
                     if (st.active &&
                         (st.preset == SleepTimerPreset.EndOfQueue ||
@@ -141,6 +253,26 @@ class Media3PlayerController @Inject constructor(
                     val c = _controller.value ?: return
                     val current = c.currentMediaItem
                     val currentUri = current?.localConfiguration?.uri?.toString().orEmpty()
+                    val podcast = isPodcastContext() || isPodcastId(current?.mediaId)
+                    if (podcast && current != null) {
+                        if (currentUri.startsWith("http") && !isProxiedStreamUrl(currentUri)) {
+                            val pos = c.currentPosition.coerceAtLeast(0L)
+                            val idx = c.currentMediaItemIndex
+                            c.replaceMediaItem(
+                                idx,
+                                current.buildUpon()
+                                    .setUri(withProxyStreamFlag(currentUri).toUri())
+                                    .build(),
+                            )
+                            c.seekTo(idx, pos)
+                            c.prepare()
+                            c.play()
+                            return
+                        }
+                        _playbackError.value = "Не удалось воспроизвести выпуск"
+                        c.pause()
+                        return
+                    }
                     if (current != null &&
                         currentUri.startsWith("http") &&
                         !isProxiedStreamUrl(currentUri)
@@ -190,6 +322,12 @@ class Media3PlayerController @Inject constructor(
                 if (mediaController.mediaItemCount > 0) saveQueueNow()
             }
         }
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(1000)
+                pollPodcastProgress()
+            }
+        }
     }
 
     /**
@@ -236,6 +374,7 @@ class Media3PlayerController @Inject constructor(
         val c = _controller.value ?: return
         if (c.mediaItemCount == 0) return
         val songs = (0 until c.mediaItemCount).map { i -> c.getMediaItemAt(i).toSong() }
+        if (songs.any { isPodcastId(it.id) }) return
         queueCore.persist(songs, c.currentMediaItemIndex, c.currentPosition, _contextLabel.value)
     }
 
@@ -327,6 +466,7 @@ class Media3PlayerController @Inject constructor(
         _currentContext.value = context
         _contextLabel.value = contextLabel
         errorStreak = 0
+        _playbackError.value = null
         // Wave is endless radio: starting it turns autoplay on by itself.
         _endless.value = endlessAfterPlay(_endless.value, context)
         scope.launch {
@@ -337,9 +477,19 @@ class Media3PlayerController @Inject constructor(
                 ?.let { target -> playable.indexOfFirst { it.id == target.id } }
                 ?.takeIf { it >= 0 } ?: 0
             val items = playable.map { it.toItem() }
+            val startMs = if (context is PlaybackContext.Podcast && startPositionMs <= 0L) {
+                playable.getOrNull(effectiveIndex)?.resumePositionMs ?: 0L
+            } else {
+                startPositionMs.coerceAtLeast(0L)
+            }
             _controller.value?.run {
+                setPlaybackParameters(
+                    androidx.media3.common.PlaybackParameters(
+                        if (context is PlaybackContext.Podcast) _playbackSpeed.value else 1.0f
+                    )
+                )
                 // Başlangıç konumu setMediaItems'a verilir → prepare/play sonrası sıfırlanmaz (yarışsız)
-                setMediaItems(items, effectiveIndex, startPositionMs.coerceAtLeast(0L))
+                setMediaItems(items, effectiveIndex, startMs)
                 prepare()
                 play()
             }
@@ -373,9 +523,43 @@ class Media3PlayerController @Inject constructor(
         _controller.value?.run { if (isPlaying) pause() else play() }
     }
 
-    override fun seekTo(positionMs: Long) { _controller.value?.seekTo(positionMs) }
-    override fun skipNext() { _controller.value?.seekToNextMediaItem() }
-    override fun skipPrevious() { _controller.value?.seekToPrevious() }
+    override fun seekTo(positionMs: Long) {
+        _controller.value?.seekTo(positionMs)
+        if (isPodcastContext()) {
+            val epId = _state.value.currentTrack?.song?.id ?: return
+            if (isPodcastId(epId)) {
+                val dur = podcastDurationMs.takeIf { it > 0 } ?: durationMs
+                scope.launch { musicRepository.reportPodcastProgress(epId, positionMs.coerceAtLeast(0), dur) }
+            }
+        }
+    }
+
+    override fun skipNext() {
+        val c = _controller.value ?: return
+        if (isPodcastContext()) {
+            val next = podcastAdvanceIndex(c.currentMediaItemIndex, c.mediaItemCount, 1) ?: return
+            flushPodcastProgress()
+            c.seekTo(next, 0L)
+            return
+        }
+        c.seekToNextMediaItem()
+    }
+
+    override fun skipPrevious() {
+        val c = _controller.value ?: return
+        if (isPodcastContext()) {
+            if (c.currentPosition > 3000) {
+                c.seekTo(0L)
+                return
+            }
+            val prev = podcastAdvanceIndex(c.currentMediaItemIndex, c.mediaItemCount, -1) ?: return
+            flushPodcastProgress()
+            c.seekTo(prev, 0L)
+            return
+        }
+        c.seekToPrevious()
+    }
+
     override fun seekToQueueItem(index: Int) { _controller.value?.seekTo(index, 0L) }
 
     // UID-based queue ops: UI closures can freeze stale indices (remember'd
@@ -481,6 +665,7 @@ class Media3PlayerController @Inject constructor(
      * для остальных контекстов — прежний добор по 20 у конца очереди.
      */
     private fun maybeContinueEndless(player: Player) {
+        if (isPodcastContext()) return
         if (playbackContext is PlaybackContext.Wave) {
             ensureWavePrefetch()
             appendWaveBufferIfNeeded(player)
@@ -613,7 +798,9 @@ class Media3PlayerController @Inject constructor(
 
     /** Stop control: halts playback, clears the queue, closes the player UI (currentItem → null). */
     override fun stop() {
+        if (podcastEpisodeId != null) flushPodcastProgress()
         _controller.value?.run {
+            setPlaybackParameters(androidx.media3.common.PlaybackParameters(1.0f))
             stop()
             clearMediaItems()
         }
@@ -621,6 +808,11 @@ class Media3PlayerController @Inject constructor(
         playbackContext = null
         _currentContext.value = null
         _contextLabel.value = null
+        podcastEpisodeId = null
+        podcastDurationMs = 0L
+        podcastLastPosMs = 0L
+        podcastWasPlaying = false
+        _playbackError.value = null
         cancelSleepTimer()
         scope.launch { queueCore.clearPersisted() }
     }

@@ -8,6 +8,14 @@ import com.ozgen.navicloud.core.model.ListeningStats
 import com.ozgen.navicloud.core.model.Lyrics
 import com.ozgen.navicloud.core.model.LyricsLine
 import com.ozgen.navicloud.core.model.Playlist
+import com.ozgen.navicloud.core.model.PodcastContinue
+import com.ozgen.navicloud.core.model.PodcastEpisode
+import com.ozgen.navicloud.core.model.PodcastFavorites
+import com.ozgen.navicloud.core.model.PodcastHome
+import com.ozgen.navicloud.core.model.PodcastProgressResult
+import com.ozgen.navicloud.core.model.PodcastShelf
+import com.ozgen.navicloud.core.model.PodcastShow
+import com.ozgen.navicloud.core.model.PodcastShowDetail
 import com.ozgen.navicloud.core.model.SearchResult
 import com.ozgen.navicloud.core.model.Song
 import com.ozgen.navicloud.core.model.StatsPeriod
@@ -16,6 +24,10 @@ import com.ozgen.navicloud.core.model.WaveSeed
 import com.ozgen.navicloud.core.network.dto.AlbumDto
 import com.ozgen.navicloud.core.network.dto.ArtistDto
 import com.ozgen.navicloud.core.network.dto.PlaylistDto
+import com.ozgen.navicloud.core.network.dto.PodcastEpisodeDto
+import com.ozgen.navicloud.core.network.dto.PodcastProgressRequest
+import com.ozgen.navicloud.core.network.dto.PodcastShowDto
+import com.ozgen.navicloud.core.network.dto.PodcastFavoriteRequest
 import com.ozgen.navicloud.core.network.dto.SongDto
 import com.ozgen.navicloud.core.network.dto.WaveSeedDto
 import com.ozgen.navicloud.core.network.ListenRequest
@@ -177,6 +189,37 @@ private const val TTL_LIBRARY = 2L * 60 * 60 * 1000
 private const val TTL_SEARCH = 15L * 60 * 1000
 private const val TTL_LYRICS = 7L * 24 * 60 * 60 * 1000
 private const val TTL_STATS = 60L * 1000
+private const val TTL_PODCAST = 10L * 60 * 1000
+private const val TTL_PODCAST_LIST = 60L * 1000
+
+private fun PodcastShowDto.toModel() = PodcastShow(
+    id = id,
+    title = title,
+    author = author,
+    description = description,
+    coverUrl = coverUrl,
+    genres = genres,
+    isFavorite = isFavorite,
+    language = language,
+    lastError = lastError,
+    rejectedLang = rejectedLang,
+)
+
+private fun PodcastEpisodeDto.toModel() = PodcastEpisode(
+    id = id,
+    showId = showId,
+    title = title,
+    description = description,
+    publishedAt = publishedAt,
+    duration = duration,
+    durationMs = durationMs,
+    positionMs = positionMs,
+    played = played,
+    inProgress = inProgress,
+    coverUrl = coverUrl,
+    showTitle = showTitle,
+    showAuthor = showAuthor,
+)
 
 /** Ключ локального зеркала запретов в ApiCacheStore (без TTL: живёт до снятия). */
 private const val DISLIKE_KEY = "dislikes"
@@ -305,6 +348,114 @@ class MusicRepository @Inject constructor(
      * экрана не дёргало сервер каждый раз; pull-to-refresh передаёт force=true,
      * офлайн показывает последний снимок.
      */
+    private fun podcastError(status: String?, error: String?): Nothing {
+        val fallback = if (status.isNullOrBlank()) {
+            "Не удалось загрузить подкасты"
+        } else {
+            "Не удалось загрузить подкасты ($status)"
+        }
+        throw IllegalStateException(error ?: fallback)
+    }
+
+    suspend fun podcastsHome(force: Boolean = false): PodcastHome =
+        cached("podcast:home", TTL_PODCAST, force) {
+            val response = servers.activeClient().dmu.podcastsHome(force)
+            if (response.status != "ok") podcastError(response.status, response.error)
+            PodcastHome(
+                shelves = response.shelves.map { shelf ->
+                    PodcastShelf(
+                        key = shelf.key,
+                        title = shelf.title,
+                        shows = shelf.shows.map { it.toModel() },
+                    )
+                }
+            )
+        }
+
+    suspend fun podcastsSearch(query: String, force: Boolean = false): List<PodcastShow> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        return cached("podcast:search:${q.lowercase()}", TTL_PODCAST, force) {
+            val response = servers.activeClient().dmu.podcastsSearch(q)
+            if (response.status != "ok") podcastError(response.status, response.error)
+            response.shows.map { it.toModel() }
+        }
+    }
+
+    suspend fun podcastShow(showId: String, force: Boolean = false): PodcastShowDetail =
+        cached("podcast:show:$showId", TTL_PODCAST, force) {
+            val response = servers.activeClient().dmu.podcastShow(showId, force)
+            if (response.status != "ok") podcastError(response.status, response.error)
+            PodcastShowDetail(
+                show = response.show.toModel(),
+                episodes = response.episodes.map { it.toModel() },
+                refreshError = response.refreshError,
+            )
+        }
+
+    suspend fun setPodcastFavorite(showId: String, favorite: Boolean): Boolean {
+        val response = servers.activeClient().dmu.setPodcastFavorite(
+            showId, PodcastFavoriteRequest(favorite)
+        )
+        if (response.status != "ok") podcastError(response.status, response.error)
+        invalidate("podcast:")
+        return response.favorite
+    }
+
+    suspend fun podcastFavorites(force: Boolean = false): PodcastFavorites =
+        cached("podcast:favorites", TTL_PODCAST_LIST, force) {
+            val response = servers.activeClient().dmu.podcastFavorites()
+            if (response.status != "ok") podcastError(response.status, response.error)
+            PodcastFavorites(
+                newEpisodes = response.newEpisodes.map { it.toModel() },
+                shows = response.shows.map { it.toModel() },
+            )
+        }
+
+    suspend fun podcastContinue(force: Boolean = false): PodcastContinue =
+        cached("podcast:continue", TTL_PODCAST_LIST, force) {
+            val response = servers.activeClient().dmu.podcastContinue()
+            if (response.status != "ok") podcastError(response.status, response.error)
+            PodcastContinue(episodes = response.episodes.map { it.toModel() })
+        }
+
+    suspend fun postPodcastProgress(
+        episodeId: String,
+        positionMs: Long,
+        durationMs: Long?,
+    ): PodcastProgressResult {
+        val response = servers.activeClient().dmu.reportPodcastProgress(
+            PodcastProgressRequest(
+                episodeId = episodeId,
+                positionMs = positionMs,
+                durationMs = durationMs?.takeIf { it > 0 },
+            )
+        )
+        if (response.status != "ok") podcastError(response.status, response.error)
+        invalidate("podcast:favorites", "podcast:continue", "podcast:show:")
+        return PodcastProgressResult(
+            episodeId = response.episodeId,
+            positionMs = response.positionMs,
+            durationMs = response.durationMs,
+            played = response.played,
+            inProgress = response.inProgress,
+        )
+    }
+
+    override suspend fun reportPodcastProgress(
+        episodeId: String,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        runCatching { postPodcastProgress(episodeId, positionMs, durationMs) }
+    }
+
+    suspend fun podcastStreamUrl(episodeId: String): String =
+        servers.activeClient().podcastStreamUrl(episodeId)
+
+    suspend fun podcastCoverUrl(showId: String): String =
+        servers.activeClient().podcastCoverUrl(showId)
+
     suspend fun stats(period: StatsPeriod, force: Boolean = false): ListeningStats =
         cached("stats:${period.apiValue}", TTL_STATS, force) {
             val response = servers.activeClient().dmu.stats(period.apiValue)
@@ -440,6 +591,8 @@ class MusicRepository @Inject constructor(
     }
 
     override suspend fun scrobble(songId: String, submission: Boolean) {
+        // Подкасты не участвуют в музыкальных скробблах/истории.
+        if (songId.startsWith("pe_")) return
         // Приложение само шлёт точные секунды в /api/listens: говорим серверу
         // не писать приблизительную оценку по длительности трека.
         runCatching { api().scrobble(songId, submission, reportsTime = true).unwrap() }
@@ -451,6 +604,7 @@ class MusicRepository @Inject constructor(
         completed: Boolean,
         qualified: Boolean,
     ) {
+        if (trackId != null && trackId.startsWith("pe_")) return
         runCatching {
             servers.activeClient().dmu.submitListen(
                 ListenRequest(
@@ -804,11 +958,19 @@ class MusicRepository @Inject constructor(
         return result
     }
 
-    override suspend fun coverArtUrl(coverArtId: String?, size: Int?): String? =
-        coverArtId?.let { servers.activeClient().coverArtUrl(it, size) }
+    override suspend fun coverArtUrl(coverArtId: String?, size: Int?): String? {
+        if (coverArtId != null && coverArtId.startsWith("pd_")) {
+            return servers.activeClient().podcastCoverUrl(coverArtId)
+        }
+        return coverArtId?.let { servers.activeClient().coverArtUrl(it, size) }
+    }
 
-    override suspend fun streamUrl(songId: String, maxKbps: Int?, format: String?): String =
-        servers.activeClient().streamUrl(songId, maxKbps, format)
+    override suspend fun streamUrl(songId: String, maxKbps: Int?, format: String?): String {
+        if (songId.startsWith("pe_")) {
+            return servers.activeClient().podcastStreamUrl(songId)
+        }
+        return servers.activeClient().streamUrl(songId, maxKbps, format)
+    }
 
     suspend fun startScan(fullScan: Boolean): Pair<Boolean, Long> {
         val s = api().startScan(fullScan).unwrap().scanStatus

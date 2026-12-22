@@ -6,6 +6,15 @@ import com.ozgen.navicloud.core.network.dto.ImportCommitRequest
 import com.ozgen.navicloud.core.network.dto.ImportCommitResponse
 import com.ozgen.navicloud.core.network.dto.ImportResolveResponse
 import com.ozgen.navicloud.core.network.dto.ImportTextRequest
+import com.ozgen.navicloud.core.network.dto.PodcastContinueResponse
+import com.ozgen.navicloud.core.network.dto.PodcastFavoriteRequest
+import com.ozgen.navicloud.core.network.dto.PodcastFavoriteResponse
+import com.ozgen.navicloud.core.network.dto.PodcastFavoritesResponse
+import com.ozgen.navicloud.core.network.dto.PodcastHomeResponse
+import com.ozgen.navicloud.core.network.dto.PodcastProgressRequest
+import com.ozgen.navicloud.core.network.dto.PodcastProgressResponse
+import com.ozgen.navicloud.core.network.dto.PodcastSearchResponse
+import com.ozgen.navicloud.core.network.dto.PodcastShowResponse
 import com.ozgen.navicloud.core.network.dto.StatsResponse
 import com.ozgen.navicloud.core.network.dto.SubsonicEnvelope
 import kotlinx.serialization.SerialName
@@ -66,4 +75,34 @@ interface DmuApi {
     /** Личная статистика прослушивания за календарный week/month/year. */
     @GET("stats/me")
     suspend fun stats(@Query("period") period: String): StatsResponse
+
+    @GET("podcasts/home")
+    suspend fun podcastsHome(@Query("force") force: Boolean = false): PodcastHomeResponse
+
+    @GET("podcasts/search")
+    suspend fun podcastsSearch(
+        @Query("q") q: String,
+        @Query("limit") limit: Int = 25,
+    ): PodcastSearchResponse
+
+    @GET("podcasts/{showId}")
+    suspend fun podcastShow(
+        @Path("showId") showId: String,
+        @Query("force") force: Boolean = false,
+    ): PodcastShowResponse
+
+    @POST("podcasts/{showId}/favorite")
+    suspend fun setPodcastFavorite(
+        @Path("showId") showId: String,
+        @Body body: PodcastFavoriteRequest,
+    ): PodcastFavoriteResponse
+
+    @GET("podcasts/favorites")
+    suspend fun podcastFavorites(): PodcastFavoritesResponse
+
+    @GET("podcasts/continue")
+    suspend fun podcastContinue(): PodcastContinueResponse
+
+    @POST("podcasts/progress")
+    suspend fun reportPodcastProgress(@Body body: PodcastProgressRequest): PodcastProgressResponse
 }
