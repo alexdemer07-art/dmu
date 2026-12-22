@@ -28,6 +28,7 @@
 | [2026-12-20-track-dedup-design.md](2026-12-20-track-dedup-design.md) | дедупликация треков, канонические id, тринарные лайки |
 | [2026-12-21-track-genres-design.md](2026-12-21-track-genres-design.md) | жанры по трекам, поджанры, discovery YouTube |
 | [2026-12-22-dmu-listening-stats-design.md](2026-12-22-dmu-listening-stats-design.md) | личная статистика прослушивания: `stats_daily`, `/api/stats/me`, экран в клиентах |
+| [2026-12-22-dmu-podcasts-design.md](2026-12-22-dmu-podcasts-design.md) | подкасты: каталог Apple Podcasts, RSS-выпуски, избранное-подписка, прогресс, плеер Android/Windows |
 
 ## Что удалено
 

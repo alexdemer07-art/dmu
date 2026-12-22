@@ -29,7 +29,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
 mimetypes.add_type("application/vnd.android.package-archive", ".apk", strict=True)
 
 from .config import Settings, load_settings
-from . import catalog, charts, covers, enrich, genres, home, stats
+from . import catalog, charts, covers, enrich, genres, home, podcasts, stats
 from .csrf import CsrfError
 from .db import connect, init_db, prune_legacy_mix_playlists
 from .listens import prune as prune_listens
@@ -61,6 +61,7 @@ from .routes import (
     system,
     usage,
 )
+from .routes import podcasts as podcast_routes
 from .subsonic import SERVER_VERSION, SubsonicError, error_response, make_auth_dependency
 from .users import bootstrap_user
 
@@ -119,6 +120,10 @@ async def _lifespan(app: FastAPI):
     # Списки альбомов любимых артистов — тоже в фоне: полка новинок читает их из
     # кэша, а веер запросов к Deezer из ответа на запрос не уходит.
     albums_task = asyncio.create_task(home.liked_albums_loop(app.state.settings.db_path))
+    # Подкасты: обновляем ленты избранных шоу, чтобы новые выпуски появлялись сами.
+    podcast_task = asyncio.create_task(
+        podcasts.podcast_refresh_loop(app.state.settings.db_path)
+    )
     try:
         yield
     finally:
@@ -126,7 +131,8 @@ async def _lifespan(app: FastAPI):
         charts_task.cancel()
         genres_task.cancel()
         albums_task.cancel()
-        for task in (enrich_task, charts_task, genres_task, albums_task):
+        podcast_task.cancel()
+        for task in (enrich_task, charts_task, genres_task, albums_task, podcast_task):
             try:
                 await task
             except asyncio.CancelledError:
@@ -134,6 +140,7 @@ async def _lifespan(app: FastAPI):
         await player.aclose_client()
         await catalog.aclose()
         await covers.aclose()
+        await podcasts.aclose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -224,6 +231,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(preview.router, prefix="/api", dependencies=protected)
     # Замеры прослушивания (любой вошедший) и сводка дашборда (только владелец).
     app.include_router(usage.router, prefix="/api", dependencies=protected)
+    # Подкасты: отдельный раздел, не смешанный с музыкальным каталогом.
+    app.include_router(podcast_routes.router, prefix="/api", dependencies=protected)
     # Вход, выход и регистрация — единственные открытые роуты `/api`:
     # без них войти нечем. Внутри `/auth/*` сам решает, когда нужен CSRF.
     app.include_router(auth.router, prefix="/api")

@@ -3,8 +3,9 @@
 Справочник и добытчик звука на VPS. Хранит метаданные, пользователей и сессии, лайки,
 историю и прямые ссылки на источники. **Аудио не хранит** — отдаёт транзитом из источника
 (HitMo/YouTube), ссылку на который достаёт сам (`app/hitmo.py`, `yt-dlp`). P2P/воркер и
-туннели удалены 2026-12-21 (схема БД v14); с 2026-12-22 схема **v15** — личная статистика
-прослушивания (`stats_daily`/`stats_monthly`, миграция v15 с best-effort бэкфиллом).
+туннели удалены 2026-12-21 (схема БД v14); с 2026-12-22 схема **v16** — личная статистика
+прослушивания (v15) и подкасты (`podcast_*`, v16): Apple-каталог, RSS-выпуски, избранное,
+прогресс и звук 302/прокси без хранения.
 
 ## Запуск
 
@@ -102,7 +103,7 @@ node --test core/web/tests/lib.test.mjs
 | `star`, `unstar`, `scrobble` | работают, лайки и история пишутся в БД |
 | `getSimilarSongs2` | «Моя волна» в формате списка песен: `id` артиста — якорь, иначе семена из истории |
 | `wave` (DMU-расширение) | бесконечная волна в Subsonic-форме: `seed`, `seed_track`, `station`, `exclude` |
-| `getGenres`, плейлисты, очередь, радио, подкасты, шары | пустые валидные заглушки |
+| `getGenres`, плейлисты, очередь, радио, подкасты, шары | пустые валидные заглушки (свои подкасты — в `/api/podcasts/*`, не в Subsonic) |
 | `stream`, `download`, `getCoverArt` | работают: звук из серверного источника (HitMo/YouTube); для HitMo с `fallback=1` `/rest/stream` и `/rest/download` отдают 302 на CDN, `proxy=1` — поток через VPS; обложки кешируются на сервере |
 
 ## Свой API (не Subsonic)
@@ -133,6 +134,15 @@ node --test core/web/tests/lib.test.mjs
 | `POST /api/auth/logout` | выход: удаляет сессию и чистит cookie |
 | `POST /api/auth/register` | регистрация по инвайту: `{code, username, password}`; единственный открытый `/api` для создания учётки |
 | `GET /invite/{code}` | HTML-страница регистрации, работает без авторизации |
+| `GET /api/podcasts/home` | полки подкастов: «Топ России» + жанровые (Apple Podcasts RU, кэш) |
+| `GET /api/podcasts/search?q=` | поиск шоу по русскому каталогу Apple |
+| `GET /api/podcasts/{id}` | карточка шоу: описание, выпуски (свежие сверху), избранное и прогресс |
+| `POST /api/podcasts/{id}/favorite` | лайк/снятие лайка шоу (= подписка и избранное) |
+| `GET /api/podcasts/favorites` | «Избранное»: новые непрослушанные выпуски (≤30) + шоу |
+| `GET /api/podcasts/continue` | «Дослушать»: начатые выпуски (1–94%) по свежести |
+| `POST /api/podcasts/progress` | позиция выпуска; «Прослушано» при ≥95% длительности |
+| `GET /api/podcasts/episodes/{id}/stream` | звук: 302 на enclosure, `proxy=1` — поток через VPS с Range |
+| `GET /api/podcasts/{id}/cover` | обложка шоу из серверного кэша (URL только из БД) |
 
 Все `/api`, кроме `/api/auth/login`, `/api/auth/logout` и `/api/auth/register`, требуют
 аутентификации. Способы: `u` + `p`/`t`+`s` (как в Subsonic), `Authorization: Bearer`

@@ -419,7 +419,76 @@ _STATS_TABLES = "".join(
 
 SCHEMA = SCHEMA + "\n" + _STATS_TABLES
 
-SCHEMA_VERSION = 15
+# Подкасты: общий каталог шоу/выпусков и личные избранное/прогресс. Отдельно
+# от музыки, чтобы выпуски не смешивались с `tracks`, лайками, волной и статистикой.
+_PODCAST_TABLE_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS podcast_shows (
+        id              TEXT PRIMARY KEY,
+        apple_id        TEXT UNIQUE,
+        title           TEXT NOT NULL,
+        author          TEXT,
+        description     TEXT,
+        cover_url       TEXT,
+        language        TEXT,
+        genres          TEXT,
+        feed_url        TEXT UNIQUE,
+        feed_etag       TEXT,
+        feed_modified   TEXT,
+        feed_fetched_at TEXT,
+        last_error      TEXT,
+        rejected_lang   INTEGER NOT NULL DEFAULT 0,
+        created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS podcast_episodes (
+        id           TEXT PRIMARY KEY,
+        show_id      TEXT NOT NULL REFERENCES podcast_shows(id) ON DELETE CASCADE,
+        guid         TEXT,
+        title        TEXT NOT NULL,
+        description  TEXT,
+        published_at TEXT,
+        duration     INTEGER,
+        audio_url    TEXT NOT NULL,
+        mime         TEXT,
+        size         INTEGER,
+        cover_url    TEXT,
+        created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE(show_id, guid)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_podcast_episodes_show "
+    "ON podcast_episodes(show_id, published_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS podcast_favorites (
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        show_id    TEXT NOT NULL REFERENCES podcast_shows(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, show_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS podcast_progress (
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        episode_id  TEXT NOT NULL REFERENCES podcast_episodes(id) ON DELETE CASCADE,
+        position_ms INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER,
+        updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, episode_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_podcast_progress_user "
+    "ON podcast_progress(user_id, updated_at DESC)",
+)
+
+_PODCAST_TABLES = "".join(
+    statement.strip() + ";\n" for statement in _PODCAST_TABLE_STATEMENTS
+)
+
+SCHEMA = SCHEMA + "\n" + _PODCAST_TABLES
+
+SCHEMA_VERSION = 16
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -1469,6 +1538,9 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     # агрегаты и best-effort заполняем историю из ещё живых listens/plays.
     # Шаг идемпотентен: флаг бэкфилла лежит в meta.
     15: list(_STATS_TABLE_STATEMENTS) + [lambda conn: _backfill_stats(conn)],
+    # v15 → v16: подкасты — отдельные таблицы шоу, выпусков, избранного и прогресса.
+    # Только новые таблицы/индексы, данные пользователей не трогаем.
+    16: list(_PODCAST_TABLE_STATEMENTS),
 }
 
 

@@ -2,7 +2,8 @@
 
 Обновлено: 2026-12-22 · сессии «Главная: станция lo-fi», «ревью UI 0.1.44», «техдолг»,
 «per-track жанры, поджанры и discovery YouTube», «фикс фонового обогащения и подгрузки»,
-«удаление P2P/воркера и деплой БД v14», «статистика прослушивания в клиентах и БД v15».
+«удаление P2P/воркера и деплой БД v14», «статистика прослушивания в клиентах и БД v15»,
+«подкасты: БД v16, сервер и KMP-клиенты».
 
 ## Цель
 
@@ -12,12 +13,14 @@
 
 ## Состояние (проверяемое)
 
-- `music.demerdxbx.ru`: `/` 200, `dmu-core` active; схема БД **v15** (2026-12-22):
-  `stats_daily`/`stats_monthly` и best-effort бэкфилл из `listens`/`plays`. Ранее
-  2026-12-21 применена v14 (удалены таблицы P2P/воркера; бэкап
-  `data/backups/dmu-20261221-1832.db`) и v13 (`track_sources`/`track_genres`/
-  `track_enrich_queue`). Новое: `GET /api/stats/me?period=week|month|year`, флаг
-  `qualified` в `/api/listens`, экран «Настройки → Статистика прослушивания» в KMP.
+- `music.demerdxbx.ru`: `/` 200, `dmu-core` active; схема БД **v16** (2026-12-22):
+  подкасты (`podcast_shows`, `podcast_episodes`, `podcast_favorites`, `podcast_progress`).
+  Ранее v15 — `stats_daily`/`stats_monthly`, v14 удалила P2P/воркер. Новое в подкастах:
+  `/api/podcasts/home|search|favorites|continue|progress`, карточка `/api/podcasts/{id}`,
+  лайк шоу → избранное/подписка, звук `/api/podcasts/episodes/{id}/stream` (302 + `proxy=1`),
+  обложки; в KMP-клиентах вкладка «Подкасты» (3 подвкладки), скорость 0.5–2.0×,
+  автопереход по кругу, «Прослушано» ≥95%, ошибка с «Повторить» при отказе потока.
+  Подкасты не автоскачиваются и не попадают в музыку/статистику.
 - Сервер: `stations.py` + `home._work_music_shelf` — полка `mood:work` «Музыка для работы»
   (плейлист Deezer `6399372064` «Lofi Girl's favorites», фильтр explicit/вокала, до 20 треков,
   сдвиг окна по дням); `wave.wave_for_user(..., station="work")` — бесконечная станция,
@@ -32,8 +35,12 @@
   и постоянный `yt-dlp` каждые ~20 с); `enrich_loop` растит backoff до суток на повторных
   ошибках, `_enqueue_missing_genres` кладёт выбранные треки + хвост пула с лимитом 60.
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
-- Тесты: **799 pytest + 68 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
-  `:desktop:test`, `:app:assembleRelease`, `:desktop:createDistributable` зелёные.
+- Тесты: **866 pytest + 68 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
+  `:desktop:test` (+ `:app:compileDebugKotlin`, `:desktop:compileKotlin`) зелёные.
+  Подкасты: `core/tests/test_podcast_rss.py`, `test_podcasts.py`, `test_podcast_routes.py`,
+  `test_migration_v16.py`; клиент — `PodcastDataTest`, `PodcastPlaybackTest`,
+  `PodcastPlayerTest`; дизайн/задачи — `docs/plans/2026-12-22-dmu-podcasts-*.md`.
+  Деплой v16, сборка/публикация APK/Windows и ручной smoke подкастов ещё впереди.
 - Артефакты **0.1.52-dmu**: `build/DMU.apk` (code 66), `build/DMU-windows.zip` (code 1052);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
   `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v14`. В 0.1.52: личная статистика
@@ -122,8 +129,9 @@
   -RemoteHost demer-ee` (→ `build/DMU-windows.zip` + `desktop-version.json`).
 - Тесты: `pwsh -File scripts/test.ps1`; клиент — `cd client && .\gradlew.bat :shared:test
   :desktop:test`.
-- Сервер: `core/app/{home,stations,wave,sources,catalog,listens}.py`,
-  `core/app/routes/{api,browsing,media,player,usage}.py`, `core/web/{app.mjs,lib.mjs,sw.js}`.
+- Сервер: `core/app/{home,stations,wave,sources,catalog,listens,podcast_rss,podcasts}.py`,
+  `core/app/routes/{api,browsing,media,player,usage,podcasts}.py`,
+  `core/web/{app.mjs,lib.mjs,sw.js}`.
 - Клиент: `client/shared/src/main/kotlin/.../{playback,data}`, `client/sharedUi/.../ui/screens`,
   `client/desktop/.../desktop/{Main,MpvPlayerController,MiniPlayer,DesktopSettings}.kt`,
   `client/app/.../MainActivity.kt`.
