@@ -39,7 +39,7 @@ DEEZER_SEARCH_TTL = 6 * 3600
 # 451 (геоблок), поэтому источник тот же по смыслу — официальный чарт страны —
 # но доступный с сервера. Резолв в Deezer — по строке «Артист - Название».
 APPLE_RUSSIA_URL = (
-    "https://rss.applemarketingtools.com/api/v2/ru/music/most-played/100/songs.json"
+    "https://rss.marketingtools.apple.com/api/v2/ru/music/most-played/100/songs.json"
 )
 APPLE_TIMEOUT = 20
 

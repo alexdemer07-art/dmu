@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 
 from app import podcasts
@@ -82,7 +83,7 @@ def test_upsert_shows_keeps_feed_fields_and_updates_metadata(tmp_path):
 def _fake_fetch_factory(calls: list):
     async def fake_fetch(url: str, params: dict | None = None) -> dict:
         calls.append((url, params))
-        if "applemarketingtools.com" in url:
+        if "marketingtools" in url:
             return {"feed": {"results": [CHART_RAW]}}
         term = (params or {}).get("term", "")
         if term == "тестовый подкаст":
@@ -640,3 +641,73 @@ async def test_continue_page_only_in_progress_newest_first_and_isolated(tmp_path
     assert by_id[first["id"]]["position_ms"] == 10000
     assert by_id[first["id"]]["in_progress"] is True
     assert by_id[second["id"]]["played"] is True
+
+
+@pytest.mark.anyio
+async def test_fetch_json_follows_apple_redirect_and_reports_status(monkeypatch):
+    """Регрессия: старый хост чартов уехал на 301, а общий клиент ходит без
+    редиректов — главная подкастов падала с «Apple unavailable: HTTPStatusError»."""
+    monkeypatch.setattr(podcasts, "APPLE_MIN_INTERVAL_SECONDS", 0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/old" in request.url.path:
+            return httpx.Response(
+                301,
+                headers={
+                    "Location": "https://rss.marketingtools.apple.com/new"
+                },
+            )
+        if "/forbidden" in request.url.path:
+            return httpx.Response(403, json={"error": "no"})
+        return httpx.Response(200, json={"ok": True})
+
+    # Клиент как в проде: follow_redirects=False на уровне клиента.
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), follow_redirects=False
+    )
+    monkeypatch.setattr(podcasts, "_shared_client", lambda: client)
+    try:
+        payload = await podcasts._fetch_json(
+            "https://rss.applemarketingtools.com/old"
+        )
+        assert payload == {"ok": True}
+        with pytest.raises(podcasts.PodcastError, match="HTTP 403"):
+            await podcasts._fetch_json("https://itunes.apple.com/forbidden")
+    finally:
+        await client.aclose()
+    assert podcasts.APPLE_CHARTS_URL.startswith(
+        "https://rss.marketingtools.apple.com/"
+    )
+
+
+@pytest.mark.anyio
+async def test_home_shelves_survives_chart_failure(tmp_path, monkeypatch):
+    db = tmp_path / "dmu.db"
+    init_db(db)
+    monkeypatch.setattr(podcasts, "APPLE_MIN_INTERVAL_SECONDS", 0)
+
+    async def fake_fetch(url: str, params: dict | None = None) -> dict:
+        if "marketingtools" in url:
+            raise podcasts.PodcastError("Apple unavailable: HTTP 403")
+        term = (params or {}).get("term", "")
+        for key, title, query, words in podcasts.GENRE_SHELVES:
+            if term == query:
+                return {
+                    "results": [
+                        {
+                            **SEARCH_RAW,
+                            "collectionId": 300 + len(key),
+                            "feedUrl": f"https://example.test/{key}.xml",
+                            "genres": [title],
+                            "primaryGenreName": title,
+                        }
+                    ]
+                }
+        return {"results": []}
+
+    monkeypatch.setattr(podcasts, "_fetch_json", fake_fetch)
+    result = await podcasts.home_shelves(db)
+    assert result["status"] == "ok"
+    keys = [shelf["key"] for shelf in result["shelves"]]
+    assert "top_ru" not in keys
+    assert keys == [f"genre:{item[0]}" for item in podcasts.GENRE_SHELVES]

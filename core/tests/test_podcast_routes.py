@@ -49,7 +49,7 @@ def test_podcast_routes_return_apple_results_and_cache(tmp_path, secret_key, mon
 
     async def fake_fetch(url: str, params: dict | None = None) -> dict:
         calls.append(url)
-        if "applemarketingtools.com" in url:
+        if "marketingtools" in url:
             return {
                 "feed": {
                     "results": [

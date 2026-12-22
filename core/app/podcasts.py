@@ -33,7 +33,7 @@ logger = logging.getLogger("dmu.podcasts")
 
 APPLE_SEARCH_URL = "https://itunes.apple.com/search"
 APPLE_LOOKUP_URL = "https://itunes.apple.com/lookup"
-APPLE_CHARTS_URL = "https://rss.applemarketingtools.com/api/v2/ru/podcasts/top/{limit}/podcasts.json"
+APPLE_CHARTS_URL = "https://rss.marketingtools.apple.com/api/v2/ru/podcasts/top/{limit}/podcasts.json"
 
 CACHE_TTL_SEARCH = 10 * 60
 CACHE_TTL_CHARTS = 6 * 3600
@@ -132,7 +132,13 @@ async def aclose() -> None:
 
 
 async def _fetch_json(url: str, params: dict[str, Any] | None = None) -> dict:
-    """Один JSON-запрос к Apple с лимитом частоты и без follow_redirects."""
+    """Один JSON-запрос к Apple с лимитом частоты.
+
+    URL здесь захардкоженные константы, поэтому редиректы разрешаем: общий
+    клиент ленты/аудио ходит без них ради SSRF-проверок, но Apple на старый
+    хост чартов отвечает 301 — без follow_redirects главная подкастов падала
+    целиком (raise_for_status на 301 → HTTPStatusError).
+    """
     if APPLE_MIN_INTERVAL_SECONDS > 0:
         lock, stamp = _rate_gate()
         async with lock:
@@ -142,11 +148,17 @@ async def _fetch_json(url: str, params: dict[str, Any] | None = None) -> dict:
             stamp[0] = time.monotonic()
     try:
         async with _semaphore():
-            response = await _shared_client().get(url, params=params)
-        if response.status_code == 429 or response.status_code >= 500:
+            response = await _shared_client().get(
+                url, params=params, follow_redirects=True
+            )
+        if response.is_error:
             raise PodcastError(f"Apple unavailable: HTTP {response.status_code}")
-        response.raise_for_status()
         payload = response.json()
+    except PodcastError:
+        raise
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code if exc.response is not None else "?"
+        raise PodcastError(f"Apple unavailable: HTTP {status}") from exc
     except httpx.HTTPError as exc:
         raise PodcastError(f"Apple unavailable: {type(exc).__name__}") from exc
     except ValueError as exc:
@@ -452,15 +464,22 @@ async def home_shelves(db_path: Path, *, force: bool = False) -> dict:
         # но старые ключи должны промахнуться, поэтому просто удаляем их.
         with connect(db_path) as conn:
             conn.execute("DELETE FROM catalog_cache WHERE key LIKE 'podcasts:%'")
-    top = await chart_ru(db_path, 25)
-    shelves = [{"key": "top_ru", "title": "Топ России", "shows": top}]
+    shelves: list[dict] = []
+    try:
+        shelves.append(
+            {"key": "top_ru", "title": "Топ России", "shows": await chart_ru(db_path, 25)}
+        )
+    except PodcastError as exc:
+        # Упавший чарт не должен прятать жанры (был баг: старый хост чартов
+        # уехал на 301, и падала вся главная подкастов).
+        logger.warning("полка «Топ России» не собралась: %s", exc)
     for key, title, query, words in GENRE_SHELVES:
         try:
             shelves.append(await genre_shelf(db_path, key, title, query, words))
         except PodcastError as exc:
             # Одна упавшая жанровая полка не должна прятать остальные.
-            logger.warning("жанровая полка %s не собралась: %s", key, type(exc).__name__)
-    if len(shelves) == 1 and not shelves[0]["shows"]:
+            logger.warning("жанровая полка %s не собралась: %s", key, exc)
+    if not any(shelf["shows"] for shelf in shelves):
         raise PodcastError("каталог подкастов недоступен")
     return {"status": "ok", "shelves": shelves}
 

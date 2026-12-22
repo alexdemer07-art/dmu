@@ -35,7 +35,7 @@
   и постоянный `yt-dlp` каждые ~20 с); `enrich_loop` растит backoff до суток на повторных
   ошибках, `_enqueue_missing_genres` кладёт выбранные треки + хвост пула с лимитом 60.
 - `subsonic.py` на проде = репозиторий; Bearer device-токен на `/rest/ping.view` покрыт тестом.
-- Тесты: **866 pytest + 68 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
+- Тесты: **868 pytest + 68 node** (`pwsh -File scripts/test.ps1`); клиент: `:shared:test`,
   `:desktop:test` (+ `:app:compileDebugKotlin`, `:desktop:compileKotlin`) зелёные.
   Подкасты: `core/tests/test_podcast_rss.py`, `test_podcasts.py`, `test_podcast_routes.py`,
   `test_migration_v16.py`; клиент — `PodcastDataTest`, `PodcastPlaybackTest`,
