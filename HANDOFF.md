@@ -40,10 +40,12 @@
   Подкасты: `core/tests/test_podcast_rss.py`, `test_podcasts.py`, `test_podcast_routes.py`,
   `test_migration_v16.py`; клиент — `PodcastDataTest`, `PodcastPlaybackTest`,
   `PodcastPlayerTest`; дизайн/задачи — `docs/plans/2026-12-22-dmu-podcasts-*.md`.
-  Деплой v16, сборка/публикация APK/Windows и ручной smoke подкастов ещё впереди.
-- Артефакты **0.1.52-dmu**: `build/DMU.apk` (code 66), `build/DMU-windows.zip` (code 1052);
+  Схема v16 выкачена на VPS, APK/Windows 0.1.53-dmu (67/1053) собраны и опубликованы;
+  ручной smoke подкастов на устройствах — открытая петля приёмки.
+- Артефакты **0.1.53-dmu**: `build/DMU.apk` (code 67), `build/DMU-windows.zip` (code 1053);
   опубликованы `/version.json`, `/DMU.apk`, `/desktop-version.json`, `/DMU-windows.zip` в
-  `/home/demer/dmu/web`. `sw.js` — `dmu-shell-v14`. В 0.1.52: личная статистика
+  `/home/demer/dmu/web`. В 0.1.53: раздел «Подкасты» (3 вкладки, прогресс, скорость,
+  автопереход по кругу, 302/прокси). `sw.js` — `dmu-shell-v14`. В 0.1.52: личная статистика
   прослушивания (неделя/месяц/год, жанры, топы, сдвиги предпочтений), `qualified` ≥30 с в
   `ListenMeter`/`listen.mjs`; в 0.1.51 вкладка «Любимое» в офлайне показывает скачанное;
   в 0.1.50 гибридный стрим `fallback=1` → CDN с повтором `proxy=1`; в 0.1.49 ключ кэша

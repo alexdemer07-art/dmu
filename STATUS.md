@@ -13,9 +13,10 @@
   `podcast_refresh_loop` — ленты избранных подкастов.
 - Тесты репозитория: **866 pytest + 68 node** зелёные (`pwsh -File scripts/test.ps1`);
   клиент: `:shared:test`, `:desktop:test`, сборки Android и Windows зелёные.
-- Клиент: **0.1.52-dmu** (Android code 66, desktop code 1052); «Настройки → Статистика
-  прослушивания» на Android/Windows, сбор `qualified` ≥30 с. Опубликованы `/DMU.apk`,
-  `/version.json`, `/DMU-windows.zip`, `/desktop-version.json` в `/home/demer/dmu/web`.
+- Клиент: **0.1.53-dmu** (Android code 67, desktop code 1053); раздел «Подкасты» на
+  Android/Windows (каталог, избранное, дослушать, скорость 0.5–2.0×). Опубликованы
+  `/DMU.apk`, `/version.json`, `/DMU-windows.zip`, `/desktop-version.json` в
+  `/home/demer/dmu/web`; схема БД v16 применена на проде.
 - Веб: `/` 200, PWA оболочка `dmu-shell-v14` (кэшируется только оболочка, не данные).
 - `subsonic.py` на проде совпадает с репозиторием (sha256 совпал); Bearer device-токен
   работает и на `/api/*`, и на `/rest/*` (покрыто тестом).
