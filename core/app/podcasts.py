@@ -50,18 +50,21 @@ APPLE_MIN_INTERVAL_SECONDS = 1.5
 TIMEOUT_SECONDS = 12.0
 MAX_CONCURRENT_REQUESTS = 2
 
-# Жанровые полки: ключ, заголовок, запрос в Apple и слова для фильтра по жанрам
-# ответа. id жанров Apple в выдаче не всегда стабильны, поэтому фильтруем по
-# локализованным названиям, а запрос всё равно идёт по русскому каталогу.
+# Жанровые полки: ключ, заголовок, термины поиска, genreIds Apple и слова для
+# фильтра по жанрам ответа. Термин — одно слово жанра без «подкасты»: запрос
+# «подкасты новости» Apple режет AND-ом по словам до единиц, а одиночный
+# жанровый термин даёт полсотни. genreIds сняты с живого RU-каталога (поиск и
+# топ-100): Новости 1489, История 1487, Тру-крайм 1488, Общество и культура
+# 1324, Юмор 1303, Бизнес 1321, Образование 1304, Здоровье и фитнес 1512.
 GENRE_SHELVES = (
-    ("news", "Новости", "подкасты новости", ("новост",)),
-    ("history", "История", "подкасты история", ("истор",)),
-    ("true_crime", "Тру-крайм", "подкасты тру крайм", ("тру-крайм", "true crime", "криминал")),
-    ("humor", "Юмор", "подкасты юмор", ("юмор", "комед")),
-    ("culture", "Общество и культура", "подкасты общество культура", ("общество", "культур")),
-    ("business", "Бизнес", "подкасты бизнес", ("бизнес", "предпринимат")),
-    ("education", "Образование", "подкасты образование", ("образован", "наук")),
-    ("health", "Здоровье", "подкасты здоровье", ("здоров", "самосовершенств")),
+    ("news", "Новости", ("новости",), ("1489", "1526", "1528", "1530", "1531"), ("новост",)),
+    ("history", "История", ("история",), ("1487",), ("истор",)),
+    ("true_crime", "Тру-крайм", ("тру крайм", "криминал"), ("1488",), ("тру-крайм",)),
+    ("humor", "Юмор", ("юмор",), ("1303", "1495", "1496", "1497"), ("юмор", "комед", "стендап")),
+    ("culture", "Общество и культура", ("культура",), ("1324",), ("обществ", "культур")),
+    ("business", "Бизнес", ("бизнес",), ("1321", "1318"), ("бизнес", "предпринимат")),
+    ("education", "Образование", ("образование",), ("1304", "1533"), ("образован", "наук")),
+    ("health", "Здоровье", ("здоровье",), ("1512", "1517"), ("здоров",)),
 )
 
 _clients: dict[object, httpx.AsyncClient] = {}
@@ -293,38 +296,73 @@ def apple_show_item(raw: dict) -> dict | None:
 
 
 def upsert_shows(conn: sqlite3.Connection, shows: list[dict]) -> None:
-    """Сохранить метаданные шоу из Apple, не затирая уже скачанные поля ленты."""
+    """Сохранить метаданные шоу из Apple, не затирая уже скачанные поля ленты.
+
+    Один feedUrl Apple может отдать под разными collectionId: `ON CONFLICT(id)`
+    второй уникальный индекс не покрывает, поэтому дубль по feedUrl ловим
+    построчно и пропускаем — полка не должна падать из-за одного дубля.
+    """
     for show in shows:
-        conn.execute(
-            """
-            INSERT INTO podcast_shows(id, apple_id, title, author, cover_url, genres, feed_url)
-            VALUES(?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                apple_id = COALESCE(excluded.apple_id, podcast_shows.apple_id),
-                title = excluded.title,
-                author = COALESCE(excluded.author, podcast_shows.author),
-                cover_url = COALESCE(excluded.cover_url, podcast_shows.cover_url),
-                genres = COALESCE(excluded.genres, podcast_shows.genres),
-                feed_url = COALESCE(podcast_shows.feed_url, excluded.feed_url)
-            """,
-            (
-                show["id"],
-                show.get("apple_id"),
-                show["title"],
-                show.get("author"),
-                show.get("cover_url"),
-                json.dumps(show.get("genres") or [], ensure_ascii=False),
-                show.get("feed_url"),
-            ),
-        )
+        try:
+            conn.execute(
+                """
+                INSERT INTO podcast_shows(id, apple_id, title, author, cover_url, genres, feed_url)
+                VALUES(?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    apple_id = COALESCE(excluded.apple_id, podcast_shows.apple_id),
+                    title = excluded.title,
+                    author = COALESCE(excluded.author, podcast_shows.author),
+                    cover_url = COALESCE(excluded.cover_url, podcast_shows.cover_url),
+                    genres = COALESCE(excluded.genres, podcast_shows.genres),
+                    feed_url = COALESCE(podcast_shows.feed_url, excluded.feed_url)
+                """,
+                (
+                    show["id"],
+                    show.get("apple_id"),
+                    show["title"],
+                    show.get("author"),
+                    show.get("cover_url"),
+                    json.dumps(show.get("genres") or [], ensure_ascii=False),
+                    show.get("feed_url"),
+                ),
+            )
+        except sqlite3.IntegrityError:
+            logger.warning(
+                "подкаст %s не сохранился (дубль feed_url), пропускаю", show["id"]
+            )
 
 
 def _persist_apple_items(db_path: Path, items: list[dict]) -> list[dict]:
     shows = [item for item in (apple_show_item(raw) for raw in items) if item is not None]
-    if shows:
-        with connect(db_path) as conn:
-            upsert_shows(conn, shows)
-    return shows
+    if not shows:
+        return shows
+    with connect(db_path) as conn:
+        # Канонизация по feedUrl: если лента уже сохранена под другим id,
+        # ведём дубль на существующую строку, а не плодим фантомный id.
+        by_feed: dict[str, tuple[str, str | None]] = {}
+        for row in conn.execute(
+            "SELECT id, apple_id, feed_url FROM podcast_shows WHERE feed_url IS NOT NULL"
+        ):
+            by_feed[row["feed_url"]] = (row["id"], row["apple_id"])
+
+        deduped: list[dict] = []
+        seen_ids: set[str] = set()
+        seen_feeds: set[str] = set()
+        for show in shows:
+            feed_url = show.get("feed_url")
+            if feed_url and feed_url in by_feed:
+                existing_id, existing_apple_id = by_feed[feed_url]
+                show = {**show, "id": existing_id, "apple_id": existing_apple_id}
+            if show["id"] in seen_ids:
+                continue
+            if feed_url and feed_url in seen_feeds:
+                continue
+            seen_ids.add(show["id"])
+            if feed_url:
+                seen_feeds.add(feed_url)
+            deduped.append(show)
+        upsert_shows(conn, deduped)
+    return deduped
 
 
 def _show_card(row: sqlite3.Row | dict, *, is_favorite: bool = False) -> dict:
@@ -420,40 +458,77 @@ async def lookup_feed(db_path: Path, apple_id: str) -> tuple[dict, str | None]:
     return item, item.get("feed_url")
 
 
-def _genre_filter_matches(shows: list[dict], raw_results: list[dict], words: tuple[str, ...]) -> list[dict]:
-    """Оставить шоу, у которых в жанрах есть слово полки; если не угадали — все."""
+def _genre_filter_matches(
+    shows: list[dict],
+    raw_results: list[dict],
+    words: tuple[str, ...],
+    genre_ids: tuple[str, ...] = (),
+) -> list[dict]:
+    """Оставить шоу жанра полки (genreId ИЛИ слово в жанрах); не угадали — все.
+
+    Шоу дедуплицируются по id: одна полка может идти несколькими терминами, и
+    то же шоу способно всплыть в обоих. Соответствие шоу↔raw строится по id,
+    а не zip-ом: `_persist_apple_items` пропускает битые ответы, и zip тогда
+    съезжает.
+    """
+    wanted_ids = {str(genre_id) for genre_id in genre_ids}
+    raw_by_show: dict[str, dict] = {}
+    for raw in raw_results:
+        item = apple_show_item(raw)
+        if item is not None:
+            raw_by_show.setdefault(item["id"], raw)
+
+    deduped: list[dict] = []
+    seen: set[str] = set()
+    for show in shows:
+        if show["id"] not in seen:
+            seen.add(show["id"])
+            deduped.append(show)
+
     matched: list[dict] = []
-    for show, raw in zip(shows, raw_results):
+    for show in deduped:
+        raw = raw_by_show.get(show["id"], {})
+        raw_ids = {str(genre_id) for genre_id in raw.get("genreIds") or []}
         haystack = " ".join(
             [*show.get("genres", []), str(raw.get("primaryGenreName") or "")]
         ).casefold()
-        if any(word in haystack for word in words):
+        if (wanted_ids & raw_ids) or any(word in haystack for word in words):
             matched.append(show)
-    return matched or shows
+    return matched or deduped
 
 
-async def genre_shelf(db_path: Path, key: str, title: str, query: str, words: tuple[str, ...]) -> dict:
-    limited = 16
-    cache_key = _cache_key("genre", key, limited)
-    payload = await _apple_json(
-        db_path,
-        cache_key,
-        APPLE_SEARCH_URL,
-        {
-            "term": query,
-            "media": "podcast",
-            "entity": "podcast",
-            "country": "ru",
-            "lang": "ru",
-            "limit": limited,
-        },
-        ttl=CACHE_TTL_GENRE,
-    )
-    results = payload.get("results")
-    if not isinstance(results, list):
-        raise PodcastError("Apple вернул жанровый поиск без results")
-    shows = _persist_apple_items(db_path, results)
-    filtered = _genre_filter_matches(shows, results, words)
+async def genre_shelf(
+    db_path: Path,
+    key: str,
+    title: str,
+    terms: tuple[str, ...],
+    genre_ids: tuple[str, ...] = (),
+    words: tuple[str, ...] = (),
+) -> dict:
+    limited = 50
+    raw_results: list[dict] = []
+    for term in terms:
+        cache_key = _cache_key("genre", key, term.casefold(), limited)
+        payload = await _apple_json(
+            db_path,
+            cache_key,
+            APPLE_SEARCH_URL,
+            {
+                "term": term,
+                "media": "podcast",
+                "entity": "podcast",
+                "country": "ru",
+                "lang": "ru",
+                "limit": limited,
+            },
+            ttl=CACHE_TTL_GENRE,
+        )
+        results = payload.get("results")
+        if not isinstance(results, list):
+            raise PodcastError("Apple вернул жанровый поиск без results")
+        raw_results.extend(results)
+    shows = _persist_apple_items(db_path, raw_results)
+    filtered = _genre_filter_matches(shows, raw_results, words, genre_ids)
     return {"key": f"genre:{key}", "title": title, "shows": filtered[:12]}
 
 
@@ -473,9 +548,9 @@ async def home_shelves(db_path: Path, *, force: bool = False) -> dict:
         # Упавший чарт не должен прятать жанры (был баг: старый хост чартов
         # уехал на 301, и падала вся главная подкастов).
         logger.warning("полка «Топ России» не собралась: %s", exc)
-    for key, title, query, words in GENRE_SHELVES:
+    for key, title, terms, genre_ids, words in GENRE_SHELVES:
         try:
-            shelves.append(await genre_shelf(db_path, key, title, query, words))
+            shelves.append(await genre_shelf(db_path, key, title, terms, genre_ids, words))
         except PodcastError as exc:
             # Одна упавшая жанровая полка не должна прятать остальные.
             logger.warning("жанровая полка %s не собралась: %s", key, exc)

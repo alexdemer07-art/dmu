@@ -80,6 +80,32 @@ def test_upsert_shows_keeps_feed_fields_and_updates_metadata(tmp_path):
     assert row["description"] == "Описание"
 
 
+def test_persist_apple_items_canonicalizes_duplicate_feed_url(tmp_path):
+    """Один feedUrl под разными collectionId не должен ронять сохранение."""
+    db = tmp_path / "dmu.db"
+    init_db(db)
+    first = {**SEARCH_RAW, "collectionId": 501}
+    duplicate = {**SEARCH_RAW, "collectionId": 502, "collectionName": "Переиздание"}
+    other = {**SEARCH_RAW, "collectionId": 503, "feedUrl": "https://example.test/other.xml"}
+
+    # Внутри одного батча дубль схлопывается в первое шоу.
+    shows = podcasts._persist_apple_items(db, [first, duplicate, other])
+    assert [show["id"] for show in shows] == ["pd_501", "pd_503"]
+
+    # Между батчами дубль ведётся на уже сохранённый id.
+    again = podcasts._persist_apple_items(db, [duplicate])
+    assert [show["id"] for show in again] == ["pd_501"]
+
+    with connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM podcast_shows").fetchone()[0] == 2
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM podcast_shows WHERE id = 'pd_502'"
+            ).fetchone()[0]
+            == 0
+        )
+
+
 def _fake_fetch_factory(calls: list):
     async def fake_fetch(url: str, params: dict | None = None) -> dict:
         calls.append((url, params))
@@ -88,8 +114,8 @@ def _fake_fetch_factory(calls: list):
         term = (params or {}).get("term", "")
         if term == "тестовый подкаст":
             return {"results": [SEARCH_RAW]}
-        for key, title, query, words in podcasts.GENRE_SHELVES:
-            if term == query:
+        for key, title, queries, genre_ids, words in podcasts.GENRE_SHELVES:
+            if term in queries:
                 raw = {
                     **SEARCH_RAW,
                     "collectionId": 300 + len(key),
@@ -187,12 +213,13 @@ async def test_home_shelves_builds_top_and_genres_and_caches(tmp_path, monkeypat
     assert keys[0] == "top_ru"
     assert keys == ["top_ru", *[f"genre:{item[0]}" for item in podcasts.GENRE_SHELVES]]
     assert result["shelves"][0]["shows"][0]["id"] == "pd_222"
-    assert len(calls) == 1 + len(podcasts.GENRE_SHELVES)
+    expected_calls = 1 + sum(len(item[2]) for item in podcasts.GENRE_SHELVES)
+    assert len(calls) == expected_calls
 
     # Второй заход — только кэш.
     again = await podcasts.home_shelves(db)
     assert len(again["shelves"]) == len(result["shelves"])
-    assert len(calls) == 1 + len(podcasts.GENRE_SHELVES)
+    assert len(calls) == expected_calls
 
 
 @pytest.mark.anyio
@@ -205,9 +232,56 @@ async def test_genre_shelf_falls_back_when_genre_names_do_not_match(tmp_path, mo
         return {"results": [{**SEARCH_RAW, "genres": ["Спорт"], "primaryGenreName": "Спорт"}]}
 
     monkeypatch.setattr(podcasts, "_fetch_json", fake_fetch)
-    shelf = await podcasts.genre_shelf(db, "news", "Новости", "новости", ("новост",))
+    shelf = await podcasts.genre_shelf(db, "news", "Новости", ("новости",), (), ("новост",))
     assert shelf["key"] == "genre:news"
     assert len(shelf["shows"]) == 1
+
+
+@pytest.mark.anyio
+async def test_genre_shelf_merges_terms_dedupes_and_matches_by_genre_id(tmp_path, monkeypatch):
+    db = tmp_path / "dmu.db"
+    init_db(db)
+    monkeypatch.setattr(podcasts, "APPLE_MIN_INTERVAL_SECONDS", 0)
+
+    by_id_show = {
+        **SEARCH_RAW,
+        "collectionId": 401,
+        "feedUrl": "https://example.test/a.xml",
+        "genres": ["Что-то"],
+        "primaryGenreName": "Что-то",
+        "genreIds": ["1487", "26"],
+    }
+    by_word_show = {
+        **SEARCH_RAW,
+        "collectionId": 402,
+        "feedUrl": "https://example.test/b.xml",
+        "genres": ["История"],
+        "primaryGenreName": "История",
+        "genreIds": ["26"],
+    }
+    off_genre_show = {
+        **SEARCH_RAW,
+        "collectionId": 403,
+        "feedUrl": "https://example.test/c.xml",
+        "genres": ["Спорт"],
+        "primaryGenreName": "Спорт",
+        "genreIds": ["1545", "26"],
+    }
+
+    async def fake_fetch(url: str, params: dict | None = None) -> dict:
+        term = (params or {}).get("term", "")
+        if term == "история":
+            return {"results": [by_id_show, off_genre_show]}
+        if term == "historia":
+            return {"results": [by_id_show, by_word_show]}
+        return {"results": []}
+
+    monkeypatch.setattr(podcasts, "_fetch_json", fake_fetch)
+    shelf = await podcasts.genre_shelf(
+        db, "history", "История", ("история", "historia"), ("1487",), ("истор",)
+    )
+    # Матч по genreId (401) и по слову (402); дубль между терминами убран, спорт отсеян.
+    assert [show["id"] for show in shelf["shows"]] == ["pd_401", "pd_402"]
 
 
 @pytest.mark.anyio
@@ -690,8 +764,8 @@ async def test_home_shelves_survives_chart_failure(tmp_path, monkeypatch):
         if "marketingtools" in url:
             raise podcasts.PodcastError("Apple unavailable: HTTP 403")
         term = (params or {}).get("term", "")
-        for key, title, query, words in podcasts.GENRE_SHELVES:
-            if term == query:
+        for key, title, queries, genre_ids, words in podcasts.GENRE_SHELVES:
+            if term in queries:
                 return {
                     "results": [
                         {

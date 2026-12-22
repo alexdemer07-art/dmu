@@ -11,7 +11,7 @@
   `podcast_favorites`, `podcast_progress`); раньше v15 добавила
   `stats_daily`/`stats_monthly`. Фоновый `enrich_loop` наполняет per-track жанры,
   `podcast_refresh_loop` — ленты избранных подкастов.
-- Тесты репозитория: **868 pytest + 68 node** зелёные (`pwsh -File scripts/test.ps1`);
+- Тесты репозитория: **870 pytest + 68 node** зелёные (`pwsh -File scripts/test.ps1`);
   клиент: `:shared:test`, `:desktop:test`, сборки Android и Windows зелёные.
 - Клиент: **0.1.53-dmu** (Android code 67, desktop code 1053); раздел «Подкасты» на
   Android/Windows (каталог, избранное, дослушать, скорость 0.5–2.0×). Опубликованы
