@@ -144,6 +144,40 @@ def test_audio_enclosure_without_mime_is_kept_unless_video_extension() -> None:
     assert [ep.guid for ep in feed.episodes] == ["a"]
 
 
+def test_parse_feed_extracts_episode_number_from_itunes_or_title() -> None:
+    xml = """<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+      <channel><title>Т</title><language>ru</language>
+      <item><title>Про что-то важное</title><guid>a</guid>
+        <itunes:episode>12</itunes:episode>
+        <enclosure url="https://cdn.example.test/a.mp3" type="audio/mpeg"/></item>
+      <item><title>Выпуск 7 — про тест</title><guid>b</guid>
+        <enclosure url="https://cdn.example.test/b.mp3" type="audio/mpeg"/></item>
+      <item><title>Бонус без номера</title><guid>c</guid>
+        <itunes:episode>0</itunes:episode>
+        <enclosure url="https://cdn.example.test/c.mp3" type="audio/mpeg"/></item>
+      <item><title>#42 Ответы на вопросы</title><guid>d</guid>
+        <enclosure url="https://cdn.example.test/d.mp3" type="audio/mpeg"/></item>
+    </channel></rss>"""
+    feed = parse_feed(xml, show_id="pd_num")
+    assert [ep.episode_number for ep in feed.episodes] == [12, 7, None, 42]
+
+
+def test_parse_feed_handles_large_feed() -> None:
+    big_description = "я" * 12_000
+    items = "".join(
+        f"""<item><title>Выпуск {i}</title><guid>g{i}</guid>
+        <description>{big_description}</description>
+        <enclosure url="https://cdn.example.test/{i}.mp3" type="audio/mpeg"/></item>"""
+        for i in range(450)
+    )
+    xml = f"<rss><channel><title>Большой</title><language>ru</language>{items}</channel></rss>"
+    assert len(xml.encode("utf-8")) > 5 * 1024 * 1024
+    feed = parse_feed(xml, show_id="pd_big2")
+    assert len(feed.episodes) == 450
+    assert feed.episodes[0].title == "Выпуск 0"
+    assert len(feed.episodes[0].description or "") <= 4000
+
+
 def test_clean_text_handles_html_and_empty() -> None:
     assert clean_text("<p>Привет &amp;   пока</p>") == "Привет & пока"
     assert clean_text("   ") is None

@@ -40,7 +40,11 @@ CACHE_TTL_CHARTS = 6 * 3600
 CACHE_TTL_LOOKUP = 7 * 24 * 3600
 CACHE_TTL_GENRE = 6 * 3600
 FEED_STALE_SECONDS = 3600
-MAX_FEED_BYTES = 5 * 1024 * 1024
+# Ленты больших шоу (сотни выпусков с длинными описаниями) легко переваливают
+# за прежние 5 МБ; качаем потоково с жёстким потолком и разбираем без полного
+# дерева XML в памяти (см. podcast_rss.parse_feed).
+MAX_FEED_BYTES = 32 * 1024 * 1024
+MAX_EPISODES_PER_PAGE = 500
 MAX_FEED_REDIRECTS = 3
 FEED_TIMEOUT_SECONDS = 12.0
 
@@ -627,7 +631,11 @@ class FeedResult:
 
 
 async def _fetch_feed(url: str, etag: str | None, modified: str | None) -> FeedResult:
-    """Скачать RSS: https-only, ручные редиректы, лимит размера и ETag."""
+    """Скачать RSS: https-only, ручные редиректы, лимит размера и ETag.
+
+    Тело читается потоково и обрывается сразу за лимитом: большая лента не
+    успевает съесть память VPS целиком.
+    """
     headers = {"User-Agent": "DMU-Podcasts/1.0"}
     if etag:
         headers["If-None-Match"] = etag
@@ -638,28 +646,41 @@ async def _fetch_feed(url: str, etag: str | None, modified: str | None) -> FeedR
         await validate_public_https_url(current)
         try:
             async with _semaphore():
-                response = await _shared_client().get(current, headers=headers)
+                async with _shared_client().stream(
+                    "GET", current, headers=headers, follow_redirects=False
+                ) as response:
+                    if response.status_code in (301, 302, 303, 307, 308):
+                        location = response.headers.get("location")
+                        if not location:
+                            raise PodcastError("лента ответила редиректом без адреса")
+                        current = urljoin(current, location)
+                        continue
+                    if response.status_code == 304:
+                        return FeedResult(status=304)
+                    if response.status_code >= 400:
+                        raise PodcastError(
+                            f"лента ответила HTTP {response.status_code}"
+                        )
+                    declared = response.headers.get("content-length")
+                    if declared and declared.isdigit() and int(declared) > MAX_FEED_BYTES:
+                        raise PodcastError("лента слишком большая")
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > MAX_FEED_BYTES:
+                            raise PodcastError("лента слишком большая")
+                        chunks.append(chunk)
+                    return FeedResult(
+                        status=response.status_code,
+                        body=b"".join(chunks),
+                        etag=response.headers.get("etag"),
+                        last_modified=response.headers.get("last-modified"),
+                    )
+        except PodcastError:
+            raise
         except httpx.HTTPError as exc:
             raise PodcastError(f"лента недоступна: {type(exc).__name__}") from exc
-        if response.status_code in (301, 302, 303, 307, 308):
-            location = response.headers.get("location")
-            if not location:
-                raise PodcastError("лента ответила редиректом без адреса")
-            current = urljoin(current, location)
-            continue
-        if response.status_code == 304:
-            return FeedResult(status=304)
-        if response.status_code >= 400:
-            raise PodcastError(f"лента ответила HTTP {response.status_code}")
-        body = response.content
-        if len(body) > MAX_FEED_BYTES:
-            raise PodcastError("лента слишком большая")
-        return FeedResult(
-            status=response.status_code,
-            body=body,
-            etag=response.headers.get("etag"),
-            last_modified=response.headers.get("last-modified"),
-        )
     raise PodcastError("лента зациклила редиректы")
 
 
@@ -696,15 +717,16 @@ def _upsert_episodes(conn: sqlite3.Connection, show_id: str, feed) -> int:
             """
             INSERT INTO podcast_episodes(
                 id, show_id, guid, title, description, published_at,
-                duration, audio_url, mime, size, cover_url
+                duration, episode_number, audio_url, mime, size, cover_url
             )
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 guid = COALESCE(excluded.guid, podcast_episodes.guid),
                 title = excluded.title,
                 description = COALESCE(excluded.description, podcast_episodes.description),
                 published_at = COALESCE(excluded.published_at, podcast_episodes.published_at),
                 duration = COALESCE(excluded.duration, podcast_episodes.duration),
+                episode_number = COALESCE(excluded.episode_number, podcast_episodes.episode_number),
                 audio_url = excluded.audio_url,
                 mime = COALESCE(excluded.mime, podcast_episodes.mime),
                 size = COALESCE(excluded.size, podcast_episodes.size),
@@ -718,6 +740,7 @@ def _upsert_episodes(conn: sqlite3.Connection, show_id: str, feed) -> int:
                 episode.description,
                 episode.published_at,
                 episode.duration,
+                episode.episode_number,
                 episode.audio_url,
                 episode.mime,
                 episode.size,
@@ -869,6 +892,9 @@ def _episode_card(row: sqlite3.Row) -> dict:
         "published_at": row["published_at"],
         "duration": round(duration_ms / 1000) if duration_ms > 0 else None,
         "duration_ms": duration_ms,
+        "episode_number": (
+            row["episode_number"] if "episode_number" in keys else None
+        ),
         "position_ms": position_ms,
         "played": played,
         "in_progress": in_progress,
@@ -881,9 +907,20 @@ def _episode_card(row: sqlite3.Row) -> dict:
 
 
 async def show_detail(
-    db_path: Path, user_id: str, show_id: str, *, force: bool = False
+    db_path: Path,
+    user_id: str,
+    show_id: str,
+    *,
+    force: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> dict:
-    """Карточка шоу: обновляет ленту (если пора), отдаёт выпуски и прогресс."""
+    """Карточка шоу: обновляет ленту (если пора), отдаёт выпуски и прогресс.
+
+    `limit`/`offset` включают серверную пагинацию списка выпусков (свежие
+    сверху); без `limit` отдаются все выпуски, как раньше — старые клиенты
+    не ломаются.
+    """
     with connect(db_path) as conn:
         row = _show_row(conn, show_id)
     if row is None:
@@ -913,18 +950,30 @@ async def show_detail(
             "SELECT 1 FROM podcast_favorites WHERE user_id = ? AND show_id = ?",
             (user_id, show_id),
         ).fetchone() is not None
-        episode_rows = conn.execute(
-            """
+        episodes_total = conn.execute(
+            "SELECT COUNT(*) FROM podcast_episodes WHERE show_id = ?", (show_id,)
+        ).fetchone()[0]
+        safe_offset = max(0, int(offset))
+        page_sql = """
             SELECT e.*, p.position_ms, p.duration_ms AS progress_duration_ms
               FROM podcast_episodes e
               LEFT JOIN podcast_progress p
                 ON p.episode_id = e.id AND p.user_id = ?
              WHERE e.show_id = ?
              ORDER BY COALESCE(e.published_at, '') DESC, e.created_at DESC, e.id DESC
-            """,
-            (user_id, show_id),
-        ).fetchall()
+        """
+        if limit is None:
+            episode_rows = conn.execute(
+                page_sql, (user_id, show_id)
+            ).fetchall()
+        else:
+            safe_limit = max(1, min(int(limit), MAX_EPISODES_PER_PAGE))
+            episode_rows = conn.execute(
+                page_sql + " LIMIT ? OFFSET ?",
+                (user_id, show_id, safe_limit, safe_offset),
+            ).fetchall()
 
+    episodes = [_episode_card(item) for item in episode_rows]
     show = _show_card(row, is_favorite=favorite)
     show["language"] = row["language"]
     show["last_error"] = row["last_error"]
@@ -932,7 +981,9 @@ async def show_detail(
     return {
         "status": "ok",
         "show": show,
-        "episodes": [_episode_card(item) for item in episode_rows],
+        "episodes": episodes,
+        "episodes_total": int(episodes_total),
+        "has_more": safe_offset + len(episodes) < int(episodes_total),
         "refresh_error": refresh_error,
     }
 
@@ -1068,6 +1119,23 @@ def record_progress(
         "played": played,
         "in_progress": in_progress,
     }
+
+
+def dismiss_progress(conn: sqlite3.Connection, user_id: str, episode_id: str) -> bool:
+    """Убрать выпуск из «Дослушать»: удалить личную строку прогресса.
+
+    Возвращает True, если строка была и удалена; повторный вызов безопасен.
+    """
+    episode = conn.execute(
+        "SELECT 1 FROM podcast_episodes WHERE id = ?", (episode_id,)
+    ).fetchone()
+    if episode is None:
+        raise PodcastNotFound(episode_id)
+    cursor = conn.execute(
+        "DELETE FROM podcast_progress WHERE user_id = ? AND episode_id = ?",
+        (user_id, episode_id),
+    )
+    return cursor.rowcount > 0
 
 
 def continue_page(db_path: Path, user_id: str) -> dict:

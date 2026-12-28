@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import html
+import io
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -24,6 +25,10 @@ _SPACE_RE = re.compile(r"\s+")
 _CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
 _DURATION_RE = re.compile(r"^\s*(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:\.\d+)?\s*$")
 _SECONDS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
+# Номер выпуска в заголовке, если в ленте нет <itunes:episode>: «Выпуск 12», «Эпизод №7», «Episode 3», «#42».
+_TITLE_NUMBER_RE = re.compile(
+    r"(?iu)(?:\bвыпуск|\bэпизод|\bepisode|\bep\.?|#)\s*№?\s*(\d{1,4})\b"
+)
 
 # Теги языка, которые считаем «русским» (после lower() и отрезания региона).
 _RUSSIAN_LANGS = frozenset({"ru", "russian", "rus"})
@@ -46,6 +51,7 @@ class ParsedEpisode:
     mime: str | None
     size: int | None
     cover_url: str | None
+    episode_number: int | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +131,25 @@ def parse_duration(value: str | None) -> int | None:
     return None
 
 
+def parse_episode_number(explicit: str | None, title: str | None = None) -> int | None:
+    """Номер выпуска: `<itunes:episode>`, иначе число из заголовка («Выпуск 12»)."""
+    if explicit is not None:
+        raw = str(explicit).strip()
+        if raw:
+            try:
+                number = int(float(raw))
+            except ValueError:
+                number = 0
+            if number > 0:
+                return number
+    match = _TITLE_NUMBER_RE.search(title or "")
+    if match:
+        number = int(match.group(1))
+        if number > 0:
+            return number
+    return None
+
+
 def parse_pub_date(value: str | None) -> str | None:
     """RFC 2822 или ISO-дата → единый UTC ISO `YYYY-MM-DDTHH:MM:SSZ`."""
     if not value:
@@ -200,6 +225,7 @@ def _parse_episode(item: ET.Element, show_id: str, show_cover: str | None) -> Pa
     )
     published_at = parse_pub_date(_text(item, "pubdate", "published", "updated"))
     duration = parse_duration(_text(item, "duration"))
+    episode_number = parse_episode_number(_text(item, "episode"), title)
 
     size_raw = (enclosure.get("length") or "").strip()
     size = int(size_raw) if size_raw.isdigit() else None
@@ -222,54 +248,105 @@ def _parse_episode(item: ET.Element, show_id: str, show_cover: str | None) -> Pa
         mime=mime,
         size=size,
         cover_url=cover_url,
+        episode_number=episode_number,
     )
 
 
+def _elem_text(elem: ET.Element) -> str | None:
+    value = (elem.text or "").strip()
+    return value or None
+
+
 def parse_feed(xml_bytes: bytes | str, show_id: str = "show") -> ParsedFeed:
-    """RSS-лента → `ParsedFeed`. Битый XML или отсутствие `channel` — ошибка."""
+    """RSS-лента → `ParsedFeed`. Битый XML или отсутствие `channel` — ошибка.
+
+    Разбор потоковый (`iterparse`): большие ленты вроде 500 выпусков с длинными
+    описаниями не собирают всё дерево XML в памяти — элементы выпусков
+    очищаются сразу после чтения.
+    """
     if isinstance(xml_bytes, str):
         payload = xml_bytes.encode("utf-8")
     else:
         payload = xml_bytes or b""
     if not payload.strip():
         raise PodcastRssError("пустая лента")
+
+    unset = object()
+    raw_title: object = unset
+    raw_author: object = unset
+    raw_description: object = unset
+    raw_language: object = unset
+    raw_link: object = unset
+    cover_url: str | None = None
+    cover_seen = False
+    episodes: list[ParsedEpisode] = []
+    seen: set[str] = set()
+    seen_channel = False
+    channel_depth = 0
+    depth = 0
+
     try:
-        root = ET.fromstring(payload)
+        for event, elem in ET.iterparse(io.BytesIO(payload), events=("start", "end")):
+            tag = _local(elem.tag)
+            if event == "start":
+                depth += 1
+                if not seen_channel and tag == "channel":
+                    seen_channel = True
+                    channel_depth = depth
+                continue
+
+            if seen_channel and channel_depth and depth == channel_depth + 1:
+                if tag == "item":
+                    if len(episodes) < MAX_EPISODES:
+                        parsed = _parse_episode(elem, show_id, None)
+                        if parsed is not None and parsed.id not in seen:
+                            seen.add(parsed.id)
+                            episodes.append(parsed)
+                elif tag == "title" and raw_title is unset:
+                    raw_title = _elem_text(elem)
+                elif tag in ("author", "managingeditor") and raw_author is unset:
+                    raw_author = _elem_text(elem)
+                elif tag in ("description", "summary", "subtitle") and raw_description is unset:
+                    raw_description = _elem_text(elem)
+                elif tag == "language" and raw_language is unset:
+                    raw_language = _elem_text(elem)
+                elif tag == "link" and raw_link is unset:
+                    raw_link = _elem_text(elem)
+                elif tag == "image" and not cover_seen:
+                    # RSS <image><url>…</url></image> или iTunes <itunes:image href="…"/>.
+                    cover_seen = True
+                    cover_url = (
+                        _text(elem, "url")
+                        or (elem.get("href") or "").strip()
+                        or None
+                    )
+                elem.clear()
+            elif seen_channel and channel_depth and depth == channel_depth:
+                elem.clear()
+                channel_depth = 0
+            depth -= 1
     except ET.ParseError as exc:
         raise PodcastRssError(f"битый XML: {exc}") from exc
 
-    channel = _child(root, "channel") if _local(root.tag) != "channel" else root
-    if channel is None:
+    if not seen_channel:
         raise PodcastRssError("в ленте нет channel")
 
-    title = clean_text(_text(channel, "title"), limit=500) or "Без названия"
-    author = clean_text(_text(channel, "author", "managingeditor"), limit=300)
-    description = clean_text(_text(channel, "description", "summary", "subtitle"))
-    language = _text(channel, "language")
+    title = clean_text(
+        raw_title if raw_title is not unset else None, limit=500
+    ) or "Без названия"
+    author = clean_text(
+        raw_author if raw_author is not unset else None, limit=300
+    )
+    description = clean_text(
+        raw_description if raw_description is not unset else None
+    )
+    language = raw_language if raw_language is not unset else None
+    link = raw_link if raw_link is not unset else None
 
-    image_node = _child(channel, "image")
-    cover_url = None
-    if image_node is not None:
-        # RSS <image><url>…</url></image> или iTunes <itunes:image href="…"/>.
-        cover_url = (
-            _text(image_node, "url")
-            or (image_node.get("href") or "").strip()
-            or None
-        )
-    link = _text(channel, "link")
-
-    episodes: list[ParsedEpisode] = []
-    seen: set[str] = set()
-    for item in list(channel):
-        if _local(item.tag) != "item":
-            continue
-        parsed = _parse_episode(item, show_id, cover_url)
-        if parsed is None or parsed.id in seen:
-            continue
-        seen.add(parsed.id)
-        episodes.append(parsed)
-        if len(episodes) >= MAX_EPISODES:
-            break
+    if cover_url:
+        episodes = [
+            replace(ep, cover_url=ep.cover_url or cover_url) for ep in episodes
+        ]
 
     return ParsedFeed(
         title=title,

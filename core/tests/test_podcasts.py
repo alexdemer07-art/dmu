@@ -718,6 +718,118 @@ async def test_continue_page_only_in_progress_newest_first_and_isolated(tmp_path
 
 
 @pytest.mark.anyio
+async def test_show_detail_paginates_episodes_and_returns_numbers(tmp_path, monkeypatch):
+    db = tmp_path / "dmu.db"
+    init_db(db)
+    await _seed_show_with_episodes(db, monkeypatch)
+
+    full = await podcasts.show_detail(db, "u1", "pd_111")
+    assert full["episodes_total"] == 2
+    assert full["has_more"] is False
+    assert [ep["episode_number"] for ep in full["episodes"]] == [3, 1]
+
+    first = await podcasts.show_detail(db, "u1", "pd_111", limit=1, offset=0)
+    assert [ep["title"] for ep in first["episodes"]] == ["Выпуск 3 — Москва"]
+    assert first["episodes"][0]["episode_number"] == 3
+    assert first["episodes_total"] == 2
+    assert first["has_more"] is True
+
+    second = await podcasts.show_detail(db, "u1", "pd_111", limit=1, offset=1)
+    assert [ep["title"] for ep in second["episodes"]] == ["Выпуск 1 — Начало"]
+    assert second["has_more"] is False
+
+    beyond = await podcasts.show_detail(db, "u1", "pd_111", limit=10, offset=5)
+    assert beyond["episodes"] == []
+    assert beyond["has_more"] is False
+
+
+@pytest.mark.anyio
+async def test_dismiss_progress_removes_only_own_episode(tmp_path, monkeypatch):
+    db = tmp_path / "dmu.db"
+    init_db(db)
+    with connect(db) as conn:
+        conn.execute(
+            "INSERT INTO users(id, username, display_name) VALUES('u1', 'user1', 'U1')"
+        )
+        conn.execute(
+            "INSERT INTO users(id, username, display_name) VALUES('u2', 'user2', 'U2')"
+        )
+    await _seed_show_with_episodes(db, monkeypatch)
+    first, second = (await podcasts.show_detail(db, "u1", "pd_111"))["episodes"]
+
+    with connect(db) as conn:
+        podcasts.record_progress(conn, "u1", first["id"], 10000, 100000)
+        podcasts.record_progress(conn, "u1", second["id"], 20000, 100000)
+        podcasts.record_progress(conn, "u2", first["id"], 30000, 100000)
+
+        assert podcasts.dismiss_progress(conn, "u1", first["id"]) is True
+        assert podcasts.dismiss_progress(conn, "u1", first["id"]) is False
+        with pytest.raises(podcasts.PodcastNotFound):
+            podcasts.dismiss_progress(conn, "u1", "pe_missing")
+
+    assert [ep["id"] for ep in podcasts.continue_page(db, "u1")["episodes"]] == [second["id"]]
+    # Чужой прогресс не тронут.
+    assert [ep["id"] for ep in podcasts.continue_page(db, "u2")["episodes"]] == [first["id"]]
+
+
+@pytest.mark.anyio
+async def test_fetch_feed_streams_feed_larger_than_old_limit(monkeypatch):
+    monkeypatch.setattr(podcasts, "is_public_host", lambda host: _async_true())
+    body = b"<rss><channel>" + b"x" * (6 * 1024 * 1024) + b"</channel></rss>"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body, headers={"etag": '"big"'})
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), follow_redirects=False
+    )
+    monkeypatch.setattr(podcasts, "_shared_client", lambda: client)
+    try:
+        result = await podcasts._fetch_feed("https://example.test/rss.xml", None, None)
+        assert result.status == 200
+        assert len(result.body or b"") == len(body)
+        assert result.etag == '"big"'
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_fetch_feed_rejects_declared_and_streamed_oversize(monkeypatch):
+    monkeypatch.setattr(podcasts, "is_public_host", lambda host: _async_true())
+    monkeypatch.setattr(podcasts, "MAX_FEED_BYTES", 1024)
+
+    def declared(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=b"",
+            headers={"content-length": "2048"},
+        )
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(declared), follow_redirects=False
+    )
+    monkeypatch.setattr(podcasts, "_shared_client", lambda: client)
+    try:
+        with pytest.raises(podcasts.PodcastError, match="слишком большая"):
+            await podcasts._fetch_feed("https://example.test/rss.xml", None, None)
+    finally:
+        await client.aclose()
+
+    def streamed(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"x" * 2048)
+
+    client2 = httpx.AsyncClient(
+        transport=httpx.MockTransport(streamed), follow_redirects=False
+    )
+    monkeypatch.setattr(podcasts, "_shared_client", lambda: client2)
+    try:
+        with pytest.raises(podcasts.PodcastError, match="слишком большая"):
+            await podcasts._fetch_feed("https://example.test/rss.xml", None, None)
+    finally:
+        await client2.aclose()
+
+
+@pytest.mark.anyio
 async def test_fetch_json_follows_apple_redirect_and_reports_status(monkeypatch):
     """Регрессия: старый хост чартов уехал на 301, а общий клиент ходит без
     редиректов — главная подкастов падала с «Apple unavailable: HTTPStatusError»."""

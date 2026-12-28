@@ -462,7 +462,14 @@ async def test_refresh_liked_albums_skips_cooled_artist(db, monkeypatch):
 
 async def test_home_endpoint_shape_and_persist(client, db, monkeypatch):
     seed_like(db, 555, 27, "Daft Punk", "Liked Song")
-    monkeypatch.setattr(catalog, "deezer", fake_deezer(await _routes_for_rotation()))
+    routes = await _routes_for_rotation()
+    # Ручка /api/home берёт реальную дату, а не NOW: ставим свежий релиз
+    # относительно сегодняшнего дня, чтобы тест не протухал со временем.
+    today = datetime.now(UTC).astimezone(charts.MSK).date()
+    routes["/artist/27/albums"]["data"][0]["release_date"] = (
+        today - timedelta(days=1)
+    ).isoformat()
+    monkeypatch.setattr(catalog, "deezer", fake_deezer(routes))
     body = client.get("/api/home", params=auth()).json()
     assert body["status"] == "ok"
     assert body["shelves"][0]["key"] == "new_releases"

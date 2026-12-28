@@ -123,6 +123,23 @@ async def podcast_progress(
         return _error(str(exc))
 
 
+@router.delete("/podcasts/progress/{episode_id}")
+async def podcast_dismiss_progress(
+    request: Request,
+    episode_id: str,
+    user: Principal = Depends(current_user),
+) -> object:
+    """Убрать выпуск из «Дослушать»: сбросить личный прогресс выпуска."""
+    try:
+        with connect(request.app.state.settings.db_path) as conn:
+            removed = podcasts.dismiss_progress(conn, user.user_id, episode_id)
+    except podcasts.PodcastNotFound:
+        raise SubsonicError(70, "Выпуск не найден") from None
+    except podcasts.PodcastError as exc:
+        return _error(str(exc))
+    return {"status": "ok", "episode_id": episode_id, "removed": removed}
+
+
 @router.get("/podcasts/episodes/{episode_id}/stream")
 async def podcast_stream(
     request: Request,
@@ -225,11 +242,18 @@ async def podcast_show(
     request: Request,
     show_id: str,
     force: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
     user: Principal = Depends(current_user),
 ) -> object:
     try:
         return await podcasts.show_detail(
-            request.app.state.settings.db_path, user.user_id, show_id, force=force
+            request.app.state.settings.db_path,
+            user.user_id,
+            show_id,
+            force=force,
+            limit=limit,
+            offset=offset,
         )
     except podcasts.PodcastNotFound:
         raise SubsonicError(70, "Подкаст не найден") from None

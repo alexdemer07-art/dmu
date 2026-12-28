@@ -346,6 +346,60 @@ def test_podcast_progress_and_continue_routes(tmp_path, secret_key, monkeypatch)
         assert conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 0
 
 
+def test_podcast_show_pagination_and_dismiss_progress_routes(
+    tmp_path, secret_key, monkeypatch
+):
+    client, settings = make_client(tmp_path, secret_key)
+    _insert_show(settings)
+
+    async def fake_fetch(url: str, etag: str | None, modified: str | None):
+        return podcasts.FeedResult(
+            status=200, body=(FIXTURES / "russian_feed.xml").read_bytes()
+        )
+
+    monkeypatch.setattr(podcasts, "_fetch_feed", fake_fetch)
+    page = client.get(
+        "/api/podcasts/pd_111", params={**AUTH, "limit": "1", "offset": "0"}
+    ).json()
+    assert page["status"] == "ok"
+    assert page["episodes_total"] == 2
+    assert page["has_more"] is True
+    assert [ep["title"] for ep in page["episodes"]] == ["Выпуск 3 — Москва"]
+    assert page["episodes"][0]["episode_number"] == 3
+
+    episode = page["episodes"][0]
+    client.post(
+        "/api/podcasts/progress",
+        params=AUTH,
+        json={"episode_id": episode["id"], "position_ms": 50000, "duration_ms": 100000},
+    )
+    assert len(client.get("/api/podcasts/continue", params=AUTH).json()["episodes"]) == 1
+
+    unauth = client.delete(f"/api/podcasts/progress/{episode['id']}")
+    assert unauth.json()["subsonic-response"]["status"] == "failed"
+
+    # Cookie-сессия без CSRF не может удалить прогресс.
+    login = client.post(
+        "/api/auth/login", json={"username": OWNER, "password": PASSWORD}
+    )
+    assert login.status_code == 200, login.text
+    no_csrf = client.delete(f"/api/podcasts/progress/{episode['id']}")
+    assert no_csrf.status_code == 403
+    ok = client.delete(
+        f"/api/podcasts/progress/{episode['id']}",
+        headers={"X-DMU-CSRF": "1"},
+    )
+    assert ok.status_code == 200
+    assert ok.json() == {"status": "ok", "episode_id": episode["id"], "removed": True}
+    assert client.get("/api/podcasts/continue", params=AUTH).json()["episodes"] == []
+
+    client.post("/api/auth/logout", headers={"X-DMU-CSRF": "1"})
+    again = client.delete(f"/api/podcasts/progress/{episode['id']}", params=AUTH)
+    assert again.json()["removed"] is False
+    missing = client.delete("/api/podcasts/progress/pe_missing", params=AUTH)
+    assert missing.json()["subsonic-response"]["error"]["code"] == 70
+
+
 class _FakeUpstream:
     def __init__(self, chunks=(), *, status_code=200, headers=None):
         self.status_code = status_code

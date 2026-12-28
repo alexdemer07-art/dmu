@@ -56,7 +56,7 @@ def migrated_db(tmp_path) -> Path:
 def test_v15_to_v16_adds_podcast_tables(migrated_db):
     with connect(migrated_db) as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert version == SCHEMA_VERSION == 16
+        assert version == SCHEMA_VERSION >= 16
         for table in PODCAST_TABLES:
             assert conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)

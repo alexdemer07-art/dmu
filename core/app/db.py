@@ -448,13 +448,14 @@ _PODCAST_TABLE_STATEMENTS = (
         guid         TEXT,
         title        TEXT NOT NULL,
         description  TEXT,
-        published_at TEXT,
-        duration     INTEGER,
-        audio_url    TEXT NOT NULL,
-        mime         TEXT,
-        size         INTEGER,
-        cover_url    TEXT,
-        created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+        published_at   TEXT,
+        duration       INTEGER,
+        audio_url      TEXT NOT NULL,
+        mime           TEXT,
+        size           INTEGER,
+        cover_url      TEXT,
+        created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+        episode_number INTEGER,
         UNIQUE(show_id, guid)
     )
     """,
@@ -488,7 +489,7 @@ _PODCAST_TABLES = "".join(
 
 SCHEMA = SCHEMA + "\n" + _PODCAST_TABLES
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 # Таблицы, которые получили `user_id` в миграции v3→v4.
 _USER_ID_TABLES = ("plays", "playlists", "devices", "jobs", "peers")
@@ -1541,6 +1542,9 @@ MIGRATIONS: dict[int, list[MigrationStep]] = {
     # v15 → v16: подкасты — отдельные таблицы шоу, выпусков, избранного и прогресса.
     # Только новые таблицы/индексы, данные пользователей не трогаем.
     16: list(_PODCAST_TABLE_STATEMENTS),
+    # v16 → v17: номер выпуска (`itunes:episode` / из заголовка) для списка шоу.
+    # Только новая nullable-колонка, существующие выпуски и прогресс не трогаем.
+    17: ["ALTER TABLE podcast_episodes ADD COLUMN episode_number INTEGER"],
 }
 
 
