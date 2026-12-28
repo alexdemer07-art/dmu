@@ -120,6 +120,7 @@
   "playerPlayingFrom": "Playing from:",
   "playerAutoplay": "Autoplay",
   "playerAutoplayDesc": "Continues with similar tracks when the queue ends",
+  "playerPlaybackError": "Couldn't play track",
   "playerDragReorder": "Drag",
   "playerSoundEqualizer": "Sound / Equalizer",
   "playerSleepTimerOn": "Sleep timer • on",
@@ -451,5 +452,7 @@
   "podcastsSpeed": "Speed",
   "podcastsPlaybackError": "Failed to play episode",
   "podcastsTabFavorites": "Favorites",
-  "podcastsTabContinue": "Continue"
+  "podcastsTabContinue": "Continue",
+  "podcastsLoadMore": "Load more",
+  "podcastsRemoveFromContinue": "Remove"
 }

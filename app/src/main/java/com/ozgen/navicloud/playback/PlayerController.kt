@@ -190,6 +190,7 @@ class Media3PlayerController @Inject constructor(
             val mediaController = MediaController.Builder(context, token).buildAsync().await()
             mediaController.addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) {
+                    if (player.playbackState == Player.STATE_READY) _playbackError.value = null
                     syncState(player)
                     maybeContinueEndless(player)
                     if (events.containsAny(
@@ -247,15 +248,18 @@ class Media3PlayerController @Inject constructor(
                 }
 
                 // Direct CDN is unreachable (mobile network / CDN block): retry
-                // remote items through the server proxy once, then remember the
-                // mode so next tracks don't wait for a timeout again.
+                // only the current track through the server proxy once. Never walk
+                // or rewrite the whole queue here: a huge queue used to turn one
+                // network error into thousands of media-item transitions.
                 override fun onPlayerError(error: PlaybackException) {
                     val c = _controller.value ?: return
-                    val current = c.currentMediaItem
-                    val currentUri = current?.localConfiguration?.uri?.toString().orEmpty()
-                    val podcast = isPodcastContext() || isPodcastId(current?.mediaId)
-                    if (podcast && current != null) {
-                        if (currentUri.startsWith("http") && !isProxiedStreamUrl(currentUri)) {
+                    val current = c.currentMediaItem ?: return
+                    val currentUri = current.localConfiguration?.uri?.toString().orEmpty()
+                    val podcast = isPodcastContext() || isPodcastId(current.mediaId)
+                    val isNetworkError = error.errorCode in 2000..2999
+                    val canRetryProxy = currentUri.startsWith("http") && !isProxiedStreamUrl(currentUri)
+                    if (podcast) {
+                        if (canRetryProxy) {
                             val pos = c.currentPosition.coerceAtLeast(0L)
                             val idx = c.currentMediaItemIndex
                             c.replaceMediaItem(
@@ -273,43 +277,47 @@ class Media3PlayerController @Inject constructor(
                         c.pause()
                         return
                     }
-                    if (current != null &&
-                        currentUri.startsWith("http") &&
-                        !isProxiedStreamUrl(currentUri)
+                    when (
+                        playbackErrorAction(
+                            isNetworkError = isNetworkError,
+                            canRetryProxy = canRetryProxy,
+                            consecutiveErrors = errorStreak,
+                            queueSize = c.mediaItemCount,
+                        )
                     ) {
-                        // Сетевые/IO-ошибки прямого CDN — запоминаем режим прокси,
-                        // чтобы следующие треки не ждали таймаут снова.
-                        if (error.errorCode in 2000..2999) {
-                            scope.launch { settings.setStreamProxyFallback(true) }
+                        PlaybackErrorAction.RETRY_VIA_PROXY -> {
+                            if (isNetworkError) scope.launch { settings.setStreamProxyFallback(true) }
+                            val pos = c.currentPosition.coerceAtLeast(0L)
+                            val idx = c.currentMediaItemIndex
+                            c.replaceMediaItem(
+                                idx,
+                                current.buildUpon()
+                                    .setUri(withProxyStreamFlag(currentUri).toUri())
+                                    .build(),
+                            )
+                            c.seekTo(idx, pos)
+                            c.prepare()
+                            c.play()
                         }
-                        for (i in 0 until c.mediaItemCount) {
-                            val item = c.getMediaItemAt(i)
-                            val uri = item.localConfiguration?.uri?.toString() ?: continue
-                            if (uri.startsWith("http") && !isProxiedStreamUrl(uri)) {
-                                c.replaceMediaItem(
-                                    i,
-                                    item.buildUpon()
-                                        .setUri(withProxyStreamFlag(uri).toUri())
-                                        .build(),
-                                )
+                        PlaybackErrorAction.PAUSE -> {
+                            errorStreak = 0
+                            _playbackError.value = com.ozgen.navicloud.i18n.I18n.strings.playerPlaybackError
+                            c.pause()
+                        }
+                        PlaybackErrorAction.SKIP_NEXT -> {
+                            val next = c.currentMediaItemIndex + 1
+                            if (next >= c.mediaItemCount) {
+                                errorStreak = 0
+                                _playbackError.value = com.ozgen.navicloud.i18n.I18n.strings.playerPlaybackError
+                                c.pause()
+                            } else {
+                                errorStreak++
+                                c.seekTo(next, 0L)
+                                c.prepare()
+                                c.play()
                             }
                         }
-                        c.prepare()
-                        c.play()
-                        return
                     }
-                    // A broken source must not kill the wave: skip to the next item.
-                    // The streak is capped by queue size so a queue of bad tracks stops instead of looping.
-                    val count = c.mediaItemCount
-                    if (count <= 1) return
-                    if (errorStreak + 1 >= count) {
-                        errorStreak = 0
-                        return
-                    }
-                    errorStreak++
-                    c.seekTo((c.currentMediaItemIndex + 1) % count, 0L)
-                    c.prepare()
-                    c.play()
                 }
             })
             _controller.value = mediaController
@@ -375,7 +383,15 @@ class Media3PlayerController @Inject constructor(
         if (c.mediaItemCount == 0) return
         val songs = (0 until c.mediaItemCount).map { i -> c.getMediaItemAt(i).toSong() }
         if (songs.any { isPodcastId(it.id) }) return
-        queueCore.persist(songs, c.currentMediaItemIndex, c.currentPosition, _contextLabel.value)
+        queueCore.persist(
+            songs,
+            c.currentMediaItemIndex,
+            c.currentPosition,
+            _contextLabel.value,
+            playbackContext,
+            _endless.value,
+            c.shuffleModeEnabled,
+        )
     }
 
     private suspend fun restorePersistedQueue(c: MediaController) {
@@ -384,6 +400,10 @@ class Media3PlayerController @Inject constructor(
             val saved = queueCore.restore() ?: return
             val items = saved.songs.map { it.toItem() }
             _contextLabel.value = saved.contextLabel
+            playbackContext = saved.context
+            _currentContext.value = saved.context
+            _endless.value = saved.endless
+            c.shuffleModeEnabled = saved.shuffle
             c.setMediaItems(items, saved.index.coerceIn(0, items.size - 1), saved.positionMs)
             c.prepare()
             // Bilinçli: otomatik ÇALMAZ — kaldığın yerden hazır bekler
@@ -520,7 +540,17 @@ class Media3PlayerController @Inject constructor(
     }
 
     override fun togglePlayPause() {
-        _controller.value?.run { if (isPlaying) pause() else play() }
+        _controller.value?.run {
+            if (isPlaying) {
+                pause()
+            } else {
+                if (_playbackError.value != null) {
+                    _playbackError.value = null
+                    prepare()
+                }
+                play()
+            }
+        }
     }
 
     override fun seekTo(positionMs: Long) {
@@ -695,9 +725,11 @@ class Media3PlayerController @Inject constructor(
                     val wasEnded = c.playbackState == Player.STATE_ENDED
                     val firstNew = c.mediaItemCount
                     c.addMediaItems(items)
+                    val drop = queuePrefixToDrop(c.mediaItemCount, c.currentMediaItemIndex)
+                    if (drop > 0) c.removeMediaItems(0, drop)
                     if (wasEnded) {
                         // Track ended while the refill was in flight: resume on the new chunk.
-                        c.seekTo(firstNew, 0L)
+                        c.seekTo((firstNew - drop).coerceAtLeast(0), 0L)
                         c.play()
                     }
                     warmAhead()
@@ -760,9 +792,11 @@ class Media3PlayerController @Inject constructor(
             val wasEnded = c.playbackState == Player.STATE_ENDED
             val firstNew = c.mediaItemCount
             c.addMediaItems(items)
+            val drop = queuePrefixToDrop(c.mediaItemCount, c.currentMediaItemIndex)
+            if (drop > 0) c.removeMediaItems(0, drop)
             if (wasEnded) {
                 // Кусок досчитался, пока трек уже доиграл: продолжаем с нового.
-                c.seekTo(firstNew, 0L)
+                c.seekTo((firstNew - drop).coerceAtLeast(0), 0L)
                 c.play()
             }
             warmAhead()

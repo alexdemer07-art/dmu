@@ -48,6 +48,7 @@ data class PodcastEpisodeDto(
     @SerialName("published_at") val publishedAt: String? = null,
     val duration: Int? = null,
     @SerialName("duration_ms") val durationMs: Long = 0L,
+    @SerialName("episode_number") val episodeNumber: Int? = null,
     @SerialName("position_ms") val positionMs: Long = 0L,
     val played: Boolean = false,
     @SerialName("in_progress") val inProgress: Boolean = false,
@@ -62,6 +63,8 @@ data class PodcastShowResponse(
     val error: String? = null,
     val show: PodcastShowDto = PodcastShowDto(),
     val episodes: List<PodcastEpisodeDto> = emptyList(),
+    @SerialName("episodes_total") val episodesTotal: Int = 0,
+    @SerialName("has_more") val hasMore: Boolean = false,
     @SerialName("refresh_error") val refreshError: String? = null,
 )
 

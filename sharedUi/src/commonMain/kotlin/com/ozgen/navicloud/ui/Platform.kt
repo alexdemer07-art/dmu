@@ -14,7 +14,6 @@ import com.ozgen.navicloud.data.OfflineModeSource
 import com.ozgen.navicloud.data.RecentSearchesStore
 import com.ozgen.navicloud.data.ServerSource
 import com.ozgen.navicloud.playback.PlayerController
-import com.ozgen.navicloud.playback.QueueSyncManager
 
 /**
  * Paylaşılan UI'ın bağımlılık kabı — Hilt yerine hafif kompozisyon yerel'i.
@@ -29,8 +28,6 @@ class AppContainer(
     val recents: RecentSearchesStore,
     /** Ses/EQ efektleri. Desteklemeyen platform default NoOp bırakır. */
     val audioEffects: AudioEffectsController = NoOpAudioEffectsController(),
-    /** Cihazlar arası kuyruk senkronu. Sağlanmayan platform null bırakır → sessiz devre dışı. */
-    val queueSync: QueueSyncManager? = null,
     /** Uzaktan kumanda (cihaz seçici). null = özellik gizli. [player] bu durumda ActivePlayerController olmalı. */
     val remoteControl: com.ozgen.navicloud.remote.RemoteControlManager? = null,
     /** Seçili uygulama dili (SYSTEM/TR/EN). Kök bunu LocalStrings'e çevirir. */

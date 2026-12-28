@@ -28,6 +28,31 @@ fun shouldRetryWaveFetch(songsEmpty: Boolean, attempt: Int): Boolean =
 /** Дизлайк включён (а не снят) → сразу переходим к следующему треку. */
 fun shouldSkipAfterDislike(nowDisliked: Boolean): Boolean = nowDisliked
 
+/** Сколько подряд битых треков ещё пробуем пропустить, прежде чем остановиться. */
+const val MAX_CONSECUTIVE_PLAYBACK_ERRORS = 3
+
+enum class PlaybackErrorAction { RETRY_VIA_PROXY, PAUSE, SKIP_NEXT }
+
+/**
+ * Что делать при ошибке воспроизведения:
+ * - прямой HTTP-стрим — один повтор того же трека через серверный proxy;
+ * - сетевая/IO-ошибка (код 2000..2999) — пауза, а не перебор всей очереди;
+ * - битый не-сетевой источник — пропуск следующего, но не больше
+ *   [MAX_CONSECUTIVE_PLAYBACK_ERRORS] подряд.
+ */
+fun playbackErrorAction(
+    isNetworkError: Boolean,
+    canRetryProxy: Boolean,
+    consecutiveErrors: Int,
+    queueSize: Int,
+): PlaybackErrorAction = when {
+    canRetryProxy -> PlaybackErrorAction.RETRY_VIA_PROXY
+    isNetworkError -> PlaybackErrorAction.PAUSE
+    queueSize <= 1 || consecutiveErrors >= MAX_CONSECUTIVE_PLAYBACK_ERRORS ->
+        PlaybackErrorAction.PAUSE
+    else -> PlaybackErrorAction.SKIP_NEXT
+}
+
 /** Вход во вкладку «Волна» с уже выбранной волной: открыть полноэкранный плеер. */
 fun shouldExpandPlayerOnWaveEntry(
     currentContext: PlaybackContext?,

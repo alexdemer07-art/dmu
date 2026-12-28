@@ -146,15 +146,6 @@ class PlaylistReadOnlyException(val playlistId: String) : Exception("Playlist sa
 /** Yerel görünüm sunucudan sapmış (index doğrulaması tutmadı) — force-refresh gerekir. */
 class PlaylistStaleException(val playlistId: String) : Exception("Playlist bayat: $playlistId")
 
-/** Sunucudan çekilen uzak kuyruk durumu (cihazlar arası devam için). */
-data class RemotePlayQueue(
-    val songs: List<Song>,
-    val currentId: String?,
-    val positionMs: Long,
-    val changed: String?,
-    val changedBy: String?,
-)
-
 /** Размер одного куска волны на сервере/клиенте (серверный максимум — 50). */
 const val WAVE_CHUNK_SIZE = 50
 /** Сервер режет `exclude` по последним 200 id; клиент делает то же до отправки. */
@@ -213,6 +204,7 @@ private fun PodcastEpisodeDto.toModel() = PodcastEpisode(
     publishedAt = publishedAt,
     duration = duration,
     durationMs = durationMs,
+    episodeNumber = episodeNumber,
     positionMs = positionMs,
     played = played,
     inProgress = inProgress,
@@ -382,13 +374,29 @@ class MusicRepository @Inject constructor(
         }
     }
 
-    suspend fun podcastShow(showId: String, force: Boolean = false): PodcastShowDetail =
-        cached("podcast:show:$showId", TTL_PODCAST, force) {
-            val response = servers.activeClient().dmu.podcastShow(showId, force)
+    suspend fun podcastShow(
+        showId: String,
+        force: Boolean = false,
+        limit: Int? = null,
+        offset: Int? = null,
+    ): PodcastShowDetail =
+        cached(
+            "podcast:show:$showId:${limit ?: "all"}:${offset ?: 0}",
+            TTL_PODCAST,
+            force,
+        ) {
+            val response = servers.activeClient().dmu.podcastShow(
+                showId,
+                force,
+                limit,
+                offset,
+            )
             if (response.status != "ok") podcastError(response.status, response.error)
             PodcastShowDetail(
                 show = response.show.toModel(),
                 episodes = response.episodes.map { it.toModel() },
+                episodesTotal = response.episodesTotal.takeIf { it > 0 } ?: response.episodes.size,
+                hasMore = response.hasMore,
                 refreshError = response.refreshError,
             )
         }
@@ -448,6 +456,13 @@ class MusicRepository @Inject constructor(
         durationMs: Long,
     ) {
         runCatching { postPodcastProgress(episodeId, positionMs, durationMs) }
+    }
+
+    /** Убрать выпуск из «Дослушать»: сервер удаляет личный прогресс. */
+    suspend fun dismissPodcastProgress(episodeId: String) {
+        val response = servers.activeClient().dmu.dismissPodcastProgress(episodeId)
+        if (response.status != "ok") podcastError(response.status, response.error)
+        invalidate("podcast:favorites", "podcast:continue", "podcast:show:")
     }
 
     suspend fun podcastStreamUrl(episodeId: String): String =
@@ -575,9 +590,6 @@ class MusicRepository @Inject constructor(
             )
         }
 
-    suspend fun randomSongs(size: Int = 50): List<Song> =
-        api().getRandomSongs(size).unwrap().randomSongs?.song.orEmpty().map { it.toModel() }
-
     suspend fun setStarred(starred: Boolean, songId: String? = null, albumId: String? = null, artistId: String? = null) {
         if (starred) api().star(songId, albumId, artistId).unwrap()
         else api().unstar(songId, albumId, artistId).unwrap()
@@ -679,27 +691,6 @@ class MusicRepository @Inject constructor(
             current = current.withoutPending(entry.id, entry.disliked)
         }
         if (current != state) saveDislikeState(current)
-    }
-
-    // --- Kuyruk senkronu (cihazlar arası) ---
-    // Tüm çağrılar sessiz fail: ağ/uç hatası çökmeye ya da görünür hataya yol açmaz.
-
-    suspend fun savePlayQueue(ids: List<String>, current: String?, positionMs: Long) {
-        runCatching { api().savePlayQueue(ids, current, positionMs).unwrap() }
-    }
-
-    /** Sunucudaki kuyruk yoksa/boşsa/hata varsa null. */
-    suspend fun getPlayQueue(): RemotePlayQueue? {
-        val r = runCatching { api().getPlayQueue().unwrap() }.getOrNull() ?: return null
-        val pq = r.playQueue ?: return null
-        if (pq.entry.isEmpty()) return null
-        return RemotePlayQueue(
-            songs = pq.entry.map { it.toModel() },
-            currentId = pq.current,
-            positionMs = pq.position ?: 0L,
-            changed = pq.changed,
-            changedBy = pq.changedBy,
-        )
     }
 
     // --- Playlist mutasyonları ---

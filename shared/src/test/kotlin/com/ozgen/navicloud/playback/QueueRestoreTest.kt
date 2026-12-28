@@ -67,13 +67,58 @@ class QueueRestoreTest {
         assertTrue(harness.store.cleared)
     }
 
-    private fun persisted(ids: List<String>, index: Int, positionMs: Long): String =
+    @Test
+    fun `restore keeps playback context endless and shuffle flags`() = runBlocking {
+        val harness = Harness(disliked = emptyList())
+        harness.store.json = persisted(
+            listOf("tr_1", "tr_2"),
+            index = 1,
+            positionMs = 7_000L,
+            context = PlaybackContext.Favorites,
+            endless = true,
+            shuffle = true,
+        )
+
+        val restored = harness.queue.restore()
+
+        assertNotNull(restored)
+        assertEquals(PlaybackContext.Favorites, restored.context)
+        assertTrue(restored.endless)
+        assertTrue(restored.shuffle)
+    }
+
+    @Test
+    fun `old persisted queue without new fields restores defaults safely`() = runBlocking {
+        val harness = Harness(disliked = emptyList())
+        harness.store.json =
+            """{"tracks":[{"id":"tr_1","title":"Song tr_1","duration":180}],""" +
+                """"index":0,"positionMs":100,"contextLabel":"favorites"}"""
+
+        val restored = harness.queue.restore()
+
+        assertNotNull(restored)
+        assertNull(restored.context)
+        assertTrue(!restored.endless)
+        assertTrue(!restored.shuffle)
+    }
+
+    private fun persisted(
+        ids: List<String>,
+        index: Int,
+        positionMs: Long,
+        context: PlaybackContext? = null,
+        endless: Boolean = false,
+        shuffle: Boolean = false,
+    ): String =
         json.encodeToString(
             PersistedQueueState(
                 tracks = ids.map { PersistedTrack(id = it, title = "Song $it", duration = 180) },
                 index = index,
                 positionMs = positionMs,
                 contextLabel = "wave",
+                context = context,
+                endless = endless,
+                shuffle = shuffle,
             ),
         )
 

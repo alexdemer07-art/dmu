@@ -47,7 +47,6 @@ import java.io.File
 private class DesktopDeps(
     val container: AppContainer,
     val volume: com.ozgen.navicloud.ui.VolumeController,
-    val queueSync: com.ozgen.navicloud.playback.QueueSyncManager,
     val rcManager: com.ozgen.navicloud.remote.RemoteControlManager,
 )
 
@@ -163,7 +162,7 @@ private fun runApp() = application {
         // Windows medya tuşları + kontrol merkezi/flyout oynatıcısı (SMTC)
         SmtcController(player, okHttp).start()
         // Uzaktan kumanda (RC-1/RC-2): alıcı sunucu + mDNS keşif + lokal↔uzak swap proxy'si.
-        // UI container.player olarak ACTIVE'i görür; QueueSync/SMTC LOKAL player'da kalır.
+        // UI container.player olarak ACTIVE'i görür; SMTC LOKAL player'da kalır.
         val rcScope = kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
         )
@@ -218,19 +217,7 @@ private fun runApp() = application {
         runCatching { rcManager.start(rcServer.boundPort) }
         // Alıcı göstergesi + PIN gösterimi + "kumandayı al" (RC-3/RC-5)
         rcManager.attachReceiver(rcServer.controllerCount, rcServer.pairPin) { rcServer.kickControllers() }
-        // Cihazlar arası kuyruk senkronu — açılışta pull (checkForResume start() içinde tetiklenir),
-        // track/pause/periyodik push, kapanışta flushBlocking.
-        val queueSync = com.ozgen.navicloud.playback.QueueSyncManager(
-            music, servers, offline, FileQueueSyncStateStore(), json,
-            kotlinx.coroutines.CoroutineScope(
-                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
-            ),
-            player,
-            // Masaüstü: mpv erişimi thread-güvenli → ana thread zorunlu değil
-            kotlinx.coroutines.Dispatchers.Default,
-        ).apply { start() }
         DesktopDeps(
-            queueSync = queueSync,
             rcManager = rcManager,
             container = AppContainer(
                 music = music,
@@ -239,7 +226,6 @@ private fun runApp() = application {
                 downloads = downloads,
                 offline = offline,
                 recents = InMemoryRecentSearches(),
-                queueSync = queueSync,
                 remoteControl = rcManager,
                 language = DesktopPrefs.languageFlow,
                 likedDownloadsEnabled = DesktopPrefs.downloadLikedFlow,
@@ -358,7 +344,6 @@ private fun runApp() = application {
     }
 
     fun quitApp() {
-        deps.queueSync.flushBlocking(1500)
         deps.rcManager.stop() // mDNS goodbye — diğer cihazların listesinden düş
         exitApplication()
     }
@@ -463,8 +448,6 @@ private fun runApp() = application {
 
     Window(
         onCloseRequest = {
-            // Kapanış/küçültmede güncel kuyruğu sunucuya it (timeout'lu, asılmaz)
-            deps.queueSync.flushBlocking(1500)
             // Ayar açıksa pencereyi tepsiye küçült (advertise SÜRER — hâlâ kumanda edilebilir);
             // kapalıysa mDNS goodbye + tam çıkış
             if (DesktopPrefs.closeToTray) {
@@ -546,12 +529,10 @@ private fun runApp() = application {
                 }
             }
         }
-        // Gizliyken tekrar gösterilince öne getir (tepsiden dönüş) + başka cihazın
-        // bıraktığı kuyruğu yeniden yokla (açıkken de sync yakalasın)
+        // Gizliyken tekrar gösterilince öne getir (tepsiden dönüş)
         LaunchedEffect(windowVisible) {
             if (windowVisible) {
                 runCatching { window.toFront() }
-                deps.queueSync.requestResumeCheck()
             }
         }
         CompositionLocalProvider(

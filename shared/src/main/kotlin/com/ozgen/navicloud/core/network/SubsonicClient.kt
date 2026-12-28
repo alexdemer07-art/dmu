@@ -90,9 +90,15 @@ class SubsonicClient(
             }.build().toString()
 
     fun coverArtUrl(coverArtId: String, size: Int? = null): String =
-        authedUrl("getCoverArt").addQueryParameter("id", coverArtId).apply {
-            size?.let { addQueryParameter("size", it.toString()) }
-        }.build().toString()
+        // Подкасты живут в `/api/podcasts/...`, а не в Subsonic getCoverArt:
+        // id вида `pd_...` — обложка шоу (списки, плитки, экран шоу).
+        if (coverArtId.startsWith("pd_")) {
+            podcastCoverUrl(coverArtId)
+        } else {
+            authedUrl("getCoverArt").addQueryParameter("id", coverArtId).apply {
+                size?.let { addQueryParameter("size", it.toString()) }
+            }.build().toString()
+        }
 
     fun downloadUrl(songId: String): String =
         authedUrl("download").addQueryParameter("id", songId).build().toString()

@@ -95,6 +95,14 @@ class PodcastDataTest {
         val cover = subsonic.podcastCoverUrl("pd_1")
         assertTrue(cover.contains("/api/podcasts/pd_1/cover"))
         assertTrue(cover.contains("u=user"))
+
+        // Artwork/ArtResolver резолвит обложку шоу через общий coverArtUrl.
+        val resolved = subsonic.coverArtUrl("pd_1", 400)
+        assertTrue(resolved.contains("/api/podcasts/pd_1/cover"))
+        assertTrue(resolved.contains("u=user"))
+        val music = subsonic.coverArtUrl("tr_1", 400)
+        assertTrue(music.contains("/rest/getCoverArt"))
+        assertTrue(music.contains("id=tr_1"))
     }
 
     @Test
@@ -104,7 +112,7 @@ class PodcastDataTest {
                 req.url.encodedPath.endsWith("/api/podcasts/home") ->
                     """{"status":"ok","shelves":[{"key":"top_ru","title":"Топ России","shows":[{"id":"pd_1","title":"Шоу","author":"Автор","cover_url":"https://img/1.jpg","genres":["История"]}]}]}"""
                 req.url.encodedPath.endsWith("/api/podcasts/pd_1") ->
-                    """{"status":"ok","show":{"id":"pd_1","title":"Шоу","author":"Автор","is_favorite":true},"episodes":[{"id":"pe_1","show_id":"pd_1","title":"Выпуск","duration":120,"duration_ms":120000,"position_ms":60000,"played":false,"in_progress":true,"published_at":"2026-12-22T10:00:00Z","show_title":"Шоу"}],"refresh_error":null}"""
+                    """{"status":"ok","show":{"id":"pd_1","title":"Шоу","author":"Автор","is_favorite":true},"episodes":[{"id":"pe_1","show_id":"pd_1","title":"Выпуск","duration":120,"duration_ms":120000,"episode_number":7,"position_ms":60000,"played":false,"in_progress":true,"published_at":"2026-12-22T10:00:00Z","show_title":"Шоу"}],"episodes_total":120,"has_more":true,"refresh_error":null}"""
                 else -> """{"status":"failed","error":"нет"}"""
             }
         }
@@ -114,15 +122,20 @@ class PodcastDataTest {
         assertEquals("pd_1", home.shelves.single().shows.single().id)
         assertEquals("Автор", home.shelves.single().shows.single().author)
 
-        val detail = repo.podcastShow("pd_1")
+        val detail = repo.podcastShow("pd_1", limit = 50, offset = 0)
         assertTrue(detail.show.isFavorite)
+        assertEquals(120, detail.episodesTotal)
+        assertTrue(detail.hasMore)
         val episode = detail.episodes.single()
         assertEquals("pe_1", episode.id)
         assertEquals(120000L, episode.durationMs)
+        assertEquals(7, episode.episodeNumber)
         assertEquals(60000L, episode.positionMs)
         assertTrue(episode.inProgress)
         assertEquals("Шоу", episode.showTitle)
-        assertTrue(requests.any { it.url.encodedPath.endsWith("/api/podcasts/pd_1") })
+        val showRequest = requests.last { it.url.encodedPath.endsWith("/api/podcasts/pd_1") }
+        assertEquals("50", showRequest.url.queryParameter("limit"))
+        assertEquals("0", showRequest.url.queryParameter("offset"))
     }
 
     @Test
@@ -150,5 +163,27 @@ class PodcastDataTest {
         val buffer = Buffer()
         favorite.body?.writeTo(buffer)
         assertEquals("""{"favorite":true}""", buffer.readUtf8())
+    }
+
+    @Test
+    fun `dismiss progress sends delete and clears podcast caches`() = runTest {
+        val (subsonic, requests) = clientWith { req ->
+            when {
+                req.method == "DELETE" && req.url.encodedPath.endsWith("/api/podcasts/progress/pe_1") ->
+                    """{"status":"ok","episode_id":"pe_1","removed":true}"""
+                else -> """{"status":"ok","episodes":[]}"""
+            }
+        }
+        val repo = repo(subsonic)
+        // Заполняем кэш «Дослушать», затем убираем выпуск.
+        repo.podcastContinue()
+        assertEquals(1, requests.count { it.method == "GET" })
+        repo.dismissPodcastProgress("pe_1")
+        val dismiss = requests.last()
+        assertEquals("DELETE", dismiss.method)
+        assertTrue(dismiss.url.encodedPath.endsWith("/api/podcasts/progress/pe_1"))
+        // После инвалидации следующий запрос снова идёт в сеть.
+        repo.podcastContinue()
+        assertEquals(2, requests.count { it.method == "GET" })
     }
 }

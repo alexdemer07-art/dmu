@@ -120,6 +120,7 @@
   "playerPlayingFrom": "Играет из:",
   "playerAutoplay": "Автовоспроизведение",
   "playerAutoplayDesc": "Продолжает похожими треками, когда очередь кончается",
+  "playerPlaybackError": "Не удалось воспроизвести трек",
   "playerDragReorder": "Перетащить",
   "playerSoundEqualizer": "Звук / Эквалайзер",
   "playerSleepTimerOn": "Таймер сна • вкл",
@@ -451,5 +452,7 @@
   "podcastsSpeed": "Скорость",
   "podcastsPlaybackError": "Не удалось воспроизвести выпуск",
   "podcastsTabFavorites": "Избранное",
-  "podcastsTabContinue": "Дослушать"
+  "podcastsTabContinue": "Дослушать",
+  "podcastsLoadMore": "Показать ещё",
+  "podcastsRemoveFromContinue": "Убрать"
 }

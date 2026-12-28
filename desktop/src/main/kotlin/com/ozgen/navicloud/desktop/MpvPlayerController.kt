@@ -14,7 +14,9 @@ import com.ozgen.navicloud.playback.PlayerUiState
 import com.ozgen.navicloud.playback.PodcastProgressMeter
 import com.ozgen.navicloud.playback.QueueTrack
 import com.ozgen.navicloud.playback.RepeatMode
+import com.ozgen.navicloud.playback.MAX_CONSECUTIVE_PLAYBACK_ERRORS
 import com.ozgen.navicloud.playback.ShuffleCycle
+import com.ozgen.navicloud.playback.queuePrefixToDrop
 import com.ozgen.navicloud.playback.WaveQueuePolicy
 import com.ozgen.navicloud.playback.clampPodcastSpeed
 import com.ozgen.navicloud.playback.continuationFor
@@ -333,7 +335,9 @@ class MpvPlayerController(
         val i = index
         val pos = positionMs
         val label = _contextLabel.value
-        scope.launch { queueCore.persist(songs, i, pos, label) }
+        scope.launch {
+            queueCore.persist(songs, i, pos, label, playbackContext, _endless.value, shuffle)
+        }
     }
 
     // Restore edilen konum: ilk play/toggle'da kaldığı yerden başlasın (bkz. togglePlayPause)
@@ -349,6 +353,10 @@ class MpvPlayerController(
             index = saved.index.coerceIn(0, queue.size - 1)
             pendingResumeMs = saved.positionMs
             _contextLabel.value = saved.contextLabel
+            playbackContext = saved.context
+            _currentContext.value = saved.context
+            _endless.value = saved.endless
+            shuffle = saved.shuffle
             syncState()
         }
     }
@@ -505,9 +513,16 @@ class MpvPlayerController(
         awaitingStart = false
         trackActive = false
         engine.command("stop")
-        val next = if (attempts + 1 < queue.size) nextIndexAfterFailure(failedIndex) else null
+        val maxSkips = minOf(queue.size, MAX_CONSECUTIVE_PLAYBACK_ERRORS)
+        val next = if (attempts + 1 < maxSkips) {
+            nextIndexAfterFailure(failedIndex)
+        } else {
+            null
+        }
         if (next == null) {
             playbackGeneration++
+            _playbackError.value =
+                com.ozgen.navicloud.i18n.I18n.strings.playerPlaybackError
             syncState()
             return
         }
@@ -575,6 +590,14 @@ class MpvPlayerController(
     private fun continuationContext(): PlaybackContext? =
         playbackContext.continuationFor(queue.getOrNull(index)?.song?.artistId)
 
+    /** Обрезает старую проигранную часть очереди, не трогая текущий трек и хвост. */
+    private fun trimQueuePrefix() {
+        val drop = queuePrefixToDrop(queue.size, index)
+        if (drop <= 0) return
+        repeat(drop) { queue.removeAt(0) }
+        index = (index - drop).coerceAtLeast(0)
+    }
+
     /** Endless: kuyruğun sonuna yaklaşınca bağlama uygun şarkılarla besle. */
     private fun maybeContinueEndless() {
         if (isPodcastContext()) return
@@ -600,6 +623,7 @@ class MpvPlayerController(
                 if (candidates.isNotEmpty()) {
                     val wasAtEnd = index >= queue.lastIndex
                     queue.addAll(candidates.map { it.toQueueTrack() })
+                    trimQueuePrefix()
                     syncState()
                     warmAhead()
                     // The previous track ended while the refill was still in flight:
@@ -657,6 +681,7 @@ class MpvPlayerController(
             }
             val wasAtEnd = index >= queue.lastIndex
             queue.addAll(tracks)
+            trimQueuePrefix()
             syncState()
             warmAhead()
             if (wasAtEnd && engine.isIdle) advance()

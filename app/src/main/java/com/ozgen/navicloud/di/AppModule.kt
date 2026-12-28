@@ -131,31 +131,6 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideQueueSyncStateStore(impl: com.ozgen.navicloud.playback.DataStoreQueueSyncStateStore): com.ozgen.navicloud.playback.QueueSyncStateStore = impl
-
-    @Provides
-    @Singleton
-    fun provideQueueSyncManager(
-        music: com.ozgen.navicloud.data.MusicRepository,
-        servers: com.ozgen.navicloud.data.ServerSource,
-        offline: com.ozgen.navicloud.data.OfflineModeSource,
-        store: com.ozgen.navicloud.playback.QueueSyncStateStore,
-        json: Json,
-        // LOKAL player (Media3) — kuyruk senkronu BU cihazın çaldığını yazar; uzak kumanda karışmaz
-        player: com.ozgen.navicloud.playback.Media3PlayerController,
-    ): com.ozgen.navicloud.playback.QueueSyncManager =
-        com.ozgen.navicloud.playback.QueueSyncManager(
-            music, servers, offline, store, json,
-            kotlinx.coroutines.CoroutineScope(
-                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
-            ),
-            player,
-            // Android: MediaController yalnız ana thread'den çağrılabilir
-            kotlinx.coroutines.Dispatchers.Main,
-        )
-
-    @Provides
-    @Singleton
     fun provideAudioEffectsController(impl: com.ozgen.navicloud.data.AudioEffectsRepository): com.ozgen.navicloud.audio.AudioEffectsController = impl
 
     @Provides
@@ -170,7 +145,7 @@ object AppModule {
         com.ozgen.navicloud.playback.QueueCore(music, downloads, offline, store, json)
 
     // UI'ın gördüğü PlayerController = lokal↔uzak swap proxy'si (ActivePlayerController).
-    // Lokal Media3 implementasyonuna ihtiyacı olanlar (QueueSync, RC server/manager) somut tipi enjekte eder.
+    // Lokal Media3 implementasyonuna ihtiyacı olanlar (RC server/manager) somut tipi enjekte eder.
     @Provides
     @Singleton
     fun provideActivePlayerController(
@@ -213,7 +188,7 @@ object AppModule {
             client = com.ozgen.navicloud.remote.OkHttpRcClient(okHttp, json),
             discovery = com.ozgen.navicloud.remote.NsdPeerDiscovery(context, deviceIdBlocking),
             scope = scope,
-            // Android: MediaController yalnız ana thread'den çağrılabilir (QueueSync kuralı)
+            // Android: MediaController yalnız ana thread'den çağrılabilir
             playerDispatcher = kotlinx.coroutines.Dispatchers.Main,
             selfInfo = {
                 com.ozgen.navicloud.remote.RcDeviceInfo(
@@ -250,7 +225,7 @@ object AppModule {
             scope = kotlinx.coroutines.CoroutineScope(
                 kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
             ),
-            // Android: MediaController yalnız ana thread'den çağrılabilir (QueueSync kuralı)
+            // Android: MediaController yalnız ana thread'den çağrılabilir
             playerDispatcher = kotlinx.coroutines.Dispatchers.Main,
             deviceInfo = {
                 com.ozgen.navicloud.remote.RcDeviceInfo(

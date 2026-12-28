@@ -38,6 +38,10 @@ data class PersistedQueueState(
     val index: Int,
     val positionMs: Long,
     val contextLabel: String? = null,
+    /** Контекст воспроизведения: без него после рестарта Favorites становился null → randomSongs. */
+    val context: PlaybackContext? = null,
+    val endless: Boolean = false,
+    val shuffle: Boolean = false,
 )
 
 /** Kalıcı kuyruğun ham JSON deposu: Android DataStore, masaüstü dosya. */
@@ -110,24 +114,34 @@ class QueueCore(
     ): List<Song> =
         runCatching {
             if (isOffline()) {
-                return@runCatching downloads.allDownloadedSongs().shuffled()
+                val downloaded = downloads.allDownloadedSongs().shuffled()
+                return@runCatching if (context is PlaybackContext.Favorites) {
+                    // Офлайн-«Любимое»: если список лайков есть в кэше, играем
+                    // только скачанные лайки, а не посторонние загрузки.
+                    val liked = runCatching { music.starred().songs.map { it.id }.toSet() }.getOrNull()
+                    if (liked != null) downloaded.filter { it.id in liked } else downloaded
+                } else {
+                    downloaded
+                }
             }
+            suspend fun likedContinuation(): List<Song> =
+                favoritesContinuation(music.starred().songs, excludeIds, chunk)
             when (context) {
                 is PlaybackContext.Album -> {
-                    // Aynı sanatçının başka bir albümüyle devam
+                    // Ана sanatçının başka bir albümüyle devam
                     val artistId = context.artistId
                     if (artistId != null) {
                         val albums = music.artist(artistId).albums.shuffled()
                         albums.firstOrNull { it.id != context.albumId }?.let { album ->
                             music.album(album.id).songs
-                        } ?: music.randomSongs(chunk)
+                        } ?: likedContinuation()
                     } else {
-                        music.randomSongs(chunk)
+                        likedContinuation()
                     }
                 }
                 is PlaybackContext.Artist ->
                     music.similarSongs(context.artistId, chunk)
-                        .ifEmpty { music.randomSongs(chunk) }
+                        .ifEmpty { likedContinuation() }
                 // DMU wave: always a fresh chunk of the SAME context (personal /
                 // artist radio / wave by track), never reseeded by the playing artist.
                 is PlaybackContext.Wave ->
@@ -141,19 +155,30 @@ class QueueCore(
                         excludeIds = excludeIds,
                     ).songs
                 PlaybackContext.Favorites ->
-                    favoritesContinuation(music.starred().songs, excludeIds, chunk)
+                    likedContinuation()
                 is PlaybackContext.Podcast -> emptyList()
-                is PlaybackContext.Playlist,
+                is PlaybackContext.Playlist -> {
+                    val songs = music.playlist(context.playlistId).songs
+                    favoritesContinuation(songs, excludeIds, chunk)
+                }
                 is PlaybackContext.Genre,
                 PlaybackContext.AllSongs,
                 null,
-                -> music.randomSongs(chunk)
+                -> likedContinuation()
             }
         }.getOrDefault(emptyList())
 
     // ---- Kuyruk kalıcılığı ----
 
-    override suspend fun persist(songs: List<Song>, index: Int, positionMs: Long, contextLabel: String?) {
+    override suspend fun persist(
+        songs: List<Song>,
+        index: Int,
+        positionMs: Long,
+        contextLabel: String?,
+        context: PlaybackContext?,
+        endless: Boolean,
+        shuffle: Boolean,
+    ) {
         runCatching {
             val payload = PersistedQueueState(
                 tracks = songs.map { s ->
@@ -167,6 +192,9 @@ class QueueCore(
                 index = index,
                 positionMs = positionMs,
                 contextLabel = contextLabel,
+                context = context,
+                endless = endless,
+                shuffle = shuffle,
             )
             store.save(json.encodeToString(PersistedQueueState.serializer(), payload))
         }
@@ -177,6 +205,9 @@ class QueueCore(
         val index: Int,
         val positionMs: Long,
         val contextLabel: String?,
+        val context: PlaybackContext? = null,
+        val endless: Boolean = false,
+        val shuffle: Boolean = false,
     )
 
     override suspend fun restore(): RestoredQueue? = runCatching {
@@ -196,6 +227,9 @@ class QueueCore(
             index = saved.index,
             positionMs = saved.positionMs,
             contextLabel = saved.contextLabel,
+            context = saved.context,
+            endless = saved.endless,
+            shuffle = saved.shuffle,
         )
         val filtered = filterRestoredQueue(restored, music.dislikedIds())
         if (filtered == null) {

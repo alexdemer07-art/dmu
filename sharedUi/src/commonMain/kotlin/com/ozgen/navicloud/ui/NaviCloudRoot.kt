@@ -36,9 +36,6 @@ import androidx.compose.material.icons.outlined.Waves
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -90,6 +87,9 @@ import com.ozgen.navicloud.ui.screens.login.LoginScreen
 import com.ozgen.navicloud.ui.screens.nowplaying.NowPlayingViewModel
 import com.ozgen.navicloud.ui.screens.playlist.PlaylistScreen
 import com.ozgen.navicloud.ui.screens.search.SearchScreen
+
+/** Серверы, для которых стартовая сверка лайков/загрузок уже выполнена в этом процессе. */
+private val startupSyncedServers = mutableSetOf<Long>()
 
 @Composable
 fun NaviCloudRoot(
@@ -165,7 +165,10 @@ private fun MainShell(
     }
     // Запуск клиента: докачать любимое, которого нет на этом устройстве.
     // «Любимое» — на сервере; локальный офлайн-набор доводим до него при старте.
+    // Один раз на процесс: пересоздание Activity при разблокировке не должно
+    // заново тянуть всё избранное и заново ставить ту же очередь загрузок.
     LaunchedEffect(server.id) {
+        if (!startupSyncedServers.add(server.id)) return@LaunchedEffect
         runCatching {
             val starred = container.music.starred(force = true).songs
             showWelcome = starred.isEmpty() && !container.welcomeSeen.value
@@ -369,17 +372,6 @@ private fun MainShell(
                     }
                 }
 
-                // "Kaldığın yerden devam" bandı (üstte). Uzaktan kumanda DURUMU artık banner
-                // değil — player cast ikonu + badge'inde; kick/disconnect cihaz menüsünde.
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = topBannerInset)
-                        .fillMaxWidth(),
-                ) {
-                    ResumeSyncBanner()
-                }
                 // Uzaktan kumanda dialog/toast'ları (banner DEĞİL): alıcı PIN gösterimi,
                 // controller PIN/parola girişi, bağlantı-koptu bildirimi.
                 RemoteControlDialogs()
@@ -477,56 +469,4 @@ private fun RemoteControlDialogs() {
     }
 }
 
-@Composable
-private fun ResumeSyncBanner() {
-    val sync = LocalAppContainer.current.queueSync ?: return
-    // Uzak hedefteyken gizle: "Devam" LOKAL cihazda çalar — kumanda ederken kafa karıştırır (RC-3 kararı)
-    val rcTarget = LocalAppContainer.current.remoteControl?.target?.collectAsStateWithLifecycle()?.value
-    if (rcTarget is com.ozgen.navicloud.remote.ControlTarget.Remote) return
-    val offer by sync.resumeOffer.collectAsStateWithLifecycle()
-    val o = offer ?: return
-    val s = LocalStrings.current
-    val track = o.songs.getOrNull(o.currentIndex)
-    Card(
-        modifier = Modifier
-            .padding(12.dp)
-            .fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 8.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    s.rootResumeTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    buildString {
-                        // changedBy her iki platformda da "NaviCloud" — cihaz ayırt etmez;
-                        // yalnız farklı/anlamlıysa göster (ör. ileride "NaviCloud Desktop").
-                        o.changedBy?.takeIf { it.isNotBlank() && it != "NaviCloud" }
-                            ?.let { append(it); append(" · ") }
-                        track?.title?.let { append(it); append(" · ") }
-                        append(formatMmSs(o.positionMs))
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
-            TextButton(onClick = { sync.dismissResume() }) { Text(s.commonClose) }
-            Button(onClick = { sync.applyResume(o) }) { Text(s.rootResume) }
-        }
-    }
-}
 
-private fun formatMmSs(ms: Long): String {
-    val total = (ms / 1000).coerceAtLeast(0)
-    val m = total / 60
-    val s = total % 60
-    return "$m:${s.toString().padStart(2, '0')}"
-}

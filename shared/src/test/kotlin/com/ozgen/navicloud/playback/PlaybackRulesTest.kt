@@ -72,6 +72,59 @@ class PlaybackRulesTest {
     }
 
     @Test
+    fun `network playback error pauses instead of walking the queue`() {
+        assertEquals(
+            PlaybackErrorAction.RETRY_VIA_PROXY,
+            playbackErrorAction(
+                isNetworkError = true,
+                canRetryProxy = true,
+                consecutiveErrors = 0,
+                queueSize = 5000,
+            ),
+        )
+        assertEquals(
+            PlaybackErrorAction.PAUSE,
+            playbackErrorAction(
+                isNetworkError = true,
+                canRetryProxy = false,
+                consecutiveErrors = 0,
+                queueSize = 5000,
+            ),
+        )
+    }
+
+    @Test
+    fun `broken source skips only a few times before pausing`() {
+        assertEquals(
+            PlaybackErrorAction.SKIP_NEXT,
+            playbackErrorAction(
+                isNetworkError = false,
+                canRetryProxy = false,
+                consecutiveErrors = MAX_CONSECUTIVE_PLAYBACK_ERRORS - 1,
+                queueSize = 5000,
+            ),
+        )
+        assertEquals(
+            PlaybackErrorAction.PAUSE,
+            playbackErrorAction(
+                isNetworkError = false,
+                canRetryProxy = false,
+                consecutiveErrors = MAX_CONSECUTIVE_PLAYBACK_ERRORS,
+                queueSize = 5000,
+            ),
+        )
+        assertEquals(
+            PlaybackErrorAction.PAUSE,
+            playbackErrorAction(
+                isNetworkError = false,
+                canRetryProxy = false,
+                consecutiveErrors = 0,
+                queueSize = 1,
+            ),
+        )
+    }
+
+    @Test
     fun `wave tab opens full player and resumes paused wave`() {
         assertTrue(
             shouldExpandPlayerOnWaveEntry(PlaybackContext.Wave(), hasCurrentTrack = true),

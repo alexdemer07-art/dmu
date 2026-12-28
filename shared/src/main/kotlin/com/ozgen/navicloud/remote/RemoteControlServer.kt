@@ -25,7 +25,7 @@ const val RC_DEFAULT_PORT = 46464
 
 /**
  * Alıcı tarafı: LOKAL [PlayerController]'ı WS üzerinden expose eder. Gelen [Cmd]'leri [playerDispatcher]'da
- * lokal player'a uygular (Android Main zorunlu — QueueSync kuralı); lokal state'i tüm bağlı controller'lara
+ * lokal player'a uygular (Android Main zorunlu); lokal state'i tüm bağlı controller'lara
  * [StateMsg] olarak push'lar. Her hâlükârda ayakta; [isBusy] (bu cihaz başkasını kumanda ediyorsa) gelen
  * bağlantıyı `Reject{"busy"}` ile geri çevirir (kilit kararı).
  *

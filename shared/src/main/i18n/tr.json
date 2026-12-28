@@ -120,6 +120,7 @@
   "playerPlayingFrom": "Şuradan çalınıyor:",
   "playerAutoplay": "Otomatik oynatma",
   "playerAutoplayDesc": "Kuyruk bitince benzer içerikle devam eder",
+  "playerPlaybackError": "Parça oynatılamadı",
   "playerDragReorder": "Sürükle",
   "playerSoundEqualizer": "Ses / Ekolayzer",
   "playerSleepTimerOn": "Uyku zamanlayıcı • açık",
@@ -451,5 +452,7 @@
   "podcastsSpeed": "Hız",
   "podcastsPlaybackError": "Bölüm oynatılamadı",
   "podcastsTabFavorites": "Favoriler",
-  "podcastsTabContinue": "Devam et"
+  "podcastsTabContinue": "Devam et",
+  "podcastsLoadMore": "Daha fazla",
+  "podcastsRemoveFromContinue": "Kaldır"
 }

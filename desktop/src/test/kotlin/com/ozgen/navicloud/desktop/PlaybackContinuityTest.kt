@@ -252,7 +252,15 @@ private class FakeQueue : PlaybackQueue {
         chunk: Int,
         excludeIds: Collection<String>,
     ): List<Song> = emptyList()
-    override suspend fun persist(songs: List<Song>, index: Int, positionMs: Long, contextLabel: String?) = Unit
+    override suspend fun persist(
+        songs: List<Song>,
+        index: Int,
+        positionMs: Long,
+        contextLabel: String?,
+        context: PlaybackContext?,
+        endless: Boolean,
+        shuffle: Boolean,
+    ) = Unit
     override suspend fun restore(): QueueCore.RestoredQueue? = null
     override suspend fun clearPersisted() = Unit
 }

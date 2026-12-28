@@ -25,6 +25,7 @@ data class PodcastEpisode(
     val publishedAt: String? = null,
     val duration: Int? = null,
     val durationMs: Long = 0L,
+    val episodeNumber: Int? = null,
     val positionMs: Long = 0L,
     val played: Boolean = false,
     val inProgress: Boolean = false,
@@ -49,6 +50,8 @@ data class PodcastHome(
 data class PodcastShowDetail(
     val show: PodcastShow,
     val episodes: List<PodcastEpisode> = emptyList(),
+    val episodesTotal: Int = episodes.size,
+    val hasMore: Boolean = false,
     val refreshError: String? = null,
 )
 

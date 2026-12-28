@@ -34,7 +34,15 @@ interface PlaybackQueue {
         chunk: Int = 20,
         excludeIds: Collection<String> = emptyList(),
     ): List<Song>
-    suspend fun persist(songs: List<Song>, index: Int, positionMs: Long, contextLabel: String?)
+    suspend fun persist(
+        songs: List<Song>,
+        index: Int,
+        positionMs: Long,
+        contextLabel: String?,
+        context: PlaybackContext? = null,
+        endless: Boolean = false,
+        shuffle: Boolean = false,
+    )
     suspend fun restore(): QueueCore.RestoredQueue?
     suspend fun clearPersisted()
 }

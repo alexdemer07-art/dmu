@@ -28,16 +28,6 @@ data class SubsonicResponse(
     val similarSongs2: SongListDto? = null,
     // DMU extension: `/rest/wave` — endless radio (not part of the Subsonic spec).
     val wave: WaveDto? = null,
-    val playQueue: PlayQueueDto? = null,
-)
-
-@Serializable
-data class PlayQueueDto(
-    val current: String? = null,
-    val position: Long? = null,      // ms
-    val changed: String? = null,     // ISO ts (yalnız gösterim)
-    val changedBy: String? = null,   // client adı (yalnız gösterim)
-    val entry: List<SongDto> = emptyList(),
 )
 
 @Serializable

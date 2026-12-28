@@ -71,6 +71,7 @@ import com.ozgen.navicloud.data.MusicRepository
 import com.ozgen.navicloud.data.ServerSource
 import com.ozgen.navicloud.data.OfflineModeSource
 import com.ozgen.navicloud.data.favoritesForDisplay
+import com.ozgen.navicloud.data.libraryShuffleSongs
 import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.ui.components.AlbumCard
@@ -215,44 +216,25 @@ class LibraryViewModel(
     }
 
     /**
-     * Context-aware shuffle: активная вкладка решает, что играть.
-     * Офлайн — только то, что на устройстве; «Любимое» — сами лайки;
-     * остальные вкладки — вся библиотека (две волны случайных).
+     * «Перемешать всё» в библиотеке = только лайкнутое (онлайн) или скачанные
+     * лайки (офлайн), независимо от активной вкладки. Общий каталог сюда не
+     * попадает: его раньше подмешивал `/rest/getRandomSongs`.
      */
     fun shuffleAll() {
-        val tab = _state.value.tab
-        val offline = offlineMode.value
-        when {
-            offline -> {
-                val dl = downloads.value
-                if (dl.isNotEmpty()) {
-                    player.play(dl.shuffled(), context = PlaybackContext.Favorites, contextLabel = I18n.strings.libraryTabFavorites)
-                }
-            }
-            tab == LibraryTab.FAVORITES -> {
-                viewModelScope.launch {
-                    // Серверный список мог не загрузиться без сети — тогда играем
-                    // скачанное, а не пустоту.
-                    val favs = favoritesForDisplay(_state.value.starred?.songs, downloads.value, offline = false)
-                    if (favs.isNotEmpty()) {
-                        // Порядок перемешивает штатный shuffleMode плеера, а не список:
-                        // очередь остаётся списком избранного, и дозаправка идёт по нему же.
-                        player.play(favs, context = PlaybackContext.Favorites, contextLabel = I18n.strings.libraryTabFavorites)
-                    }
-                }
-            }
-            else -> viewModelScope.launch {
-                runCatching { repo.randomSongs(40) }.onSuccess { first ->
-                    if (first.isNotEmpty()) {
-                        player.play(first, context = PlaybackContext.AllSongs, contextLabel = I18n.strings.libraryCtxShuffleMix)
-                        runCatching { repo.randomSongs(160) }.onSuccess { more ->
-                            val seen = first.map { it.id }.toSet()
-                            val extra = more.filter { it.id !in seen }
-                            if (extra.isNotEmpty()) player.addToQueue(extra)
-                        }
-                    }
-                }
-            }
+        viewModelScope.launch {
+            val offline = offlineMode.value
+            val starred = _state.value.starred?.songs
+                ?: runCatching { repo.starred().songs }.getOrNull()
+            val favs = libraryShuffleSongs(starred, downloads.value, offline)
+            if (favs.isEmpty()) return@launch
+            // Порядок перемешивает штатный shuffleMode плеера, а очередь остаётся
+            // списком лайков — дозаправка продолжает тот же контекст.
+            player.setShuffle(true)
+            player.play(
+                favs,
+                context = PlaybackContext.Favorites,
+                contextLabel = I18n.strings.libraryTabFavorites,
+            )
         }
     }
 

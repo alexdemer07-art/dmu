@@ -20,6 +20,7 @@ import com.ozgen.navicloud.core.network.dto.SubsonicEnvelope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
@@ -89,6 +90,8 @@ interface DmuApi {
     suspend fun podcastShow(
         @Path("showId") showId: String,
         @Query("force") force: Boolean = false,
+        @Query("limit") limit: Int? = null,
+        @Query("offset") offset: Int? = null,
     ): PodcastShowResponse
 
     @POST("podcasts/{showId}/favorite")
@@ -105,4 +108,10 @@ interface DmuApi {
 
     @POST("podcasts/progress")
     suspend fun reportPodcastProgress(@Body body: PodcastProgressRequest): PodcastProgressResponse
+
+    /** Убрать выпуск из «Дослушать»: сервер удаляет личный прогресс. */
+    @DELETE("podcasts/progress/{episodeId}")
+    suspend fun dismissPodcastProgress(
+        @Path("episodeId") episodeId: String,
+    ): PodcastProgressResponse
 }

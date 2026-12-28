@@ -163,6 +163,7 @@
   "playerPlayingFrom": {},
   "playerAutoplay": {},
   "playerAutoplayDesc": {},
+  "playerPlaybackError": {},
   "playerDragReorder": {},
   "playerSoundEqualizer": {},
   "playerSleepTimerOn": {},
@@ -622,5 +623,7 @@
   "podcastsSpeed": {},
   "podcastsPlaybackError": {},
   "podcastsTabFavorites": {},
-  "podcastsTabContinue": {}
+  "podcastsTabContinue": {},
+  "podcastsLoadMore": {},
+  "podcastsRemoveFromContinue": {}
 }

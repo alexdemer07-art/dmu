@@ -67,6 +67,14 @@ class ActivePlayerController(
         delegateFlow.flatMapLatest { it.sleepTimer }
             .stateIn(scope, SharingStarted.Eagerly, local.sleepTimer.value)
 
+    override val playbackSpeed: StateFlow<Float> =
+        delegateFlow.flatMapLatest { it.playbackSpeed }
+            .stateIn(scope, SharingStarted.Eagerly, local.playbackSpeed.value)
+
+    override val playbackError: StateFlow<String?> =
+        delegateFlow.flatMapLatest { it.playbackError }
+            .stateIn(scope, SharingStarted.Eagerly, local.playbackError.value)
+
     override val positionMs: Long get() = delegateFlow.value.positionMs
     override val durationMs: Long get() = delegateFlow.value.durationMs
 
@@ -95,6 +103,8 @@ class ActivePlayerController(
     override fun toggleEndless() = delegateFlow.value.toggleEndless()
     override fun stop() = delegateFlow.value.stop()
     override fun requestExpand() = delegateFlow.value.requestExpand()
+    override fun setSpeed(speed: Float) = delegateFlow.value.setSpeed(speed)
+    override fun retryFailedPlayback() = delegateFlow.value.retryFailedPlayback()
 
     // Uyku zamanlayıcı platform yeteneği — uzakta yok (kapsam kararı), her zaman LOKALE gider.
     override fun startSleepTimer(preset: SleepTimerPreset) = local.startSleepTimer(preset)

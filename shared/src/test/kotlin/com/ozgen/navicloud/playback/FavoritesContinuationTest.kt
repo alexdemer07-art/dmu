@@ -94,6 +94,16 @@ class FavoritesContinuationTest {
     }
 
     @Test
+    fun `all songs continuation stays inside liked songs and never asks random catalog`() = runBlocking {
+        val harness = Harness(starredResponse = starred(listOf("tr_1", "tr_2", "tr_3")), offline = false)
+        val out = harness.queue.fetchContinuation(PlaybackContext.AllSongs, 10, listOf("tr_1"))
+        assertEquals(listOf("tr_2", "tr_3"), out.map { it.id })
+        assertTrue(harness.requests.isNotEmpty())
+        assertTrue(harness.requests.all { it.url.encodedPath == "/rest/getStarred2" })
+        assertTrue(harness.requests.none { it.url.encodedPath == "/rest/getRandomSongs" })
+    }
+
+    @Test
     fun `empty favorites continue with nothing`() = runBlocking {
         val harness = Harness(starredResponse = starred(emptyList()), offline = false)
         val out = harness.queue.fetchContinuation(PlaybackContext.Favorites, 10, emptyList())

@@ -24,7 +24,6 @@ import com.ozgen.navicloud.data.AppearancePreferences
 import androidx.lifecycle.lifecycleScope
 import com.ozgen.navicloud.playback.PlaybackService
 import com.ozgen.navicloud.playback.PlayerController
-import com.ozgen.navicloud.playback.QueueSyncManager
 import kotlinx.coroutines.launch
 import com.ozgen.navicloud.ui.AppContainer
 import com.ozgen.navicloud.ui.LocalAppContainer
@@ -47,7 +46,6 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var settingsRepository: SettingsRepository
     @Inject lateinit var recentSearches: RecentSearchesStore
     @Inject lateinit var audioEffects: com.ozgen.navicloud.audio.AudioEffectsController
-    @Inject lateinit var queueSync: QueueSyncManager
     @Inject lateinit var remoteControl: com.ozgen.navicloud.remote.RemoteControlManager
     @Inject lateinit var appUpdater: AppUpdater
 
@@ -58,7 +56,6 @@ class MainActivity : ComponentActivity() {
         // уведомлении живут плеер и загрузки любимого. Просим один раз: без
         // этого foreground-сервис работает, но человек его не видит.
         requestNotificationPermissionOnce()
-        queueSync.start()
         // Проверка обновления на каждом запуске: баннер + уведомление.
         lifecycleScope.launch {
             com.ozgen.navicloud.update.UpdateNotifier.check(
@@ -88,7 +85,6 @@ class MainActivity : ComponentActivity() {
                     offline = settingsRepository,
                     recents = recentSearches,
                     audioEffects = audioEffects,
-                    queueSync = queueSync,
                     remoteControl = remoteControl,
                     language = settingsRepository.language,
                     likedDownloadsEnabled = settingsRepository.downloadLiked,
@@ -120,18 +116,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleOpenPlayerIntent(intent)
-    }
-
-    // Ön plana gelince başka cihazın bıraktığı kuyruğu yokla; arka plana/kapanışa geçerken
-    // güncel durumu sunucuya it (throttle bypass). İkisi de sessiz fail.
-    override fun onStart() {
-        super.onStart()
-        queueSync.requestResumeCheck()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        lifecycleScope.launch { queueSync.flush() }
     }
 
     private fun handleOpenPlayerIntent(intent: Intent?) {

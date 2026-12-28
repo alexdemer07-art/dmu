@@ -9,6 +9,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -928,14 +930,15 @@ private fun FullPlayerContent(
             val isPodcast = currentContext is com.ozgen.navicloud.playback.PlaybackContext.Podcast
             val playbackError by vm.player.playbackError.collectAsStateWithLifecycle()
             val playbackSpeed by vm.player.playbackSpeed.collectAsStateWithLifecycle()
-            if (isPodcast && !playbackError.isNullOrBlank()) {
+            if (!playbackError.isNullOrBlank()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        playbackError ?: strings.podcastsPlaybackError,
+                        if (isPodcast) playbackError ?: strings.podcastsPlaybackError
+                        else strings.playerPlaybackError,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f),
@@ -947,7 +950,10 @@ private fun FullPlayerContent(
             }
             if (isPodcast) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {

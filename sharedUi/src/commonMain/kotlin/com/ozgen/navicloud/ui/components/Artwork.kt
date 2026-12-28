@@ -30,11 +30,12 @@ class ArtResolver(
     private val urlFor: (String, Int?) -> String?,
 ) {
     fun url(coverArt: String?, sizePx: Int?): String? = coverArt?.let { urlFor(it, sizePx) }
-    // `art2` — версия ключа. Пока сервер отвечал 200 с ошибкой внутри, Coil
+    // `art3` — версия ключа. Пока сервер отвечал 200 с ошибкой внутри, Coil
     // кэшировал эту «картинку» и плитка навсегда оставалась пустой; смена
-    // префикса заставляет перезагрузить всё, не вычищая кэш руками.
+    // префикса заставляет перезагрузить всё, не вычищая кэш руками. art3:
+    // подкасты (`pd_...`) раньше били в getCoverArt и кэшировали заглушку.
     fun cacheKey(coverArt: String?, sizePx: Int? = null): String? =
-        coverArt?.let { "art2:$serverId:$it:${sizePx ?: "full"}" }
+        coverArt?.let { "art3:$serverId:$it:${sizePx ?: "full"}" }
 
     /**
      * Sanatçı foto'su (Last.fm/Navidrome proxy) için SABİT cache anahtarı. URL değil artistId'ye

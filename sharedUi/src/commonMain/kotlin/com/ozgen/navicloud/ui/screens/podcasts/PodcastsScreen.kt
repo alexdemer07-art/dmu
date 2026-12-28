@@ -1,6 +1,8 @@
 package com.ozgen.navicloud.ui.screens.podcasts
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +21,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -55,8 +61,10 @@ import com.ozgen.navicloud.ui.LocalAppContainer
 import com.ozgen.navicloud.ui.components.Artwork
 import com.ozgen.navicloud.ui.components.NaviChip
 import com.ozgen.navicloud.ui.components.PillSearchField
+import com.ozgen.navicloud.ui.components.formatDuration
 import com.ozgen.navicloud.ui.i18n.LocalStrings
 import com.ozgen.navicloud.ui.rememberToaster
+import com.ozgen.navicloud.ui.supportsPullToRefresh
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -130,6 +138,18 @@ fun PodcastsScreen(navController: NavHostController) {
                 contextLabel = detail.show.title,
                 startPositionMs = podcastResumePositionMs(episode.positionMs, episode.durationMs),
             )
+        }
+    }
+
+    fun removeFromContinue(episode: PodcastEpisode) {
+        val previous = continueEpisodes ?: return
+        continueEpisodes = previous.filterNot { it.id == episode.id }
+        scope.launch {
+            runCatching { music.dismissPodcastProgress(episode.id) }
+                .onFailure {
+                    continueEpisodes = previous
+                    toast(it.message ?: s.podcastsLoadError)
+                }
         }
     }
 
@@ -218,6 +238,7 @@ fun PodcastsScreen(navController: NavHostController) {
                 error = continueError,
                 onRetry = { scope.launch { loadContinue(true) } },
                 onEpisode = ::playEpisode,
+                onRemove = ::removeFromContinue,
             )
         }
     }
@@ -319,9 +340,11 @@ private fun FavoritesTab(
                     )
                 }
                 items(favorites.newEpisodes, key = { "new-${it.id}" }) { ep ->
-                    EpisodeRow(ep, showTitle = ep.showTitle ?: favorites.shows.firstOrNull { it.id == ep.showId }?.title) {
-                        onEpisode(ep)
-                    }
+                    EpisodeRow(
+                        ep,
+                        showTitle = ep.showTitle ?: favorites.shows.firstOrNull { it.id == ep.showId }?.title,
+                        onClick = { onEpisode(ep) },
+                    )
                 }
             }
             if (favorites.shows.isNotEmpty()) {
@@ -352,6 +375,7 @@ private fun ContinueTab(
     error: String?,
     onRetry: () -> Unit,
     onEpisode: (PodcastEpisode) -> Unit,
+    onRemove: (PodcastEpisode) -> Unit,
 ) {
     val s = LocalStrings.current
     when {
@@ -363,11 +387,18 @@ private fun ContinueTab(
             contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
         ) {
             items(episodes, key = { it.id }) { ep ->
-                EpisodeRow(ep, showTitle = ep.showTitle, onClick = { onEpisode(ep) })
+                EpisodeRow(
+                    ep,
+                    showTitle = ep.showTitle,
+                    onClick = { onEpisode(ep) },
+                    onRemove = { onRemove(ep) },
+                )
             }
         }
     }
 }
+
+private const val PODCAST_EPISODES_PAGE_SIZE = 50
 
 @Composable
 fun PodcastShowScreen(navController: NavHostController, showId: String) {
@@ -379,16 +410,50 @@ fun PodcastShowScreen(navController: NavHostController, showId: String) {
     val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<PodcastShowDetail?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var busyFavorite by remember { mutableStateOf(false) }
 
     suspend fun load(force: Boolean) {
         loading = true
         error = null
-        runCatching { music.podcastShow(showId, force) }
+        runCatching {
+            music.podcastShow(
+                showId,
+                force = force,
+                limit = PODCAST_EPISODES_PAGE_SIZE,
+                offset = 0,
+            )
+        }
             .onSuccess { detail = it; error = null }
             .onFailure { error = it.message ?: s.podcastsLoadError }
         loading = false
+    }
+
+    fun loadMore() {
+        val current = detail ?: return
+        if (loadingMore || !current.hasMore) return
+        loadingMore = true
+        scope.launch {
+            runCatching {
+                music.podcastShow(
+                    showId,
+                    force = false,
+                    limit = PODCAST_EPISODES_PAGE_SIZE,
+                    offset = current.episodes.size,
+                )
+            }.onSuccess { page ->
+                val latest = detail ?: current
+                val merged = (latest.episodes + page.episodes).distinctBy { it.id }
+                detail = latest.copy(
+                    episodes = merged,
+                    episodesTotal = page.episodesTotal.takeIf { it > 0 } ?: merged.size,
+                    hasMore = page.hasMore,
+                    refreshError = page.refreshError ?: latest.refreshError,
+                )
+            }.onFailure { toast(it.message ?: s.podcastsLoadError) }
+            loadingMore = false
+        }
     }
 
     LaunchedEffect(showId) { load(false) }
@@ -409,18 +474,30 @@ fun PodcastShowScreen(navController: NavHostController, showId: String) {
 
     fun playEpisode(episode: PodcastEpisode) {
         val current = detail ?: return
-        val pair = podcastQueue(current.episodes, episode.id, current.show)
-        if (pair == null) {
-            toast(s.podcastsPlaybackError)
-            return
+        scope.launch {
+            // Очередь должна идти по всем выпускам шоу, а не только по загруженной
+            // странице списка: догружаем полный список перед запуском.
+            val full = if (current.hasMore) {
+                runCatching {
+                    music.podcastShow(showId, force = false, limit = 500, offset = 0)
+                }.getOrNull()
+            } else {
+                null
+            }
+            val episodes = full?.episodes?.takeIf { it.isNotEmpty() } ?: current.episodes
+            val pair = podcastQueue(episodes, episode.id, current.show)
+            if (pair == null) {
+                toast(s.podcastsPlaybackError)
+                return@launch
+            }
+            player.play(
+                songs = pair.first,
+                startIndex = pair.second,
+                context = PlaybackContext.Podcast(current.show.id),
+                contextLabel = current.show.title,
+                startPositionMs = podcastResumePositionMs(episode.positionMs, episode.durationMs),
+            )
         }
-        player.play(
-            songs = pair.first,
-            startIndex = pair.second,
-            context = PlaybackContext.Podcast(current.show.id),
-            contextLabel = current.show.title,
-            startPositionMs = podcastResumePositionMs(episode.positionMs, episode.durationMs),
-        )
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -450,7 +527,8 @@ fun PodcastShowScreen(navController: NavHostController, showId: String) {
             }
             detail == null -> EmptyBox(s.podcastsLoadError)
             else -> {
-                val show = detail!!.show
+                val currentDetail = detail!!
+                val show = currentDetail.show
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 96.dp),
@@ -513,11 +591,35 @@ fun PodcastShowScreen(navController: NavHostController, showId: String) {
                             }
                         }
                     }
-                    if (detail!!.episodes.isEmpty()) {
+                    if (currentDetail.episodes.isEmpty()) {
                         item(key = "empty") { EmptyBox(s.podcastsContinueEmpty) }
                     } else {
-                        items(detail!!.episodes, key = { it.id }) { ep ->
+                        items(currentDetail.episodes, key = { it.id }) { ep ->
                             EpisodeRow(ep, showTitle = null, onClick = { playEpisode(ep) })
+                        }
+                    }
+                    if (currentDetail.hasMore) {
+                        item(key = "load-more") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (loadingMore) {
+                                    CircularProgressIndicator(Modifier.size(28.dp))
+                                } else {
+                                    val remaining = (currentDetail.episodesTotal - currentDetail.episodes.size)
+                                        .coerceAtLeast(0)
+                                    TextButton(onClick = { loadMore() }) {
+                                        Text(
+                                            if (remaining > 0) {
+                                                "${s.podcastsLoadMore} ($remaining)"
+                                            } else {
+                                                s.podcastsLoadMore
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -581,57 +683,134 @@ private fun ShowRow(show: PodcastShow, onClick: () -> Unit) {
     }
 }
 
+private fun formatPodcastDate(iso: String?): String? {
+    val raw = iso?.trim().orEmpty()
+    if (raw.length < 10) return null
+    val year = raw.substring(0, 4)
+    val month = raw.substring(5, 7)
+    val day = raw.substring(8, 10)
+    if (!year.all { it.isDigit() } || !month.all { it.isDigit() } || !day.all { it.isDigit() }) {
+        return null
+    }
+    return "$day.$month.$year"
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EpisodeRow(
     episode: PodcastEpisode,
     showTitle: String?,
     onClick: () -> Unit,
+    onRemove: (() -> Unit)? = null,
 ) {
     val s = LocalStrings.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-    ) {
-        showTitle?.takeIf { it.isNotBlank() }?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                episode.title,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (episode.played) {
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    Icons.Rounded.CheckCircle,
-                    contentDescription = s.podcastsPlayed,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    s.podcastsPlayed,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+    var menuExpanded by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Box {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = { if (onRemove != null) menuExpanded = true },
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                showTitle?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    episode.episodeNumber?.let { number ->
+                        Text(
+                            "№ $number",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                    }
+                    Text(
+                        episode.title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (episode.played) {
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            contentDescription = s.podcastsPlayed,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            s.podcastsPlayed,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (onRemove != null && !supportsPullToRefresh) {
+                        Spacer(Modifier.width(4.dp))
+                        IconButton(
+                            onClick = onRemove,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = s.podcastsRemoveFromContinue,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+                val durationSeconds = episode.duration?.takeIf { it > 0 }
+                    ?: (episode.durationMs / 1000).toInt().takeIf { it > 0 }
+                val meta = listOfNotNull(
+                    formatPodcastDate(episode.publishedAt),
+                    durationSeconds?.let { formatDuration(it) },
+                ).joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(
+                        meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                if (episode.inProgress && !episode.played && episode.durationMs > 0) {
+                    LinearProgressIndicator(
+                        progress = { podcastProgressFraction(episode.positionMs, episode.durationMs) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    )
+                }
+            }
+            if (onRemove != null) {
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(s.podcastsRemoveFromContinue) },
+                        onClick = {
+                            menuExpanded = false
+                            onRemove()
+                        },
+                    )
+                }
             }
         }
-        if (episode.inProgress && !episode.played && episode.durationMs > 0) {
-            LinearProgressIndicator(
-                progress = { podcastProgressFraction(episode.positionMs, episode.durationMs) },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            )
-        }
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
     }
 }
 

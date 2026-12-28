@@ -120,6 +120,7 @@
   "playerPlayingFrom": "Wiedergabe von:",
   "playerAutoplay": "Autoplay",
   "playerAutoplayDesc": "Setzt die Wiedergabe am Ende der Warteschlange mit ähnlichen Titeln fort",
+  "playerPlaybackError": "Titel konnte nicht abgespielt werden",
   "playerDragReorder": "Ziehen",
   "playerSoundEqualizer": "Ton / Equalizer",
   "playerSleepTimerOn": "Sleep-Timer • an",
@@ -451,5 +452,7 @@
   "podcastsSpeed": "Geschwindigkeit",
   "podcastsPlaybackError": "Folge konnte nicht abgespielt werden",
   "podcastsTabFavorites": "Favoriten",
-  "podcastsTabContinue": "Weiterhören"
+  "podcastsTabContinue": "Weiterhören",
+  "podcastsLoadMore": "Mehr laden",
+  "podcastsRemoveFromContinue": "Entfernen"
 }

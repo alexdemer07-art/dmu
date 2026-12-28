@@ -1,18 +1,26 @@
 package com.ozgen.navicloud.data
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
@@ -39,6 +47,7 @@ private val KEY_ALBUM_ART_GLOW = booleanPreferencesKey("appearance_album_art_glo
 
 @Singleton
 class SettingsRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val dataStore: DataStore<Preferences>,
 ) : OfflineModeSource, LyricsSettings, WaveGenresSettings {
     /** Свой scope: флаг нужен синхронно (StateFlow), а не только внутри Compose. */
@@ -64,7 +73,50 @@ class SettingsRepository @Inject constructor(
         dataStore.edit { it[KEY_STREAM_PROXY_FALLBACK] = enabled }
     }
 
-    override val offlineMode: Flow<Boolean> = dataStore.data.map { it[KEY_OFFLINE_MODE] ?: false }
+    /**
+     * Ручной тумблер «Офлайн-режим» ИЛИ реальная потеря сети. Без второго
+     * условия при пропаже интернета плеер ставил HTTP-URL нескачанных лайков
+     * и ловил ошибки вместо того, чтобы сразу играть локальные загрузки.
+     */
+    override val offlineMode: Flow<Boolean> =
+        combine(manualOfflineFlow(), onlineFlow()) { manual, online -> manual || !online }
+            .distinctUntilChanged()
+
+    private fun manualOfflineFlow(): Flow<Boolean> =
+        dataStore.data.map { it[KEY_OFFLINE_MODE] ?: false }
+
+    private fun onlineFlow(): Flow<Boolean> = callbackFlow {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        if (cm == null) {
+            trySend(true)
+            awaitClose { }
+            return@callbackFlow
+        }
+        fun currentOnline(): Boolean {
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+        trySend(currentOnline())
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                trySend(currentOnline())
+            }
+
+            override fun onLost(network: Network) {
+                trySend(currentOnline())
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                trySend(currentOnline())
+            }
+        }
+        cm.registerDefaultNetworkCallback(callback)
+        awaitClose { runCatching { cm.unregisterNetworkCallback(callback) } }
+    }.distinctUntilChanged()
 
     suspend fun setOfflineMode(enabled: Boolean) {
         dataStore.edit { it[KEY_OFFLINE_MODE] = enabled }

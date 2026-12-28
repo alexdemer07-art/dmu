@@ -15,7 +15,7 @@ interface VolumeSink {
     var volume: Float
 }
 
-/** Büyük kuyrukta gönderilen pencere — QueueSyncManager ile aynı sınırlar. */
+/** Büyük kuyrukta gönderilen pencere. */
 const val RC_MAX_QUEUE = 500
 const val RC_LOOKBACK = 100
 
@@ -87,7 +87,7 @@ fun interpolatedPositionMs(s: WireState, nowMs: Long): Long =
 
 /**
  * Gelen komutu lokal [PlayerController]'a uygular. **Çağrı `playerDispatcher`'da yapılmalı**
- * (Android Media3 yalnız ana thread — QueueSyncManager ile aynı kural). Tanınmayan/eksik argüman = no-op.
+ * (Android Media3 yalnız ana thread). Tanınmayan/eksik argüman = no-op.
  */
 suspend fun applyCmd(cmd: Cmd, player: PlayerController, volume: VolumeSink?) {
     when (cmd.op) {

@@ -58,9 +58,6 @@ interface SubsonicApi {
     @GET("getStarred2")
     suspend fun getStarred2(): SubsonicEnvelope
 
-    @GET("getRandomSongs")
-    suspend fun getRandomSongs(@Query("size") size: Int = 50): SubsonicEnvelope
-
     @GET("star")
     suspend fun star(
         @Query("id") id: String? = null,
@@ -155,17 +152,4 @@ interface SubsonicApi {
     /** DMU extension: pre-resolve the sources of the next tracks so transitions are instant. */
     @GET("warm")
     suspend fun warm(@Query("ids") ids: String): SubsonicEnvelope
-
-    // Kuyruk senkronu — savePlayQueue POST form (büyük kuyruk = uzun id listesi, URL limitini
-    // aşmasın; auth interceptor query'ye eklendiği için gövde sadece kuyruk verisi taşır).
-    @FormUrlEncoded
-    @POST("savePlayQueue")
-    suspend fun savePlayQueue(
-        @Field("id") ids: List<String>,
-        @Field("current") current: String?,
-        @Field("position") position: Long?,
-    ): SubsonicEnvelope
-
-    @GET("getPlayQueue")
-    suspend fun getPlayQueue(): SubsonicEnvelope
 }

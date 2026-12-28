@@ -217,7 +217,15 @@ private class PodcastQueueCore : PlaybackQueue {
     override suspend fun warm(ids: List<String>) = Unit
     override suspend fun filterForOffline(songs: List<Song>): List<Song> = songs
     override suspend fun fetchContinuation(context: PlaybackContext?, chunk: Int, excludeIds: Collection<String>) = emptyList<Song>()
-    override suspend fun persist(songs: List<Song>, index: Int, positionMs: Long, contextLabel: String?) = Unit
+    override suspend fun persist(
+        songs: List<Song>,
+        index: Int,
+        positionMs: Long,
+        contextLabel: String?,
+        context: PlaybackContext?,
+        endless: Boolean,
+        shuffle: Boolean,
+    ) = Unit
     override suspend fun restore(): QueueCore.RestoredQueue? = null
     override suspend fun clearPersisted() = Unit
 }
