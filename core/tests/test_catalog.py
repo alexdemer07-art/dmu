@@ -126,6 +126,11 @@ def test_search_endpoint_reports_catalog_failure(client, monkeypatch):
 
 # --- Поиск: без альбомов, транслит и релевантность ---------------------------
 
+def test_latin_hint_transliterates_uppercase_cyrillic():
+    assert catalog.latin_hint("Сектор Газа") == "sektor gaza"
+    assert catalog.latin_hint("Крапива Джаз") == "krapiva jazz"
+
+
 def _raw_track(track_id, title, album="Альбом", album_id=4, *, artist_id=92, artist="Linkin Park"):
     return {
         "id": track_id,
@@ -219,6 +224,41 @@ async def test_search_adds_matching_artist_from_tracks(tmp_path, monkeypatch):
     assert "Krapiva Jazz" in names, "исполнитель из совпавшего трека должен попасть в артистов"
     assert "O Rappa" not in names[: names.index("Krapiva Jazz")], "несовпавший мусор ниже"
     assert result["albums"] == []
+
+
+@pytest.mark.anyio
+async def test_search_prefers_artist_with_albums_over_empty_cyrillic_stub(tmp_path, monkeypatch):
+    """«Сектор Газа» находит Sektor Gaza, а пустой дубль-заглушка не дублирует карточку."""
+    db = tmp_path / "dmu.db"
+    init_db(db)
+
+    real = {"id": 3083691, "name": "Sektor Gaza", "nb_album": 16, "nb_fan": 122378,
+            "picture_medium": "http://pic/real"}
+    stub = {"id": 6459787, "name": "Сектор Газа", "nb_album": 0, "nb_fan": 846,
+            "picture_medium": "http://pic/stub"}
+    ex = {"id": 248537442, "name": "Сектор Газа EX", "nb_album": 2, "nb_fan": 263,
+          "picture_medium": "http://pic/ex"}
+
+    async def fake_deezer(path, params, db_path, *, ttl=600):
+        if path == "/search":
+            return {"data": []}
+        if path == "/search/artist":
+            if params["q"] == "Сектор Газа":
+                return {"data": [ex, stub]}
+            if params["q"] == "sektor gaza":
+                return {"data": [real]}
+            return {"data": []}
+        raise AssertionError(f"неожиданный запрос к Deezer: {path}")
+
+    monkeypatch.setattr(catalog, "deezer", fake_deezer)
+
+    result = await catalog.search(db, "Сектор Газа", limit=25)
+    artists = result["artists"]
+
+    assert artists[0]["id"] == "3083691"
+    assert artists[0]["albums"] == 16
+    assert "6459787" not in [artist["id"] for artist in artists]
+    assert artists[1]["id"] == "248537442"
 
 
 @pytest.mark.anyio

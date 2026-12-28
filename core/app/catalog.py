@@ -244,14 +244,14 @@ def _has_cyrillic(text: str) -> bool:
 
 
 def latin_hint(query: str) -> str:
-    """Латинская подсказка для кириллицы: «крапива джаз» → `krapiva jazz`."""
+    """Латинская подсказка для кириллицы: «Сектор Газа» → `sektor gaza`."""
     words = []
     for word in query.split():
-        low = word.lower()
+        low = word.casefold().replace("ё", "е")
         if low in _LOANWORDS:
             words.append(_LOANWORDS[low])
         else:
-            words.append("".join(_TRANSLIT.get(ch, ch) for ch in word))
+            words.append("".join(_TRANSLIT.get(ch, ch) for ch in low))
     return " ".join(words).strip()
 
 
@@ -353,6 +353,51 @@ def _ranked(items: list[dict], groups: list[set[str]], text_of) -> list[dict]:
     return [item for _, _, item in scored]
 
 
+def artist_name_key(text: Any) -> str:
+    """Ключ имени артиста через транслит: «Сектор Газа» == «Sektor Gaza»."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    tokens = _words(latin_hint(raw))
+    return " ".join(tokens) if tokens else raw.casefold()
+
+
+def _artist_popularity(raw: dict) -> tuple[int, int, int]:
+    def as_int(value: Any) -> int:
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    albums = as_int(raw.get("nb_album"))
+    return (1 if albums > 0 else 0, albums, as_int(raw.get("nb_fan")))
+
+
+def _rank_artists(items: list[dict], groups: list[set[str]]) -> list[dict]:
+    """Совпадение слов → артист с альбомами/популярнее → порядок Deezer.
+
+    Дубли одного имени в кириллице и латинице схлопываются в одну карточку:
+    иначе пустая заглушка Deezer («Сектор Газа», 0 альбомов) стоит рядом с
+    настоящим артистом («Sektor Gaza», 16 альбомов).
+    """
+    scored = []
+    for index, item in enumerate(items):
+        score = _match_score(groups, item.get("name"))
+        pop = _artist_popularity(item)
+        scored.append((index, score, pop, item))
+    scored.sort(key=lambda row: (-row[1], tuple(-v for v in row[2]), row[0]))
+    ranked: list[dict] = []
+    seen_names: set[str] = set()
+    for _, _, _, item in scored:
+        key = artist_name_key(item.get("name"))
+        if key and key in seen_names:
+            continue
+        if key:
+            seen_names.add(key)
+        ranked.append(item)
+    return ranked
+
+
 async def search(db_path: Path, query: str, limit: int = 25) -> dict:
     """Поиск треков и артистов в Deezer. Альбомы по названию не ищем.
 
@@ -416,11 +461,7 @@ async def search(db_path: Path, query: str, limit: int = 25) -> dict:
         known_artist_ids.add(artist_id)
         derived.append({"id": artist.get("id"), "name": artist_name})
 
-    artists_ranked = _ranked(
-        raw_artists + derived,
-        groups,
-        lambda raw: raw.get("name"),
-    )
+    artists_ranked = _rank_artists(raw_artists + derived, groups)
 
     return {
         "query": query,
@@ -443,22 +484,9 @@ async def artist_with_albums(db_path: Path, artist_id: str) -> dict:
 ARTIST_PAGE_TTL = 3600
 
 
-async def artist_page(db_path: Path, artist_id: str) -> dict:
-    """Экран артиста: вся дискография Deezer, топ, похожие + ensure в каталоге.
-
-    Каждый источник деградирует отдельно: упавший топ или похожие не должны
-    прятать дискографию. Если Deezer недоступен целиком, отдаём локальные
-    альбомы артиста (как старый `getArtist`), а без локального артиста — ошибка.
-    """
-    import asyncio
-
-    raw = str(artist_id or "").strip()
-    if raw.startswith("ar_"):
-        raw = raw[3:]
-    local_id = f"ar_{raw}" if raw else str(artist_id or "")
-    if not raw.isdigit():
-        raise CatalogError(f"Artist not found: {artist_id}")
-
+async def _fetch_artist_bundle(
+    db_path: Path, raw: str
+) -> tuple[dict | None, dict | None, dict | None, dict | None, str | None]:
     results = await asyncio.gather(
         deezer(f"/artist/{raw}", {}, db_path, ttl=ARTIST_PAGE_TTL),
         deezer(f"/artist/{raw}/albums", {"limit": 100}, db_path, ttl=ARTIST_PAGE_TTL),
@@ -466,9 +494,99 @@ async def artist_page(db_path: Path, artist_id: str) -> dict:
         deezer(f"/artist/{raw}/related", {"limit": 8}, db_path, ttl=ARTIST_PAGE_TTL),
         return_exceptions=True,
     )
-    artist_raw, albums_raw, top_raw, related_raw = [
-        None if isinstance(result, Exception) else result for result in results
-    ]
+    payloads = [None if isinstance(result, Exception) else result for result in results]
+    error = next((str(result) for result in results if isinstance(result, Exception)), None)
+    return payloads[0], payloads[1], payloads[2], payloads[3], error
+
+
+async def _resolve_artist_alias(
+    db_path: Path, raw: str, artist_raw: dict
+) -> str | None:
+    """Пустой дубль Deezer в кириллице → тот же артист в латинице с альбомами.
+
+    У Deezer бывают пары «Сектор Газа» (0 альбомов) и «Sektor Gaza» (16):
+    сравниваем имена после транслита и выбираем кандидата с дискографией.
+    """
+    name = str(artist_raw.get("name") or "").strip()
+    key = artist_name_key(name)
+    if not key:
+        return None
+    queries = [name]
+    hint = latin_hint(name)
+    if hint and hint != name.casefold():
+        queries.append(hint)
+    candidates: list[dict] = []
+    for query in queries:
+        try:
+            found = await deezer(
+                "/search/artist", {"q": query, "limit": 12}, db_path, ttl=ARTIST_PAGE_TTL
+            )
+        except CatalogError:
+            continue
+        if isinstance(found, dict):
+            candidates.extend(
+                item for item in found.get("data") or [] if isinstance(item, dict)
+            )
+    best: tuple[tuple[int, int], str] | None = None
+    for item in candidates:
+        candidate_id = str(item.get("id") or "")
+        if not candidate_id or candidate_id == raw:
+            continue
+        if artist_name_key(item.get("name")) != key:
+            continue
+        try:
+            albums_count = int(item.get("nb_album") or 0)
+            fans_count = int(item.get("nb_fan") or 0)
+        except (TypeError, ValueError):
+            continue
+        if albums_count <= 0:
+            continue
+        rank = (albums_count, fans_count)
+        if best is None or rank > best[0]:
+            best = (rank, candidate_id)
+    return best[1] if best else None
+
+
+async def artist_page(db_path: Path, artist_id: str) -> dict:
+    """Экран артиста: вся дискография Deezer, топ, похожие + ensure в каталоге.
+
+    Каждый источник деградирует отдельно: упавший топ или похожие не должны
+    прятать дискографию. Если Deezer недоступен целиком, отдаём локальные
+    альбомы артиста (как старый `getArtist`), а без локального артиста — ошибка.
+    """
+    raw = str(artist_id or "").strip()
+    if raw.startswith("ar_"):
+        raw = raw[3:]
+    local_id = f"ar_{raw}" if raw else str(artist_id or "")
+    if not raw.isdigit():
+        raise CatalogError(f"Artist not found: {artist_id}")
+
+    artist_raw, albums_raw, top_raw, related_raw, fetch_error = await _fetch_artist_bundle(
+        db_path, raw
+    )
+
+    # Пустая кириллическая заглушка Deezer: ищем настоящего артиста по имени.
+    if (
+        isinstance(artist_raw, dict)
+        and isinstance(albums_raw, dict)
+        and not (albums_raw.get("data") or [])
+    ):
+        alias_id = await _resolve_artist_alias(db_path, raw, artist_raw)
+        if alias_id:
+            alias_artist, alias_albums, alias_top, alias_related, _ = await _fetch_artist_bundle(
+                db_path, alias_id
+            )
+            if (
+                isinstance(alias_artist, dict)
+                and isinstance(alias_albums, dict)
+                and (alias_albums.get("data") or [])
+            ):
+                raw = alias_id
+                local_id = f"ar_{raw}"
+                artist_raw = alias_artist
+                albums_raw = alias_albums
+                top_raw = alias_top if isinstance(alias_top, dict) else top_raw
+                related_raw = alias_related if isinstance(alias_related, dict) else related_raw
 
     artist_card: dict
     artist_name = ""
@@ -490,11 +608,7 @@ async def artist_page(db_path: Path, artist_id: str) -> dict:
                 (local_id,),
             ).fetchone()
         if row is None:
-            first_error = next(
-                (r for r in results if isinstance(r, Exception)),
-                CatalogError(f"Artist not found: {artist_id}"),
-            )
-            raise CatalogError(str(first_error))
+            raise CatalogError(fetch_error or f"Artist not found: {artist_id}")
         artist_name = str(row["name"] or "")
         artist_card = {
             "id": row["id"],

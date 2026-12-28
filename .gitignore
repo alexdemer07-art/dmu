@@ -1,0 +1,52 @@
+# Secrets and environment
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.ppk
+*.key
+*.secret
+secrets/
+
+# Runtime data
+**/data/
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/*.jsonl
+**/*.bak
+**/*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Build output
+build/
+dist/
+.gradle/
+.kotlin/
+captures/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Android / desktop local artifacts
+client/desktop/packaging/
+client/desktop/libs/*.7z
+client/desktop/libs/*.dll
+client/desktop/libs/*.exe
+client/desktop/libs/*.so*
+client/desktop/installer/*.exe
+client/desktop/installer/*.rpm
+client/desktop/installer/*.deb
+client/desktop/smtc-helper/target/

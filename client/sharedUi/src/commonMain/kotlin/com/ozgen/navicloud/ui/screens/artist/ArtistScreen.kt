@@ -109,7 +109,8 @@ class ArtistViewModel(
         }
     }
 
-    fun playbackContext(): PlaybackContext = PlaybackContext.Artist(artistId)
+    fun playbackContext(): PlaybackContext =
+        PlaybackContext.Artist(_state.value.detail?.artist?.id ?: artistId)
 
     /**
      * «Играть»/«Перемешать» = радио артиста: сервер собирает волну вокруг его

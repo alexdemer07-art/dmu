@@ -135,6 +135,83 @@ async def test_artist_page_falls_back_to_local_albums_when_deezer_is_down(client
     assert body["similar"] == []
 
 
+async def test_artist_page_resolves_empty_cyrillic_stub_to_latin_discography(client, db, monkeypatch):
+    """Пустой дубль «Сектор Газа» (6459787) ведёт на Sektor Gaza (3083691) с альбомами."""
+    routes = {
+        "/artist/6459787": {"id": 6459787, "name": "Сектор Газа", "picture_medium": "http://pic/stub"},
+        "/artist/6459787/albums": {"data": []},
+        "/artist/6459787/top": {"data": []},
+        "/artist/6459787/related": {"data": []},
+        "/artist/3083691": {"id": 3083691, "name": "Sektor Gaza", "picture_medium": "http://pic/real"},
+        "/artist/3083691/albums": {
+            "data": [
+                {
+                    "id": 6719163,
+                    "title": "Nazhmi Na Gaz",
+                    "release_date": "2013-02-25",
+                    "nb_tracks": 14,
+                    "cover_medium": "http://c/1",
+                }
+            ]
+        },
+        "/artist/3083691/top": {
+            "data": [raw_track(68608632, 3083691, "Sektor Gaza", "Kolkhoznyy Pank", 6719163, "Kolkhoznyy Pank")]
+        },
+        "/artist/3083691/related": {"data": []},
+    }
+    real = routes["/artist/3083691"]
+    real_search = {"id": 3083691, "name": "Sektor Gaza", "nb_album": 16, "nb_fan": 122378}
+
+    async def fake(path, params, db_path, *, ttl=600):
+        if path == "/search/artist":
+            if params["q"] in ("Сектор Газа", "sektor gaza"):
+                return {"data": [real_search]}
+            return {"data": []}
+        if path not in routes:
+            raise catalog.CatalogError(f"Deezer unavailable: {path}")
+        return routes[path]
+
+    monkeypatch.setattr(catalog, "deezer", fake)
+
+    body = client.get("/api/artist/ar_6459787", params=auth()).json()
+
+    assert body["status"] == "ok"
+    assert body["artist"]["id"] == "ar_3083691"
+    assert body["artist"]["name"] == "Sektor Gaza"
+    assert body["artist"]["albumCount"] == 1
+    assert [a["id"] for a in body["albums"]] == ["al_6719163"]
+    assert [s["id"] for s in body["top"]] == ["tr_68608632"]
+    with connect(db) as conn:
+        rows = conn.execute(
+            "SELECT id, name FROM artists WHERE id IN ('ar_6459787', 'ar_3083691') ORDER BY id"
+        ).fetchall()
+    assert [(row["id"], row["name"]) for row in rows] == [("ar_3083691", "Sektor Gaza")]
+
+
+async def test_artist_page_keeps_empty_artist_without_same_name_alias(client, monkeypatch):
+    routes = {
+        "/artist/6459787": {"id": 6459787, "name": "Сектор Газа", "picture_medium": "http://pic/stub"},
+        "/artist/6459787/albums": {"data": []},
+        "/artist/6459787/top": {"data": []},
+        "/artist/6459787/related": {"data": []},
+    }
+
+    async def fake(path, params, db_path, *, ttl=600):
+        if path == "/search/artist":
+            # Похожее имя, но не тот же артист — подменять нельзя.
+            return {"data": [{"id": 4615538, "name": "Сектор Газовой Атаки", "nb_album": 46, "nb_fan": 592}]}
+        if path not in routes:
+            raise catalog.CatalogError(f"Deezer unavailable: {path}")
+        return routes[path]
+
+    monkeypatch.setattr(catalog, "deezer", fake)
+
+    body = client.get("/api/artist/ar_6459787", params=auth()).json()
+    assert body["status"] == "ok"
+    assert body["artist"]["id"] == "ar_6459787"
+    assert body["albums"] == []
+
+
 async def test_artist_page_unknown_artist_is_error(client, monkeypatch):
     monkeypatch.setattr(catalog, "deezer", fake_deezer({}))
     body = client.get("/api/artist/ar_404", params=auth()).json()
