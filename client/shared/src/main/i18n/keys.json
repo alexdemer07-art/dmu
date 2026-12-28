@@ -1,0 +1,629 @@
+{
+  "commonBack": {},
+  "commonDelete": {},
+  "commonSave": {},
+  "commonCancel": {},
+  "commonClose": {},
+  "commonClear": {},
+  "commonRetry": {},
+  "commonPlay": {},
+  "commonPause": {},
+  "commonShuffle": {},
+  "commonNext": {},
+  "commonPrevious": {},
+  "commonRepeat": {},
+  "commonRefresh": {},
+  "commonSettings": {},
+  "commonAdd": {},
+  "commonCreate": {},
+  "commonDownload": {},
+  "commonOptions": {},
+  "commonPlayNext": {},
+  "commonAddToQueue": {},
+  "commonGoToAlbum": {},
+  "commonFavorite": {},
+  "commonDownloadQueued": {},
+  "commonConnectionLost": {},
+  "commonPassword": {},
+  "commonSongCount": {
+    "params": [
+      "count:Int"
+    ]
+  },
+  "homeGreetingMorning": {},
+  "homeGreetingAfternoon": {},
+  "homeGreetingEvening": {},
+  "homeServers": {},
+  "homeWaveSection": {},
+  "homeWaveChartHint": {},
+  "homeNewReleasesTitle": {},
+  "homeEmpty": {},
+  "homeSubgenreEmpty": {},
+  "homeChartWorld": {},
+  "homeChartRussia": {},
+  "homeGenrePop": {},
+  "homeGenreElectronic": {},
+  "homeGenreHipHopRnb": {},
+  "homeGenreRockAlt": {},
+  "homeGenreAfroLatin": {},
+  "homeGenreJazzClassical": {},
+  "homeGenreChanson": {},
+  "homeGenreFolkAcoustic": {},
+  "homeGenreBlues": {},
+  "homeArtistRadioLabel": {
+    "params": [
+      "name:String"
+    ]
+  },
+  "albumLoadError": {},
+  "albumType": {},
+  "albumFooterSummary": {
+    "params": [
+      "count:Int",
+      "duration:String"
+    ]
+  },
+  "artistLoadError": {},
+  "artistAlbumCount": {
+    "params": [
+      "count:Int"
+    ]
+  },
+  "artistPopular": {},
+  "artistAlbums": {},
+  "artistSimilar": {},
+  "artistAbout": {},
+  "artistBioCollapse": {},
+  "artistBioExpand": {},
+  "libraryTabPlaylists": {},
+  "libraryTabAlbums": {},
+  "libraryTabArtists": {},
+  "libraryTabFavorites": {},
+  "libraryTabDownloads": {},
+  "libraryCtxShuffleMix": {},
+  "libraryTitle": {},
+  "librarySearchHint": {},
+  "libraryPlaylistSubtitle": {
+    "params": [
+      "count:Int"
+    ]
+  },
+  "librarySortRecent": {},
+  "librarySortAlpha": {},
+  "libraryView": {},
+  "libraryAlbumSubtitle": {
+    "params": [
+      "artist:String"
+    ]
+  },
+  "libraryDownloadsGrouped": {},
+  "libraryDownloadsFlat": {},
+  "libraryToggleGrouping": {},
+  "libraryUnknownAlbum": {},
+  "libraryDownloadsEmpty": {},
+  "libraryFavoritesEmpty": {},
+  "libraryShuffleAll": {},
+  "loginConnectionFailed": {},
+  "loginSubtitle": {},
+  "loginOtherServer": {},
+  "loginServerName": {},
+  "loginServerUrl": {},
+  "loginServerUrlHint": {},
+  "loginUsername": {},
+  "loginPassword": {},
+  "loginConnect": {},
+  "playlistLoadError": {},
+  "playlistHeaderSubtitle": {
+    "params": [
+      "count:Int"
+    ]
+  },
+  "searchSongs": {},
+  "searchArtists": {},
+  "searchHint": {},
+  "searchRecent": {},
+  "searchRemoveRecent": {},
+  "licensesLgplOrLater": {},
+  "licensesMpvNote": {},
+  "licensesFfmpegNote": {},
+  "licensesJnaNote": {},
+  "licensesWindowsRsNote": {},
+  "licensesTitle": {},
+  "licensesIntro": {},
+  "licensesOpen": {},
+  "playerNowPlaying": {},
+  "playerSelectDevice": {},
+  "playerMiniPlayer": {},
+  "playerSleepMinutesShort": {
+    "params": [
+      "minutes:Int"
+    ]
+  },
+  "playerSleepEndOfTrack": {},
+  "playerSleepEndOfQueue": {},
+  "playerSleepTimer": {},
+  "playerTrackInfo": {},
+  "playerLyrics": {},
+  "playerDislike": {},
+  "playerMute": {},
+  "playerUnmute": {},
+  "playerUpNext": {
+    "params": [
+      "artist:String",
+      "title:String"
+    ]
+  },
+  "playerUpNextTitle": {
+    "params": [
+      "title:String"
+    ]
+  },
+  "playerQueue": {},
+  "playerStop": {},
+  "playerPlayingFrom": {},
+  "playerAutoplay": {},
+  "playerAutoplayDesc": {},
+  "playerPlaybackError": {},
+  "playerDragReorder": {},
+  "playerSoundEqualizer": {},
+  "playerSleepTimerOn": {},
+  "playerSleepRemaining": {},
+  "playerSleepEndOfTrackTitle": {},
+  "playerSleepWillStop": {},
+  "playerSleepEndOfQueueTitle": {},
+  "playerSleepCancel": {},
+  "playerSleepMinutes": {
+    "params": [
+      "m:Int"
+    ]
+  },
+  "playerLyricsLoading": {},
+  "playerLyricsEmpty": {},
+  "playerOfflineNoDownloads": {},
+  "devicePickerThisDevice": {},
+  "devicePickerEditName": {},
+  "devicePickerBusy": {},
+  "devicePickerPlayingHere": {},
+  "devicePickerConnecting": {},
+  "devicePickerAddedManually": {},
+  "devicePickerForgetDevice": {},
+  "devicePickerNoDevices": {},
+  "devicePickerConnectFailed": {},
+  "devicePickerAddByIp": {},
+  "devicePickerDeviceName": {},
+  "devicePickerAddByIpHint": {},
+  "devicePickerSelected": {},
+  "songItemMenu": {},
+  "songMenuAddToPlaylist": {},
+  "songMenuNewPlaylist": {},
+  "playlistNameHint": {},
+  "songMenuRemoveFromPlaylist": {},
+  "playlistToastRemoved": {},
+  "playlistToastEditFailed": {},
+  "playlistRename": {},
+  "playlistDelete": {},
+  "playlistDeleteConfirmTitle": {},
+  "playlistDeleteConfirmBody": {
+    "params": [
+      "name:String"
+    ]
+  },
+  "playlistToastDeleted": {},
+  "playlistReadOnlyBadge": {},
+  "playlistToastReadOnly": {},
+  "playlistEmptyHint": {},
+  "playlistSuggestions": {},
+  "playlistSuggestionAdded": {},
+  "songMenuGoToArtist": {},
+  "songMenuRemoveFromQueue": {},
+  "songMenuRemoveDownload": {},
+  "songMenuRemoveFavorite": {},
+  "songMenuAddFavorite": {},
+  "songMenuInfo": {},
+  "songMenuWaveByTrack": {},
+  "songMenuWaveByTrackLoading": {},
+  "songMenuWaveByTrackFailed": {},
+  "songMenuWaveByTrackLabel": {
+    "params": [
+      "title:String"
+    ]
+  },
+  "songMenuWaveByArtist": {},
+  "songMenuWaveByArtistLoading": {},
+  "songMenuWaveByArtistLabel": {
+    "params": [
+      "name:String"
+    ]
+  },
+  "artistWaveStart": {},
+  "songMenuToastPlayNext": {},
+  "songMenuToastAddedToQueue": {},
+  "songMenuPlaylistsLoading": {},
+  "songMenuToastAddedToPlaylist": {
+    "params": [
+      "name:String"
+    ]
+  },
+  "songMenuToastAddFailed": {},
+  "trackInfoFormat": {},
+  "trackInfoBitRate": {},
+  "trackInfoSampleRate": {},
+  "trackInfoBitDepth": {},
+  "trackInfoChannels": {},
+  "trackInfoDuration": {},
+  "trackInfoYear": {},
+  "trackInfoSize": {},
+  "trackInfoStream": {},
+  "trackInfoStreamOriginal": {},
+  "trackInfoChannelMono": {},
+  "trackInfoChannelStereo": {},
+  "trackInfoChannelOther": {
+    "params": [
+      "n:Int"
+    ]
+  },
+  "collectionShufflePlay": {},
+  "collectionRemoveDownloads": {},
+  "collectionDownloaded": {},
+  "audioFxBassBoost": {},
+  "audioFxWidth": {},
+  "audioFxAmbience": {},
+  "audioFxNotSupported": {},
+  "audioFxLoudness": {},
+  "audioFxSheetTitle": {},
+  "audioFxThisDeviceOnly": {},
+  "audioFxEqualizer": {},
+  "rootTabHome": {},
+  "rootTabSearch": {},
+  "rootTabLibrary": {},
+  "rootRemoteDeviceFallback": {},
+  "rootControllingRemote": {
+    "params": [
+      "peerName:String"
+    ]
+  },
+  "rootSwitchToThisDevice": {},
+  "rootControlledRemotely": {},
+  "rootTakeControl": {},
+  "rootPairingCodeTitle": {},
+  "rootEnterCodeOnConnecting": {},
+  "rootPassword": {},
+  "rootPairing": {},
+  "rootEnterPasswordFor": {
+    "params": [
+      "peerName:String"
+    ]
+  },
+  "rootEnterCodeFrom": {
+    "params": [
+      "peerName:String"
+    ]
+  },
+  "rootConnect": {},
+  "rootPair": {},
+  "rootResumeTitle": {},
+  "rootResume": {},
+  "settingsTitle": {},
+  "settingsServersSection": {},
+  "settingsAddServer": {},
+  "settingsPlaybackSection": {},
+  "settingsStreamQuality": {},
+  "settingsOfflineMode": {},
+  "settingsOfflineModeDesc": {},
+  "settingsPrefetch": {},
+  "settingsPrefetchDesc": {},
+  "settingsPrefetchWifiOnly": {},
+  "settingsPrefetchWifiOnlyDesc": {},
+  "settingsInternetLyrics": {},
+  "settingsInternetLyricsDesc": {},
+  "settingsTrackGenres": {},
+  "settingsTrackGenresDesc": {},
+  "settingsLibrarySection": {},
+  "settingsScanLibrary": {},
+  "settingsScanScanning": {
+    "params": [
+      "items:Long"
+    ]
+  },
+  "settingsScanDone": {
+    "params": [
+      "items:Long"
+    ]
+  },
+  "settingsScanIdleDesc": {},
+  "settingsScanFull": {},
+  "settingsCacheSection": {},
+  "settingsStreamCache": {},
+  "settingsImageCache": {},
+  "settingsImageCacheDesc": {
+    "params": [
+      "size:String"
+    ]
+  },
+  "settingsDownloadsSection": {},
+  "settingsDownloadLiked": {},
+  "settingsDownloadLikedDesc": {},
+  "settingsDownloadWifiOnly": {},
+  "settingsDownloadWifiOnlyDesc": {},
+  "settingsDownloadDeleteAll": {},
+  "settingsDownloadsOfFavourites": {
+    "params": [
+      "done:Int",
+      "total:Int"
+    ]
+  },
+  "settingsUpdateCheck": {},
+  "settingsUpdateChecking": {},
+  "settingsUpdateLatest": {},
+  "settingsUpdateAvailable": {
+    "params": [
+      "version:String"
+    ]
+  },
+  "settingsUpdateAvailableDesc": {},
+  "settingsUpdateDownloading": {
+    "params": [
+      "version:String",
+      "percent:Int"
+    ]
+  },
+  "settingsUpdatePermission": {},
+  "settingsUpdatePermissionDesc": {},
+  "settingsUpdateFailed": {},
+  "settingsUpdateRetry": {},
+  "settingsUpdateReady": {},
+  "updateChannel": {},
+  "updateChannelDesc": {},
+  "updateNotifDownloading": {
+    "params": [
+      "version:String",
+      "percent:Int"
+    ]
+  },
+  "updateNotifReady": {
+    "params": [
+      "version:String"
+    ]
+  },
+  "updateNotifFailed": {},
+  "settingsRemoteControlSection": {},
+  "settingsRemoteControlDesc": {},
+  "settingsAboutSection": {},
+  "settingsLicensesDesc": {},
+  "settingsSourceCode": {},
+  "settingsStreamQualityDialogNote": {},
+  "settingsCacheLimitDialogTitle": {},
+  "settingsCacheLimitDialogNote": {},
+  "settingsClearDownloadsDialogTitle": {},
+  "settingsClearDownloadsBody": {
+    "params": [
+      "count:Int",
+      "size:String"
+    ]
+  },
+  "settingsAppSection": {},
+  "settingsLanguage": {},
+  "languageSystem": {},
+  "languageTurkish": {},
+  "languageEnglish": {},
+  "languageGerman": {},
+  "languageRussian": {},
+  "downloadInProgress": {
+    "params": [
+      "title:String"
+    ]
+  },
+  "downloadWaitingForWifi": {
+    "params": [
+      "title:String"
+    ]
+  },
+  "downloadQueuedSuffix": {
+    "params": [
+      "count:Int"
+    ]
+  },
+  "downloadNotificationChannel": {},
+  "downloadNotificationChannelDesc": {},
+  "downloadNotificationPreparing": {},
+  "downloadNotificationLeft": {
+    "params": [
+      "count:Int"
+    ]
+  },
+  "dsettingsAudioEngine": {},
+  "dsettingsAudioBackendDefault": {},
+  "dsettingsCloseToTrayTitle": {},
+  "dsettingsCloseToTraySubtitle": {},
+  "dsettingsLicensesSubtitle": {},
+  "trayShow": {},
+  "trayHiddenHint": {},
+  "waveEmptyTitle": {},
+  "waveEmptyBody": {},
+  "waveHeroSubtitle": {
+    "params": [
+      "count:Int"
+    ]
+  },
+  "trayExit": {},
+  "miniAlwaysOnTop": {},
+  "miniVinylView": {},
+  "miniExpand": {},
+  "miniStandardView": {},
+  "deviceDefaultDesktopName": {},
+  "streamQualityLabel": {
+    "enum": "com.ozgen.navicloud.data.StreamQuality",
+    "param": "quality",
+    "cases": [
+      "RAW",
+      "HIGH",
+      "MEDIUM",
+      "LOW"
+    ]
+  },
+  "eqPresetLabel": {
+    "enum": "com.ozgen.navicloud.audio.EqPreset",
+    "param": "preset",
+    "cases": [
+      "FLAT",
+      "ROCK",
+      "POP",
+      "JAZZ",
+      "CLASSICAL"
+    ]
+  },
+  "reverbPresetLabel": {
+    "enum": "com.ozgen.navicloud.audio.ReverbPreset",
+    "param": "preset",
+    "cases": [
+      "SMALL_ROOM",
+      "MEDIUM_ROOM",
+      "LARGE_ROOM",
+      "MEDIUM_HALL",
+      "LARGE_HALL",
+      "PLATE"
+    ]
+  },
+  "homeSectionTitle": {
+    "enum": "com.ozgen.navicloud.core.model.HomeSectionType",
+    "param": "type",
+    "cases": [
+      "RECENT",
+      "NEWEST",
+      "FREQUENT",
+      "RANDOM",
+      "STARRED"
+    ]
+  },
+  "offlineContentUnavailable": {},
+  "settingsAppearanceSection": {},
+  "settingsAccentColor": {},
+  "settingsAccentColorDesc": {},
+  "settingsAccentAuto": {},
+  "settingsAccentViolet": {},
+  "settingsAccentRose": {},
+  "settingsAccentPeach": {},
+  "settingsAccentAmber": {},
+  "settingsAccentMint": {},
+  "settingsAccentSky": {},
+  "settingsPreferBlack": {},
+  "settingsPreferBlackDesc": {},
+  "settingsAlbumArtGlow": {},
+  "settingsAlbumArtGlowDesc": {},
+  "settingsUiScale": {},
+  "settingsUiScaleDesc": {},
+  "uiScaleAuto": {},
+  "settingsGridDensity": {},
+  "settingsGridDensityDesc": {},
+  "gridDensityCompact": {},
+  "gridDensityComfortable": {},
+  "gridDensityLarge": {},
+  "hiDpiHintTitle": {},
+  "hiDpiHintBody": {},
+  "collectionSyncedToast": {},
+  "collectionRemoveDownloadsConfirmTitle": {},
+  "collectionRemoveDownloadsConfirmBody": {},
+  "collectionRemoveDownloadsConfirm": {},
+  "durationHm": {
+    "params": [
+      "h:Int",
+      "m:Int"
+    ]
+  },
+  "durationH": {
+    "params": [
+      "h:Int"
+    ]
+  },
+  "durationM": {
+    "params": [
+      "m:Int"
+    ]
+  },
+  "importTitle": {},
+  "importLinkLabel": {},
+  "importLinkHint": {},
+  "importButton": {},
+  "importStageFetching": {},
+  "importStageResolving": {},
+  "importHowTitle": {},
+  "importHowBody": {},
+  "importVpnNote": {},
+  "importResultFound": {},
+  "importResultAdded": {},
+  "importResultQueued": {},
+  "importErrNotPlaylist": {},
+  "importErrVpn": {},
+  "importErrPrivate": {},
+  "importErrEmpty": {},
+  "importErrUpstream": {},
+  "importErrNetwork": {},
+  "importErrServer": {},
+  "loginRegisterSubtitle": {},
+  "loginInviteCode": {},
+  "loginInviteHint": {},
+  "loginRegister": {},
+  "loginNoAccount": {},
+  "loginHaveAccount": {},
+  "welcomeTitle": {},
+  "welcomeBody": {},
+  "welcomeImport": {},
+  "welcomeSkip": {},
+  "importSettingsHint": {},
+  "homeMoodWorkTitle": {},
+  "searchMinQuery": {},
+  "searchFailed": {},
+  "updateBannerBody": {},
+  "updateBannerAction": {},
+  "dsettingsPickServerFirst": {},
+  "dsettingsUpdateInstalledOnly": {},
+  "dsettingsUpdateRestarting": {},
+  "dsettingsUpdateDownloading": {
+    "params": [
+      "version:String"
+    ]
+  },
+  "dsettingsDownloadsFolder": {},
+  "dsettingsChange": {},
+  "dsettingsCheck": {},
+  "statsTitle": {},
+  "statsSettingsDesc": {},
+  "statsPeriodWeek": {},
+  "statsPeriodMonth": {},
+  "statsPeriodYear": {},
+  "statsSummaryHours": {},
+  "statsSummaryTracks": {},
+  "statsSummaryArtists": {},
+  "statsSummaryPlays": {},
+  "statsUnitHours": {},
+  "statsUnitMinutes": {},
+  "statsTopGenres": {},
+  "statsTopArtists": {},
+  "statsTopTracks": {},
+  "statsActivity": {},
+  "statsChanges": {},
+  "statsNewArtists": {},
+  "statsChangesEmpty": {},
+  "statsEmptyTitle": {},
+  "statsEmptyHint": {},
+  "statsLoadError": {},
+  "statsRetry": {},
+  "statsUnknownGenre": {},
+  "statsVsPrevious": {},
+  "rootTabPodcasts": {},
+  "podcastsSearchHint": {},
+  "podcastsNewEpisodes": {},
+  "podcastsFavoritesEmpty": {},
+  "podcastsContinueEmpty": {},
+  "podcastsSearchEmpty": {},
+  "podcastsLoadError": {},
+  "podcastsAddFavorite": {},
+  "podcastsRemoveFavorite": {},
+  "podcastsPlayed": {},
+  "podcastsSpeed": {},
+  "podcastsPlaybackError": {},
+  "podcastsTabFavorites": {},
+  "podcastsTabContinue": {},
+  "podcastsLoadMore": {},
+  "podcastsRemoveFromContinue": {}
+}

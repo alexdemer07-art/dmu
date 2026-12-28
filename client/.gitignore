@@ -1,0 +1,31 @@
+*.iml
+.gradle
+/local.properties
+.idea
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+desktop/libs/*.7z
+desktop/libs/*.dll
+desktop/libs/*.exe
+desktop/smtc-helper/target/
+desktop/build/
+shared/build/
+sharedUi/build/
+desktop/packaging/
+desktop/installer/*.exe
+# Linux port
+desktop/libs/*.so*
+desktop/installer/*.rpm
+desktop/installer/*.deb
+.kotlin/
+
+# Linux paket çıktıları
+dist/
+
+# yerel geliştirme aracı ayar klasörü (sürüm kontrolü dışı)
+.claude/
+.codex/
