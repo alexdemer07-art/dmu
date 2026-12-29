@@ -5,6 +5,7 @@ import com.ozgen.navicloud.core.network.SubsonicClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -164,8 +165,50 @@ class WaveChunkTest {
             """"seed":{"mode":"history","artists":[],"chart_used":false,"tags":["Rock & Alternative"]}}}}"""
     }
 
-    private inner class Harness(responses: List<String>, private val trackGenres: Boolean = true) {
-        val requests = mutableListOf<Request>()
+    @Test
+    fun `fast head plays while full recommendations are in flight and is never duplicated`() = runBlocking {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val ready = kotlinx.coroutines.CompletableDeferred<String>()
+        val h = Harness(emptyList()) { request ->
+            when (request.url.encodedPath) {
+                "/rest/waveStart" -> okWave("tr_1", "tr_2")
+                "/rest/wave" -> {
+                    gate.await(4, java.util.concurrent.TimeUnit.SECONDS)
+                    okWave("tr_2", "tr_3", "tr_4")
+                }
+                else -> okWave()
+            }
+        }
+        val preparation = launch { h.repo.prepareWave { ready.complete(it.id) } }
+        try {
+            assertEquals("tr_1", kotlinx.coroutines.withTimeout(2500) { ready.await() })
+            val first = h.repo.firstWave().songs.map { it.id }
+            assertEquals(listOf("tr_1", "tr_2"), first)
+            gate.countDown()
+            val more = h.repo.waveChunk(excludeIds = first)
+            assertEquals(listOf("tr_3", "tr_4"), more.songs.map { it.id })
+            preparation.join()
+            assertEquals(1, h.requests.count { it.url.encodedPath == "/rest/wave" })
+        } finally {
+            gate.countDown()
+        }
+    }
+
+    @Test
+    fun `next warm is bounded and skips duplicate blank and podcast ids`() = runBlocking {
+        val h = Harness(listOf(okWave()))
+        h.repo.warm(listOf("a", "", "a", "pe_1", "b", "c", "d"), upcoming = true)
+        val url = h.requests.single().url
+        assertEquals("a,b,c", url.queryParameter("ids"))
+        assertEquals("next", url.queryParameter("priority"))
+    }
+
+    private inner class Harness(
+        responses: List<String>,
+        private val trackGenres: Boolean = true,
+        private val response: ((Request) -> String)? = null,
+    ) {
+        val requests = java.util.concurrent.CopyOnWriteArrayList<Request>()
         val cache = FakeCache()
         private val queue = ArrayDeque(responses)
         val repo: MusicRepository
@@ -176,7 +219,7 @@ class WaveChunkTest {
                 .addInterceptor { chain ->
                     val request = chain.request()
                     requests += request
-                    val body = queue.removeFirstOrNull()
+                    val body = response?.invoke(request) ?: queue.removeFirstOrNull()
                         ?: error("unexpected request: ${request.url}")
                     Response.Builder()
                         .request(request)

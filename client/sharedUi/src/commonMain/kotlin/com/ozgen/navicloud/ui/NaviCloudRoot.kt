@@ -163,6 +163,16 @@ private fun MainShell(
         showWelcome = false
         scope.launch { container.markWelcomeSeen() }
     }
+    LaunchedEffect(server.id, container.music) {
+        runCatching {
+            container.music.prepareWave { first ->
+                if (!vm.playerState.value.isPlaying && !vm.playerState.value.isBuffering) {
+                    container.prefetchWave(first)
+                }
+            }
+        }
+    }
+
     // Запуск клиента: докачать любимое, которого нет на этом устройстве.
     // «Любимое» — на сервере; локальный офлайн-набор доводим до него при старте.
     // Один раз на процесс: пересоздание Activity при разблокировке не должно

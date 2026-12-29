@@ -221,6 +221,7 @@ private fun runApp() = application {
             rcManager = rcManager,
             container = AppContainer(
                 music = music,
+                prefetchWave = { player.primeWave(it.id) },
                 player = activePlayer, // UI lokal↔uzak swap proxy'sini görür
                 servers = servers,
                 downloads = downloads,

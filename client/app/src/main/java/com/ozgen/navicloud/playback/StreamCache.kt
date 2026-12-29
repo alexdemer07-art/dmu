@@ -8,6 +8,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
@@ -101,6 +102,22 @@ class StreamCache @Inject constructor(
         val localFactory = DefaultDataSource.Factory(context)
         return DataSource.Factory {
             RoutingDataSource(cacheFactory.createDataSource(), localFactory.createDataSource())
+        }
+    }
+
+    /** Один короткий Range с тем же ключом кэша, что у обычного потока. */
+    suspend fun prefetch(uri: Uri) {
+        val spec = DataSpec.Builder()
+            .setUri(uri.buildUpon().appendQueryParameter("prefetch", "1").build())
+            .setLength(512L * 1024)
+            .build()
+        val writer = CacheWriter(cacheDataSourceFactory().createDataSource(), spec, null, null)
+        try {
+            kotlinx.coroutines.runInterruptible(Dispatchers.IO) { writer.cache() }
+        } catch (_: java.io.IOException) {
+            // Следующая попытка произойдёт при обычном воспроизведении.
+        } finally {
+            writer.cancel()
         }
     }
 

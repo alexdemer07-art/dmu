@@ -192,6 +192,8 @@ class Media3PlayerController @Inject constructor(
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (player.playbackState == Player.STATE_READY) _playbackError.value = null
                     syncState(player)
+                    if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION) &&
+                        player.isPlaying) warmAhead()
                     maybeContinueEndless(player)
                     if (events.containsAny(
                             Player.EVENT_TIMELINE_CHANGED,
@@ -206,8 +208,6 @@ class Media3PlayerController @Inject constructor(
                 // "Parça bitince dur": çalan parça doğal biterse (auto/repeat
                 // geçişi) duraklat. Son parçaysa AUTO geçiş olmaz → STATE_ENDED.
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    // Wave: while this track plays, resolve the next few sources (4-13 s cold).
-                    mediaItem?.let { _ -> warmAhead() }
                     if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
                         (isPodcastContext() || isPodcastId(mediaItem?.mediaId))
                     ) {
@@ -812,8 +812,9 @@ class Media3PlayerController @Inject constructor(
      * a radio feel broken. The server caps the queue and yields to real clicks.
      */
     private fun warmAhead() {
-        if (playbackContext !is PlaybackContext.Wave) return
+        if (isPodcastContext()) return
         val player = _controller.value ?: return
+        if (!player.isPlaying || player.shuffleModeEnabled) return
         val ids = warmAheadIds(
             queueIds = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId },
             currentIndex = player.currentMediaItemIndex,

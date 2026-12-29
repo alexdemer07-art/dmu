@@ -25,6 +25,9 @@ import androidx.lifecycle.lifecycleScope
 import com.ozgen.navicloud.playback.PlaybackService
 import com.ozgen.navicloud.playback.PlayerController
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.coroutineScope
+import androidx.core.net.toUri
 import com.ozgen.navicloud.ui.AppContainer
 import com.ozgen.navicloud.ui.LocalAppContainer
 import com.ozgen.navicloud.ui.NaviCloudRoot
@@ -39,6 +42,7 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    @Inject lateinit var streamCache: com.ozgen.navicloud.playback.StreamCache
     @Inject lateinit var playerController: PlayerController
     @Inject lateinit var musicRepository: MusicRepository
     @Inject lateinit var serverRepository: ServerRepository
@@ -48,6 +52,23 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var audioEffects: com.ozgen.navicloud.audio.AudioEffectsController
     @Inject lateinit var remoteControl: com.ozgen.navicloud.remote.RemoteControlManager
     @Inject lateinit var appUpdater: AppUpdater
+
+    private suspend fun prefetchFirst(id: String) = coroutineScope {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        if (!settingsRepository.prefetchEnabled.first() || settingsRepository.offlineMode.first() ||
+            (cm?.isActiveNetworkMetered != false && settingsRepository.prefetchWifiOnly.first()) ||
+            downloadRepository.localFile(id) != null
+        ) return@coroutineScope
+        val q = settingsRepository.streamQuality.first()
+        val url = musicRepository.streamUrl(id, q.kbps, q.kbps?.let { "mp3" })
+        val loader = launch { streamCache.prefetch(url.toUri()) }
+        val watcher = launch {
+            playerController.state.first { it.isPlaying || it.isBuffering }
+            loader.cancel()
+        }
+        loader.join()
+        watcher.cancel()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,6 +111,7 @@ class MainActivity : ComponentActivity() {
                     likedDownloadsEnabled = settingsRepository.downloadLiked,
                     welcomeSeen = settingsRepository.welcomeSeen,
                     markWelcomeSeen = settingsRepository::setWelcomeSeen,
+                    prefetchWave = { song -> prefetchFirst(song.id) },
                 )
             }
             CompositionLocalProvider(

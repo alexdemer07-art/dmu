@@ -20,6 +20,21 @@ import kotlin.test.assertEquals
 class PlaybackContinuityTest {
 
     @Test
+    fun `wave priming stays paused until play and reuses the loaded stream`() = runTest {
+        val engine = FakeEngine()
+        val controller = controller(engine)
+        controller.primeWave("a")
+        runCurrent()
+        assertEquals(true, engine.isPaused)
+        assertEquals(null, controller.state.value.currentTrack)
+        controller.play(listOf(song("a")), context = PlaybackContext.Wave())
+        runCurrent()
+        assertEquals(false, engine.isPaused)
+        assertEquals(0, engine.playCalls)
+        assertEquals("${url("a")}?prefetch=1", engine.playingUrl)
+    }
+
+    @Test
     fun `stalled track is skipped and next one starts`() = runTest {
         val engine = FakeEngine(stalled = setOf(url("bad")))
         val controller = controller(engine)
@@ -199,6 +214,11 @@ private class FakeEngine(
     override val durationSec: Double get() = if (started) 180.0 else 0.0
 
     override fun command(vararg args: String): Int {
+        if (args.firstOrNull() == "loadfile") {
+            playingUrl = args[1]
+            active = true
+            started = true
+        }
         if (args.firstOrNull() == "stop") {
             active = false
             started = false

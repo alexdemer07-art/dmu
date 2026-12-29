@@ -778,3 +778,28 @@ def test_prune_plays_drops_old_rows(settings):
         left = conn.execute("SELECT COUNT(*) AS n FROM plays").fetchone()["n"]
     assert left == 1
 
+
+
+def test_wave_start_filters_history_dislikes_and_muted_artists(client, settings):
+    seed_library(settings.db_path, liked=[("A", True), ("B", False), ("C", False)], played=["D"])
+    with connect(settings.db_path) as conn:
+        user = conn.execute("SELECT id FROM users LIMIT 1").fetchone()["id"]
+        conn.execute("INSERT INTO dislikes(user_id,track_id) VALUES(?, 'tr_like2')", (user,))
+    def songs():
+        return client.get("/rest/waveStart", params=auth()).json()["subsonic-response"]["wave"]["song"]
+    assert [s["title"] for s in songs()] == ["B"]
+    with connect(settings.db_path) as conn:
+        conn.execute("INSERT INTO artist_prefs VALUES(?, '27', 'mute', datetime('now'))", (user,))
+    assert songs() == []
+
+
+def test_wave_start_uses_local_chart_for_empty_account(client, settings):
+    from app import charts
+    tracks = [track(str(i), i, f"Artist {i}", f"Title {i}") for i in range(1, 7)]
+    charts._store_snapshot(settings.db_path, "world", tracks, charts.msk_now())
+    result = client.get("/rest/waveStart", params=auth()).json()["subsonic-response"]
+    songs = result["wave"]["song"]
+    assert len(songs) == 3
+    with connect(settings.db_path) as conn:
+        for song in songs:
+            assert conn.execute("SELECT 1 FROM tracks WHERE id=?", (song["id"],)).fetchone()

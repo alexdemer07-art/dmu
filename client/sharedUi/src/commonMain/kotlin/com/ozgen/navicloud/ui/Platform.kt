@@ -43,6 +43,7 @@ class AppContainer(
     val welcomeSeen: kotlinx.coroutines.flow.StateFlow<Boolean> =
         kotlinx.coroutines.flow.MutableStateFlow(false),
     val markWelcomeSeen: suspend () -> Unit = {},
+    val prefetchWave: suspend (com.ozgen.navicloud.core.model.Song) -> Unit = {},
 ) {
     /** «Лайк = скачивание»: один координатор на всё приложение. */
     val likeDownloads: LikeDownloads by lazy {

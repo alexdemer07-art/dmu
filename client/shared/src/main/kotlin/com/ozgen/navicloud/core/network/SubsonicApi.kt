@@ -137,6 +137,9 @@ interface SubsonicApi {
      * `seed` = explicit artist radio, `seed_track` = "wave by track"; `exclude` keeps the
      * next chunk from repeating ids already in the queue.
      */
+    @GET("waveStart")
+    suspend fun waveStart(): SubsonicEnvelope
+
     @GET("wave")
     suspend fun getWave(
         @Query("count") count: Int = 50,
@@ -151,5 +154,5 @@ interface SubsonicApi {
 
     /** DMU extension: pre-resolve the sources of the next tracks so transitions are instant. */
     @GET("warm")
-    suspend fun warm(@Query("ids") ids: String): SubsonicEnvelope
+    suspend fun warm(@Query("ids") ids: String, @Query("priority") priority: String? = null): SubsonicEnvelope
 }

@@ -342,6 +342,16 @@ def _fake_resolve(stream_url: str = SOURCE_URL):
     return resolve
 
 
+def test_failed_audio_prefetch_never_returns_json_as_audio(client, monkeypatch):
+    async def unavailable(*args, **kwargs):
+        raise player.SubsonicError(70, "Нет источника")
+
+    monkeypatch.setattr(player, "_resolve_source", unavailable)
+    response = client.get("/rest/stream", params={**auth(), "id": "tr_1", "prefetch": "1"})
+    assert response.status_code == 503 and not response.content
+    assert response.headers["cache-control"] == "no-store"
+
+
 def test_shared_client_is_reused_between_requests(monkeypatch):
     """Повтор не поднимает новый клиент: TLS-рукопожатие платится один раз."""
     created: list = []

@@ -85,7 +85,7 @@ class WaveViewModel(
             _state.update { it.copy(loading = it.wave.isEmpty() && !force, refreshing = force) }
             // Холодная серверная сборка иногда не успевает/обрывается на первом
             // запросе; один автоматический повтор с force почти всегда играет сразу.
-            var fetched = runCatching { repo.wave(force = force) }
+            var fetched = runCatching { if (force) repo.wave(force = true) else repo.firstWave() }
                 .onFailure { println("DMU wave: load failed: $it") }
                 .getOrElse { Wave() }
             var attempt = 0
@@ -108,7 +108,7 @@ class WaveViewModel(
                 )
             }
             val head = fetched.songs.take(WAVE_WARM_AHEAD).map { s -> s.id }
-            if (head.isNotEmpty()) viewModelScope.launch { repo.warm(head) }
+            if (force && head.isNotEmpty()) viewModelScope.launch { repo.warm(head) }
         }
     }
 

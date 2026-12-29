@@ -311,6 +311,7 @@ class MpvPlayerController(
                     if (pos > 0.5) {
                         awaitingStart = false
                         trackActive = true
+                        warmAhead()
                     } else if (idle && elapsed >= idleGraceMs) {
                         retryWithProxyOrSkip("mpv вернулся в idle до старта")
                     } else if (!idle && elapsed >= startupTimeoutMs) {
@@ -340,6 +341,23 @@ class MpvPlayerController(
         }
     }
 
+    private var primedUrl: String? = null
+
+    /** В пустом плеере mpv может накопить начало без звука и без скробблинга. */
+    fun primeWave(id: String) {
+        scope.launch {
+            if (queue.isNotEmpty() || !engine.isIdle || localFile(id) != null || queueCore.isOffline()) return@launch
+            val q = quality.value
+            val direct = runCatching { musicRepository.streamUrl(id, q.kbps, q.kbps?.let { "mp3" }) }
+                .getOrNull() ?: return@launch
+            val url = if (proxyFallbackEnabled()) withProxyStreamFlag(direct) else direct
+            if (queue.isNotEmpty() || !engine.isIdle || playbackGeneration != 0L) return@launch
+            engine.setPaused(true)
+            val separator = if ('?' in url) "&" else "?"
+            if (engine.command("loadfile", "${url}${separator}prefetch=1") >= 0) primedUrl = url
+        }
+    }
+
     // Restore edilen konum: ilk play/toggle'da kaldığı yerden başlasın (bkz. togglePlayPause)
     @Volatile
     private var pendingResumeMs = 0L
@@ -351,6 +369,10 @@ class MpvPlayerController(
             if (queue.isNotEmpty()) return@launch
             queue.addAll(saved.songs.map { it.toQueueTrack() })
             index = saved.index.coerceIn(0, queue.size - 1)
+            if (primedUrl != null) {
+                engine.command("stop")
+                primedUrl = null
+            }
             pendingResumeMs = saved.positionMs
             _contextLabel.value = saved.contextLabel
             playbackContext = saved.context
@@ -401,7 +423,6 @@ class MpvPlayerController(
             awaitingStart = false
             trackActive = false
             engine.setSpeed(if (isPodcastContext()) _playbackSpeed.value else 1.0f)
-            warmAhead()
             val local = runCatching { localFile(track.song.id) }.getOrNull()
             val offline = runCatching { queueCore.isOffline() }.getOrDefault(false)
             // Offline modda indirilmemiş parça atlanır (en çok kuyruk boyu deneme)
@@ -440,7 +461,11 @@ class MpvPlayerController(
                 engine.setMediaTitle(
                     track.song.artist?.let { "$it — ${track.song.title}" } ?: track.song.title,
                 )
-                if (!engine.play(url)) {
+                val resumePrimed = primedUrl == url && !engine.isIdle && engine.isPaused && engine.durationSec > 0
+                primedUrl = null
+                if (resumePrimed) {
+                    engine.setPaused(false)
+                } else if (!engine.play(url)) {
                     awaitingStart = false
                     retryWithProxyOrSkip("mpv отклонил loadfile")
                     return@launch
@@ -581,7 +606,7 @@ class MpvPlayerController(
      * 4-13 s; a warm link is ~10 ms, so pressing "next" has no silence between tracks.
      */
     private fun warmAhead() {
-        if (playbackContext !is PlaybackContext.Wave) return
+        if (isPodcastContext() || !trackActive || shuffle) return
         val ids = warmAheadIds(queue.map { it.song.id }, index)
         if (ids.isEmpty()) return
         scope.launch { queueCore.warm(ids) }
@@ -744,6 +769,7 @@ class MpvPlayerController(
             // mpv idle = dosya yüklü değil (restore sonrası ya da kuyruk sonu): pause bayrağını
             // çevirmek hiçbir şey çalmaz — çalmayı GERÇEKTEN başlat (restore konumundan devam).
             // Bug, RC-2 uçtan uca testinde bulundu: restart sonrası play tuşu ölüydü.
+            if (queue.isEmpty()) return@launch
             if (engine.isIdle && queue.getOrNull(index) != null) {
                 val resume = pendingResumeMs
                 pendingResumeMs = 0L
@@ -976,6 +1002,7 @@ class MpvPlayerController(
     private fun stopInternal() {
         cancelSleepTimer()
         if (podcastEpisodeId != null) flushPodcastProgress()
+        primedUrl = null
         engine.command("stop")
         engine.setSpeed(1.0f)
         playbackGeneration++
