@@ -204,7 +204,11 @@ class LibraryViewModel(
                         }
                     )
                     LibraryTab.ARTISTS -> _state.value = _state.value.copy(artists = repo.artists(force))
-                    LibraryTab.FAVORITES -> _state.value = _state.value.copy(starred = repo.starred(force))
+                    LibraryTab.FAVORITES -> {
+                        val favorites = repo.starred(force)
+                        _state.value = _state.value.copy(starred = favorites)
+                        viewModelScope.launch { repo.warmVisible(favorites.songs) }
+                    }
                 }
             }
             _state.value = _state.value.copy(loading = false)
