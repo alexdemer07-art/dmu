@@ -155,6 +155,38 @@ class PlaybackContinuityTest {
         assertEquals(true, proxyFallback)
     }
 
+    @Test
+    fun `chosen occurrence starts before artwork is ready`() = runTest {
+        val engine = FakeEngine()
+        val controller = controller(engine, FakeMusic(slowArt = true))
+        val repeated = song("a").copy(coverArt = "cover")
+        controller.play(listOf(repeated, song("b"), repeated), 2)
+        runCurrent()
+        assertEquals(url("a"), engine.playingUrl)
+        assertEquals(2, controller.state.value.currentIndex)
+        assertEquals(null, controller.state.value.currentTrack?.artworkUrl)
+        advanceTimeBy(1100)
+        runCurrent()
+        assertEquals("cover", controller.state.value.currentTrack?.artworkUrl)
+        assertEquals(1, engine.playCalls)
+    }
+
+    @Test
+    fun `cache stall resumes via proxy at last position`() = runTest {
+        val engine = FakeEngine()
+        val controller = controller(engine)
+        controller.play(listOf(song("a")))
+        advanceTimeBy(500)
+        engine.isBuffering = true
+        advanceTimeBy(1000)
+        assertEquals(true, controller.state.value.isBuffering)
+        advanceTimeBy(7500)
+        runCurrent()
+        assertEquals("${url("a")}?proxy=1", engine.playingUrl)
+        assertEquals(1.0, engine.lastSeek)
+        assertEquals(2, engine.playCalls)
+    }
+
     private fun kotlinx.coroutines.test.TestScope.controller(
         engine: FakeEngine,
         music: FakeMusic = FakeMusic(),
@@ -202,6 +234,8 @@ private class FakeEngine(
     private val rejectProxyToo: Boolean = true,
 ) : AudioEngine {
     var playingUrl: String? = null
+    override var isBuffering = false
+    var lastSeek = 0.0
     var playCalls: Int = 0
     private var active = false
     private var started = false
@@ -247,10 +281,11 @@ private class FakeEngine(
 
     override fun setMediaTitle(title: String) = Unit
     override fun setPaused(paused: Boolean) { this.paused = paused }
-    override fun seekTo(seconds: Double) = Unit
+    override fun seekTo(seconds: Double) { lastSeek = seconds }
 }
 
 private class FakeMusic(
+    private val slowArt: Boolean = false,
     private val broken: Set<String> = emptySet(),
 ) : PlaybackMedia {
     override suspend fun streamUrl(songId: String, maxKbps: Int?, format: String?): String {
@@ -258,7 +293,10 @@ private class FakeMusic(
         return url(songId)
     }
 
-    override suspend fun coverArtUrl(coverArtId: String?, size: Int?): String? = null
+    override suspend fun coverArtUrl(coverArtId: String?, size: Int?): String? {
+        if (slowArt) kotlinx.coroutines.delay(500)
+        return coverArtId
+    }
     override suspend fun scrobble(songId: String, submission: Boolean) = Unit
     override suspend fun reportListen(trackId: String?, seconds: Int, completed: Boolean, qualified: Boolean) = Unit
 }

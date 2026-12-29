@@ -35,6 +35,7 @@ interface AudioEngine {
     val durationSec: Double
     val isPaused: Boolean
     val isIdle: Boolean
+    val isBuffering: Boolean get() = false
     var volume: Int
 
     fun command(vararg args: String): Int
@@ -67,6 +68,10 @@ class MpvEngine : AudioEngine {
         opt("terminal", "no")
         opt("gapless-audio", "yes")
         opt("cache", "yes")
+        opt("cache-secs", "60")
+        opt("cache-pause", "yes")
+        opt("cache-pause-initial", "yes")
+        opt("cache-pause-wait", "2.5")
         // Ses sunucusunda (PipeWire/PulseAudio) "mpv" değil uygulama adı görünsün
         opt("audio-client-name", "DMU")
         // Akış adı şablonu (vars "<başlık> - mpv") — sadece parça başlığı kalsın
@@ -146,6 +151,7 @@ class MpvEngine : AudioEngine {
             lib.mpv_set_property_string(ctx, "volume", value.coerceIn(0, 130).toString())
         }
     override val isIdle: Boolean get() = prop("idle-active") == "yes"
+    override val isBuffering: Boolean get() = prop("paused-for-cache") == "yes"
 
     /** Codec rozeti benzeri bilgi: örn. "flac 44100Hz stereo". */
     val audioParams: String?

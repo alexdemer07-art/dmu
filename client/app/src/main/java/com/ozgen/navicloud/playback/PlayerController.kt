@@ -20,6 +20,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
@@ -36,6 +39,8 @@ class Media3PlayerController @Inject constructor(
     @ApplicationContext private val context: Context,
     private val musicRepository: MusicRepository,
     private val downloads: DownloadRepository,
+    private val servers: com.ozgen.navicloud.data.ServerRepository,
+    private val downloadDao: com.ozgen.navicloud.data.db.DownloadDao,
     private val settings: com.ozgen.navicloud.data.SettingsRepository,
     private val queueCore: QueueCore,
 ) : PlayerController {
@@ -44,6 +49,8 @@ class Media3PlayerController @Inject constructor(
     private val _controller = MutableStateFlow<MediaController?>(null)
     val controller: StateFlow<MediaController?> = _controller
     private var errorStreak = 0
+    private var playJob: kotlinx.coroutines.Job? = null
+    private var buildingQueue = false
 
     private val _state = MutableStateFlow(PlayerUiState())
     override val state: StateFlow<PlayerUiState> = _state
@@ -380,7 +387,7 @@ class Media3PlayerController @Inject constructor(
 
     private suspend fun saveQueueNow() {
         val c = _controller.value ?: return
-        if (c.mediaItemCount == 0) return
+        if (buildingQueue || c.mediaItemCount == 0) return
         val songs = (0 until c.mediaItemCount).map { i -> c.getMediaItemAt(i).toSong() }
         if (songs.any { isPodcastId(it.id) }) return
         queueCore.persist(
@@ -395,18 +402,18 @@ class Media3PlayerController @Inject constructor(
     }
 
     private suspend fun restorePersistedQueue(c: MediaController) {
-        if (c.mediaItemCount > 0) return // servis zaten çalıyor
+        if (c.mediaItemCount > 0 || playJob != null) return
         runCatching {
             val saved = queueCore.restore() ?: return
-            val items = saved.songs.map { it.toItem() }
+            val items = queueItems(saved.songs)
+            if (playJob != null || c.mediaItemCount > 0 || items.isEmpty()) return
             _contextLabel.value = saved.contextLabel
             playbackContext = saved.context
             _currentContext.value = saved.context
             _endless.value = saved.endless
             c.shuffleModeEnabled = saved.shuffle
             c.setMediaItems(items, saved.index.coerceIn(0, items.size - 1), saved.positionMs)
-            c.prepare()
-            // Bilinçli: otomatik ÇALMAZ — kaldığın yerden hazır bekler
+            // Не открываем старый стрим до явного возобновления.
         }
     }
 
@@ -452,6 +459,29 @@ class Media3PlayerController @Inject constructor(
         return toMediaItem(streamUrl = uri, artworkUrl = art)
     }
 
+    /** Один снимок сервера и загрузок на весь хвост очереди вместо запросов Room на каждую песню. */
+    private suspend fun queueItems(
+        songs: List<Song>, proxy: Boolean = false,
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        if (songs.isEmpty()) return@withContext emptyList()
+        val client = servers.activeClient()
+        val quality = settings.streamQuality.first()
+        val local = downloadDao.observeAll(client.server.id).first().associateBy { it.songId }
+        val offline = queueCore.isOffline()
+        songs.mapNotNull { song ->
+            ensureActive()
+            val file = local[song.id]?.let { java.io.File(it.filePath) }?.takeIf { it.isFile }
+            val uri = when {
+                file != null -> file.toUri().toString()
+                offline -> return@mapNotNull null
+                isPodcastId(song.id) -> client.podcastStreamUrl(song.id)
+                else -> client.streamUrl(song.id, quality.kbps, quality.kbps?.let { "mp3" })
+                    .let { if (proxy) withProxyStreamFlag(it) else it }
+            }
+            song.toMediaItem(uri, song.coverArt?.let { client.coverArtUrl(it, 1200) })
+        }
+    }
+
     /** Offline modda yalnız indirilenler çalınır; hiçbiri yoksa kullanıcıya söylenir. */
     private suspend fun filterForOffline(songs: List<Song>): List<Song> {
         val filtered = queueCore.filterForOffline(songs)
@@ -489,31 +519,43 @@ class Media3PlayerController @Inject constructor(
         _playbackError.value = null
         // Wave is endless radio: starting it turns autoplay on by itself.
         _endless.value = endlessAfterPlay(_endless.value, context)
-        scope.launch {
+        playJob?.cancel()
+        playJob = scope.launch {
+            val controller = _controller.filterNotNull().first()
             val playable = filterForOffline(songs)
             if (playable.isEmpty()) return@launch
             // Filtre sonrası başlangıç şarkısını koru
-            val effectiveIndex = songs.getOrNull(startIndex)
-                ?.let { target -> playable.indexOfFirst { it.id == target.id } }
-                ?.takeIf { it >= 0 } ?: 0
-            val items = playable.map { it.toItem() }
+            val effectiveIndex = playbackStartIndex(songs, playable, startIndex)
+            val selected = playable[effectiveIndex].toItem()
+            ensureActive()
             val startMs = if (context is PlaybackContext.Podcast && startPositionMs <= 0L) {
                 playable.getOrNull(effectiveIndex)?.resumePositionMs ?: 0L
             } else {
                 startPositionMs.coerceAtLeast(0L)
             }
-            _controller.value?.run {
-                setPlaybackParameters(
+            buildingQueue = true
+            try {
+                controller.setPlaybackParameters(
                     androidx.media3.common.PlaybackParameters(
                         if (context is PlaybackContext.Podcast) _playbackSpeed.value else 1.0f
                     )
                 )
-                // Başlangıç konumu setMediaItems'a verilir → prepare/play sonrası sıfırlanmaz (yarışsız)
-                setMediaItems(items, effectiveIndex, startMs)
-                prepare()
-                play()
+                controller.setMediaItem(selected, startMs)
+                controller.prepare()
+                controller.play()
+                // Добавление с обеих сторон не переоткрывает текущий источник.
+                // Следуем маршруту выбранной песни, не фиксируя настройку повторно для каждого трека.
+                val proxy = isProxiedStreamUrl(selected.localConfiguration?.uri?.toString().orEmpty())
+                val tail = queueItems(playable.drop(effectiveIndex + 1), proxy)
+                if (controller.currentMediaItem?.queueUid() != selected.queueUid()) return@launch
+                if (tail.isNotEmpty()) controller.addMediaItems(tail)
+                val prefix = queueItems(playable.take(effectiveIndex), proxy)
+                if (prefix.isNotEmpty() && controller.mediaItemCount > 0) controller.addMediaItems(0, prefix)
+            } finally {
+                buildingQueue = false
             }
-            ensureWavePrefetch()
+            maybeContinueEndless(controller)
+            if (controller.isPlaying) warmAhead()
         }
     }
 
@@ -524,7 +566,7 @@ class Media3PlayerController @Inject constructor(
         scope.launch {
             val playable = filterForOffline(songs)
             if (playable.isEmpty()) return@launch
-            val items = playable.map { it.toItem() }
+            val items = queueItems(playable)
             _controller.value?.run {
                 if (mediaItemCount == 0) {
                     setMediaItems(items)
@@ -544,7 +586,7 @@ class Media3PlayerController @Inject constructor(
             if (isPlaying) {
                 pause()
             } else {
-                if (_playbackError.value != null) {
+                if (playbackState == Player.STATE_IDLE || _playbackError.value != null) {
                     _playbackError.value = null
                     prepare()
                 }
@@ -647,7 +689,8 @@ class Media3PlayerController @Inject constructor(
                 stop()
                 return@launch
             }
-            val items = fetched.map { it.toItem() }
+            val items = queueItems(fetched)
+            if (items.isEmpty() || c.mediaItemCount > 0 || playbackContext != wave) return@launch
             c.setMediaItems(items, 0, 0L)
             c.prepare()
             c.play()
@@ -695,6 +738,7 @@ class Media3PlayerController @Inject constructor(
      * для остальных контекстов — прежний добор по 20 у конца очереди.
      */
     private fun maybeContinueEndless(player: Player) {
+        if (buildingQueue || player.playbackState == Player.STATE_IDLE) return
         if (isPodcastContext()) return
         if (playbackContext is PlaybackContext.Wave) {
             ensureWavePrefetch()
@@ -702,6 +746,7 @@ class Media3PlayerController @Inject constructor(
             return
         }
         if (!_endless.value || fetchingContinuation) return
+        val generation = wavePolicy.currentGeneration()
         val count = player.mediaItemCount
         if (count == 0 || player.currentMediaItemIndex < count - 3) return
         fetchingContinuation = true
@@ -721,7 +766,8 @@ class Media3PlayerController @Inject constructor(
                     continuationContext() !is PlaybackContext.Favorites
                 ) return@launch
                 if (candidates.isNotEmpty()) {
-                    val items = candidates.take(continuationChunk).map { it.toItem() }
+                    val items = queueItems(candidates.take(continuationChunk))
+                    if (generation != wavePolicy.currentGeneration() || items.isEmpty()) return@launch
                     val wasEnded = c.playbackState == Player.STATE_ENDED
                     val firstNew = c.mediaItemCount
                     c.addMediaItems(items)
@@ -784,7 +830,7 @@ class Media3PlayerController @Inject constructor(
         }
         val generation = wavePolicy.currentGeneration()
         scope.launch {
-            val items = songs.map { it.toItem() }
+            val items = queueItems(songs)
             if (wavePolicy.currentGeneration() != generation || playbackContext !is PlaybackContext.Wave) {
                 return@launch
             }
@@ -833,6 +879,7 @@ class Media3PlayerController @Inject constructor(
 
     /** Stop control: halts playback, clears the queue, closes the player UI (currentItem → null). */
     override fun stop() {
+        playJob?.cancel()
         if (podcastEpisodeId != null) flushPodcastProgress()
         _controller.value?.run {
             setPlaybackParameters(androidx.media3.common.PlaybackParameters(1.0f))
