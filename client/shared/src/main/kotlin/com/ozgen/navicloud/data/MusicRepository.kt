@@ -33,6 +33,9 @@ import com.ozgen.navicloud.core.network.dto.WaveSeedDto
 import com.ozgen.navicloud.core.network.ListenRequest
 import com.ozgen.navicloud.core.network.SubsonicException
 import com.ozgen.navicloud.core.network.unwrap
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -216,12 +219,7 @@ private fun PodcastEpisodeDto.toModel() = PodcastEpisode(
 /** Ключ локального зеркала запретов в ApiCacheStore (без TTL: живёт до снятия). */
 private const val DISLIKE_KEY = "dislikes"
 
-/**
- * How many upcoming wave tracks we ask the server to pre-resolve. Since the source order
- * changed to HitMo-first (measured 2026-12-01: 0.3–4 s per lookup instead of 13–21 s in
- * yt-dlp), fifteen ahead costs seconds, not minutes. The server caps it at `WARM_LIMIT`.
- */
-const val WAVE_WARM_AHEAD = 15
+const val WAVE_WARM_AHEAD = 3
 
 @Singleton
 class MusicRepository @Inject constructor(
@@ -790,6 +788,67 @@ class MusicRepository @Inject constructor(
             api().getSimilarSongs2(artistId, count).unwrap().similarSongs2?.song.orEmpty().map { it.toModel() }
         }.getOrElse { emptyList() }
 
+    private class LaunchWave(val key: String, val fresh: Deferred<Wave>) {
+        val first = CompletableDeferred<Wave>()
+        val created = System.currentTimeMillis()
+        @Volatile var starterIds: List<String> = emptyList()
+    }
+
+    @Volatile private var launchWave: LaunchWave? = null
+
+    private suspend fun waveKey() = serverPrefix() + trackGenresEnabled()
+
+    /** Быстрый пул и полная подборка запрашиваются параллельно. Проигрывает только плеер. */
+    suspend fun prepareWave(prefetch: suspend (Song) -> Unit) = coroutineScope {
+        if (offline.offlineMode.first()) return@coroutineScope
+        val key = waveKey()
+        val previous = launchWave
+        if (previous?.key == key && previous.first.isCompleted && !previous.fresh.isCancelled &&
+            !previous.first.isCancelled && ForYouMixer.isFresh(previous.created)
+        ) return@coroutineScope
+        val fresh = async { wave(force = true) }
+        val session = LaunchWave(key, fresh)
+        launchWave = session
+        val quick = launch {
+            val head = runCatching {
+                val songs = api().waveStart().unwrap().wave?.song.orEmpty()
+                Wave(songs.map { it.toModel() })
+            }.getOrDefault(Wave())
+            if (head.songs.isNotEmpty()) session.first.complete(head)
+        }
+        launch {
+            val result = fresh.await()
+            if (result.songs.isEmpty()) quick.join()
+            session.first.complete(result)
+        }
+        try {
+            val first = session.first.await()
+            val blocked = dislikedIds()
+            val songs = first.songs.filterNot { it.id in blocked }.take(WAVE_WARM_AHEAD)
+            if (songs.isNotEmpty() && waveKey() == key) {
+                launch { warm(songs.map { it.id }) }
+                prefetch(songs.first())
+            }
+        } finally {
+            if (!session.first.isCompleted) session.first.cancel()
+        }
+    }
+
+    /** Возвращает подготовленное начало один раз. Полный ответ подхватит дозаправка. */
+    suspend fun firstWave(): Wave {
+        val session = launchWave
+        if (session == null || session.key != waveKey() || !ForYouMixer.isFresh(session.created) ||
+            session.first.isCancelled || session.starterIds.isNotEmpty() || offline.offlineMode.first()
+        ) return wave()
+        val head = runCatching { session.first.await() }.getOrNull() ?: return wave()
+        val blocked = dislikedIds()
+        if (session.key != waveKey()) return wave(force = true)
+        val songs = head.songs.filterNot { it.id in blocked }
+        if (songs.isEmpty()) return wave()
+        session.starterIds = songs.map { it.id }
+        return Wave(songs, head.seed)
+    }
+
     /**
      * DMU "wave": server-side endless radio over likes, plays and genre profile.
      *
@@ -860,6 +919,19 @@ class MusicRepository @Inject constructor(
         subgenre: String? = null,
         excludeIds: Collection<String> = emptyList(),
     ): Wave {
+        if (seedArtistId == null && seedTrackId == null && station == null &&
+            genre == null && subgenre == null && excludeIds.isNotEmpty()
+        ) {
+            val session = launchWave
+            if (session != null && session.starterIds == excludeIds.toList() &&
+                session.key == waveKey() && ForYouMixer.isFresh(session.created)
+            ) {
+                launchWave = null
+                val result = runCatching { session.fresh.await() }.getOrNull()
+                val tail = result?.songs.orEmpty().filterNot { it.id in excludeIds }.take(count)
+                if (tail.isNotEmpty()) return Wave(tail, result?.seed)
+            }
+        }
         flushPendingDislikes()
         return fetchWave(
             count = count,
@@ -901,9 +973,12 @@ class MusicRepository @Inject constructor(
         }.getOrDefault(Wave())
 
     /** Asks the server to resolve the sources of these tracks ahead of time (best effort). */
-    suspend fun warm(ids: List<String>) {
-        if (ids.isEmpty()) return
-        runCatching { api().warm(ids.joinToString(",")).unwrap() }
+    suspend fun warm(ids: List<String>, upcoming: Boolean = false) {
+        if (ids.isEmpty() || offline.offlineMode.first()) return
+        val keys = ids.asSequence().filter { it.isNotBlank() && !it.startsWith("pe_") }
+            .distinct().take(WAVE_WARM_AHEAD).toList()
+        if (keys.isEmpty()) return
+        runCatching { api().warm(keys.joinToString(","), if (upcoming) "next" else null).unwrap() }
     }
 
     /**

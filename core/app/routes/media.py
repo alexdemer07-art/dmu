@@ -50,9 +50,15 @@ async def _serve(request: Request, track_id: str, endpoint: str) -> object:
     truthy = {"1", "true", "yes"}
     proxied = (params.get("proxy") or "").strip().lower() in truthy
     hybrid_capable = (params.get("fallback") or "").strip().lower() in truthy
-    return await player._play_from_source(
-        request, track_id, redirect=hybrid_capable and not proxied
-    )
+    try:
+        return await player._play_from_source(
+            request, track_id, redirect=hybrid_capable and not proxied
+        )
+    except SubsonicError:
+        # CacheWriter принимает обычный ответ Subsonic 200 с JSON за начало песни.
+        if params.get("prefetch") == "1":
+            return Response(status_code=503, headers={"Cache-Control": "no-store"})
+        raise
 
 
 @router.get("/stream.view")

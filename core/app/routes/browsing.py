@@ -7,7 +7,7 @@ from typing import Iterable
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
-from .. import catalog, library, models, wave
+from .. import catalog, charts, library, models, wave
 from ..db import connect
 from ..subsonic import SubsonicError, current_user, ok
 from ..tracks import TrackCard, ensure_album, ensure_artist, ensure_track, resolve_track_id
@@ -337,6 +337,61 @@ async def get_similar_songs2(
         request, user, max(1, min(count, wave.MAX_LIMIT)), seed_artist=id
     )
     return ok({"similarSongs2": {"song": result["songs"]}})
+
+
+@router.get("/waveStart")
+def wave_start(request: Request, user: Principal = Depends(current_user)) -> object:
+    """До трёх треков из локального каталога, без обращения к внешним сервисам."""
+    limiter = getattr(request.app.state, "wave_limiter", None)
+    if limiter is not None and not limiter.allow(user.user_id):
+        raise SubsonicError(50, wave.LIMIT_MESSAGE)
+    path = request.app.state.settings.db_path
+    home = catalog.cache_get(path, f"home:{user.user_id}", ttl=6 * 3600) or {}
+    ids = [
+        song["id"] for shelf in home.get("shelves", [])
+        if shelf.get("kind") in ("genre", "new_releases")
+        for song in shelf.get("songs", [])[:8] if song.get("id")
+    ][:60]
+    # Для нового аккаунта есть дневные снимки чартов. Регистрируем только
+    # небольшой пул, чтобы не держать SQLite на всей подборке.
+    if not ids:
+        cards = charts.read_chart(path, "world")[:6] + charts.read_chart(path, "russia")[:6]
+        ids = list(wave.persist_tracks(path, cards).values())
+    with connect(path) as conn:
+        ids = [resolve_track_id(conn, song_id) for song_id in ids]
+        marks = ",".join("?" for _ in ids) or "NULL"
+        rows = conn.execute(
+            f"""
+            WITH preferred(id) AS (
+                SELECT t.artist_id FROM likes l JOIN tracks t ON t.id=l.track_id WHERE l.user_id=?1
+                UNION SELECT 'ar_' || artist_id FROM artist_prefs WHERE user_id=?1 AND mode='more'
+                UNION SELECT t.artist_id FROM listens l JOIN tracks t ON t.id=l.track_id
+                    WHERE l.user_id=?1 AND l.completed=1 AND l.played_at>datetime('now','-30 days')
+            ), pool(id) AS (
+                SELECT id FROM tracks WHERE artist_id IN (SELECT id FROM preferred)
+                UNION SELECT id FROM tracks WHERE id IN ({marks})
+            )
+            SELECT t.*, ar.name AS artist_name, al.name AS album_name,
+                   t.artist_id IN (SELECT id FROM preferred) AS familiar
+              FROM pool JOIN tracks t ON t.id=pool.id
+              LEFT JOIN artists ar ON ar.id=t.artist_id
+              LEFT JOIN albums al ON al.id=t.album_id
+             WHERE NOT EXISTS (SELECT 1 FROM dislikes WHERE user_id=?1 AND track_id=t.id)
+               AND NOT EXISTS (SELECT 1 FROM likes WHERE user_id=?1 AND track_id=t.id)
+               AND NOT EXISTS (SELECT 1 FROM artist_prefs WHERE user_id=?1 AND mode='mute'
+                               AND 'ar_' || artist_id=t.artist_id)
+               AND t.id NOT IN (
+                   SELECT track_id FROM listens WHERE user_id=?1 AND track_id IS NOT NULL
+                       AND played_at>datetime('now','-14 days')
+                   UNION SELECT track_id FROM plays WHERE user_id=?1 AND played_at>datetime('now','-14 days')
+               )
+             ORDER BY EXISTS (SELECT 1 FROM source_streams s WHERE s.track_id=t.id
+                       AND (s.expires_at IS NULL OR s.expires_at>datetime('now','+1 minute'))) DESC,
+                      familiar DESC, random() LIMIT 3
+            """,
+            (user.user_id, *ids),
+        ).fetchall()
+    return ok({"wave": {"song": [models.child(row, False) for row in rows]}})
 
 
 @router.get("/wave.view")

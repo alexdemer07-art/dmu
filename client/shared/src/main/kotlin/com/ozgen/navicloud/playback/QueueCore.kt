@@ -90,7 +90,7 @@ class QueueCore(
      */
     override suspend fun warm(ids: List<String>) {
         if (ids.isEmpty()) return
-        runCatching { music.warm(ids) }
+        runCatching { music.warm(ids, upcoming = true) }
     }
 
     /**

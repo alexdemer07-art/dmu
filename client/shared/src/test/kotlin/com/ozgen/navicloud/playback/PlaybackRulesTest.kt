@@ -262,10 +262,10 @@ class PlaybackRulesTest {
     }
 
     @Test
-    fun `default warm ahead is fifteen tracks`() {
+    fun `default warm ahead is three tracks`() {
         val ids = (1..30).map { "tr_$it" }
         assertEquals(
-            (2..16).map { "tr_$it" },
+            (2..4).map { "tr_$it" },
             warmAheadIds(ids, currentIndex = 0),
         )
     }
