@@ -31,6 +31,19 @@ class WaveChunkTest {
     }
 
     @Test
+    fun `visible warm skips invalid and duplicate ids and stops at three tracks`() = runBlocking {
+        val h = Harness(listOf(okWave("tr_1"), okWave()))
+        val song = h.repo.waveChunk().songs.single()
+        h.repo.warmVisible(listOf("", "pe_1", " ").map { song.copy(id = it) })
+        h.repo.warmVisible(listOf("a", "a", "", "pe_2", "b", "c", "d").map { song.copy(id = it) })
+        assertEquals(2, h.requests.size)
+        val url = h.requests.last().url
+        assertEquals("/rest/warm", url.encodedPath)
+        assertEquals("a,b,c", url.queryParameter("ids"))
+        assertNull(url.queryParameter("priority"))
+    }
+
+    @Test
     fun `chunk sends count 50 seed_track and exclude without touching daily cache`() = runBlocking {
         val h = Harness(listOf(okWave("tr_1", "tr_2"), okWave("tr_3")))
         val wave = h.repo.waveChunk(

@@ -86,6 +86,7 @@ class AlbumViewModel(
             runCatching { repo.album(albumId) }
                 .onSuccess {
                     _state.value = AlbumUiState(loading = false, detail = it, starred = it.album.starred)
+                    repo.warmVisible(it.songs)
                 }
                 .onFailure { _state.value = AlbumUiState(loading = false, error = it.message) }
         }

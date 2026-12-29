@@ -94,6 +94,8 @@ class SearchViewModel(
                                     failed = found.isFailure,
                                 )
                             )
+                            delay(300)
+                            found.getOrNull()?.let { repo.warmVisible(it.songs) }
                         }
                     }
                 }

@@ -691,6 +691,15 @@ class MusicRepository @Inject constructor(
         if (current != state) saveDislikeState(current)
     }
 
+    /** Прогрев открытого списка не зависит от размера очереди волны. */
+    suspend fun warmVisible(songs: List<Song>) {
+        if (songs.isEmpty() || offline.offlineMode.first()) return
+        val ids = songs.asSequence().map { it.id }
+            .filter { it.isNotBlank() && !it.startsWith("pe_") }
+            .distinct().take(3).toList()
+        if (ids.isNotEmpty()) warm(ids)
+    }
+
     // --- Playlist mutasyonları ---
     // Ortak sarmalayıcı: error 50 (yetki/salt-okunur) → oturum içi hafıza + tipli hata;
     // başarıda ilgili cache anahtarları düşer.

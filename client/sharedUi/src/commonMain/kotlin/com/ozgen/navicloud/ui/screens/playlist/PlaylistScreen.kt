@@ -177,7 +177,10 @@ class PlaylistViewModel(
                     // Öneriler listeye girenleri göstermesin
                     val inRows = rows.mapTo(mutableSetOf()) { r -> r.song.id }
                     suggestions.removeAll { s -> s.id in inRows }
-                    if (initial) loadSuggestions()
+                    if (initial) {
+                        loadSuggestions()
+                        repo.warmVisible(it.songs)
+                    }
                 }
             }
             .onFailure {
