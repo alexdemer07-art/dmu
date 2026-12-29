@@ -8,6 +8,7 @@ import com.ozgen.navicloud.playback.ListenMeter
 import com.ozgen.navicloud.playback.ListenPacket
 import com.ozgen.navicloud.playback.PlaybackContext
 import com.ozgen.navicloud.playback.PlaybackMedia
+import com.ozgen.navicloud.playback.PlaybackMetrics
 import com.ozgen.navicloud.playback.PlaybackQueue
 import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.playback.PlayerUiState
@@ -59,6 +60,8 @@ class MpvPlayerController(
     private val markProxyFallback: () -> Unit = { DesktopPrefs.streamProxyFallback = true },
     coroutineScope: CoroutineScope? = null,
 ) : PlayerController {
+    private val metrics = PlaybackMetrics("desktop")
+    private var pendingClick: Pair<String, Long>? = null
     private var lastSaveMs = 0L
 
     // Kuyruk mutasyonları UI (AWT EDT), MPRIS (dbus thread) ve poll döngüsünden gelir.
@@ -293,9 +296,15 @@ class MpvPlayerController(
             while (true) {
                 val now = nowMs()
                 val idle = engine.isIdle
+                if (trackActive || awaitingStart) {
+                    val buffering = engine.isBuffering
+                    metrics.sample(!idle && engine.positionSec > 0 && !buffering,
+                        trackActive && !idle && buffering, engine.isPaused)
+                }
                 val pos = engine.positionSec
                 if (trackActive && idle && now - loadedAtMs > 3000) {
                     trackActive = false
+                    metrics.end()
                     listenMeter.end(true)
                     meterPlaying = false
                     meterTrackId = null
@@ -324,7 +333,7 @@ class MpvPlayerController(
                 syncState()
                 maybeContinueEndless()
                 if (queue.isNotEmpty() && now - lastSaveMs > 10_000) saveQueue()
-                delay(pollIntervalMs)
+                delay(if (awaitingStart) minOf(100L, pollIntervalMs) else pollIntervalMs)
             }
         }
     }
@@ -385,6 +394,11 @@ class MpvPlayerController(
     private fun playAt(i: Int, skipAttempts: Int = 0, startMs: Long = 0L, useProxy: Boolean = false) {
         scope.launch {
             val track = queue.getOrNull(i) ?: return@launch
+            if (!useProxy) {
+                val clickedAt = pendingClick?.takeIf { it.first == track.uid }?.second
+                pendingClick = null
+                metrics.begin(playbackContext, clickedAt ?: PlaybackMetrics.monotonicMs())
+            }
             if (podcastEpisodeId != null) flushPodcastProgress()
             podcastProgressMeter.reset()
             podcastEpisodeId = null
@@ -480,6 +494,7 @@ class MpvPlayerController(
         val currentSongId = queue.getOrNull(index)?.song?.id
         val podcast = isPodcastContext() || isPodcastId(currentSongId)
         if (!currentIsLocal && !currentUsedProxy) {
+            metrics.retry()
             if (!podcast) markProxyFallback()
             if (index in queue.indices) {
                 playAt(
@@ -508,6 +523,7 @@ class MpvPlayerController(
      * is skipped so the stream continues. Tries are capped by queue size to avoid an endless loop.
      */
     private fun skipUnplayable(reason: String) {
+        metrics.end(failed = true)
         val failedIndex = index
         val attempts = currentSkipAttempts
         awaitingStart = false
@@ -690,6 +706,7 @@ class MpvPlayerController(
     }
 
     override fun play(songs: List<Song>, startIndex: Int, context: PlaybackContext?, contextLabel: String?, startPositionMs: Long) {
+        val clickedAt = PlaybackMetrics.monotonicMs()
         scope.launch {
             wavePolicy.reset()
             shuffleCycle.reset()
@@ -716,6 +733,7 @@ class MpvPlayerController(
             } else {
                 startPositionMs
             }
+            pendingClick = tracks[target].uid to clickedAt
             playAt(target, startMs = startMs)
             ensureWavePrefetch()
         }
@@ -758,6 +776,7 @@ class MpvPlayerController(
     }
 
     override fun seekTo(positionMs: Long) {
+        scope.launch { metrics.seek() }
         engine.seekTo(positionMs / 1000.0)
         if (isPodcastContext()) {
             val epId = queue.getOrNull(index)?.song?.id ?: return
@@ -988,6 +1007,8 @@ class MpvPlayerController(
         podcastDurationMs = 0L
         podcastWasPlaying = false
         _playbackError.value = null
+        metrics.end()
+        pendingClick = null
         playbackContext = null
         _currentContext.value = null
         _contextLabel.value = null

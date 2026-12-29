@@ -151,6 +151,20 @@ def source(monkeypatch):
     return calls
 
 
+def test_stream_timing_does_not_log_credentials_or_urls(client, monkeypatch, caplog):
+    async def fake_open(url, headers):
+        return FakeUpstream(chunks=(b"ok",))
+
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", fake_open)
+    with caplog.at_level(logging.INFO, logger="dmu.core.player"):
+        client.get("/rest/stream", params={**auth(), "id": "tr_1"})
+    events = [msg for msg in caplog.messages if "DMU_PLAYBACK" in msg]
+    assert len(events) == 1
+    assert "route=proxy" in events[0] and "resolve_ms=" in events[0] and "open_ms=" in events[0]
+    assert all(secret not in events[0] for secret in (SOURCE_URL, PASSWORD, USER, "tr_1"))
+
+
 def test_stream_requires_auth(client, source):
     """Без cookie и без `u`/`p` — код 10: аудио не анонимно."""
     body = client.get("/api/stream/tr_1").json()

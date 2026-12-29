@@ -43,6 +43,9 @@ class Media3PlayerController @Inject constructor(
 
     private val _controller = MutableStateFlow<MediaController?>(null)
     val controller: StateFlow<MediaController?> = _controller
+    private val metrics = PlaybackMetrics("android")
+    private var measuredUid: String? = null
+    private var pendingClick: Long? = null
     private var errorStreak = 0
 
     private val _state = MutableStateFlow(PlayerUiState())
@@ -191,6 +194,19 @@ class Media3PlayerController @Inject constructor(
             mediaController.addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (player.playbackState == Player.STATE_READY) _playbackError.value = null
+                    val uid = player.currentMediaItem?.queueUid()
+                    if (uid == null) {
+                        metrics.end()
+                        measuredUid = null
+                    } else if (player.playWhenReady && uid != measuredUid) {
+                        measuredUid = uid
+                        metrics.begin(playbackContext, pendingClick ?: PlaybackMetrics.monotonicMs())
+                        pendingClick = null
+                    }
+                    if (player.playWhenReady || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+                        metrics.sample(player.isPlaying, player.playbackState == Player.STATE_BUFFERING,
+                            !player.playWhenReady)
+                    }
                     syncState(player)
                     maybeContinueEndless(player)
                     if (events.containsAny(
@@ -288,6 +304,7 @@ class Media3PlayerController @Inject constructor(
                         PlaybackErrorAction.RETRY_VIA_PROXY -> {
                             if (isNetworkError) scope.launch { settings.setStreamProxyFallback(true) }
                             val pos = c.currentPosition.coerceAtLeast(0L)
+                            metrics.retry()
                             val idx = c.currentMediaItemIndex
                             c.replaceMediaItem(
                                 idx,
@@ -300,11 +317,14 @@ class Media3PlayerController @Inject constructor(
                             c.play()
                         }
                         PlaybackErrorAction.PAUSE -> {
+                            metrics.end(failed = true)
+                            measuredUid = null
                             errorStreak = 0
                             _playbackError.value = com.ozgen.navicloud.i18n.I18n.strings.playerPlaybackError
                             c.pause()
                         }
                         PlaybackErrorAction.SKIP_NEXT -> {
+                            metrics.end(failed = true)
                             val next = c.currentMediaItemIndex + 1
                             if (next >= c.mediaItemCount) {
                                 errorStreak = 0
@@ -481,6 +501,7 @@ class Media3PlayerController @Inject constructor(
         contextLabel: String?,
         startPositionMs: Long,
     ) {
+        val clickedAt = PlaybackMetrics.monotonicMs()
         wavePolicy.reset()
         playbackContext = context
         _currentContext.value = context
@@ -500,6 +521,7 @@ class Media3PlayerController @Inject constructor(
             val startMs = if (context is PlaybackContext.Podcast && startPositionMs <= 0L) {
                 playable.getOrNull(effectiveIndex)?.resumePositionMs ?: 0L
             } else {
+                pendingClick = clickedAt
                 startPositionMs.coerceAtLeast(0L)
             }
             _controller.value?.run {
@@ -554,6 +576,7 @@ class Media3PlayerController @Inject constructor(
     }
 
     override fun seekTo(positionMs: Long) {
+        metrics.seek()
         _controller.value?.seekTo(positionMs)
         if (isPodcastContext()) {
             val epId = _state.value.currentTrack?.song?.id ?: return
@@ -839,6 +862,9 @@ class Media3PlayerController @Inject constructor(
             clearMediaItems()
         }
         wavePolicy.reset()
+        metrics.end()
+        pendingClick = null
+        measuredUid = null
         playbackContext = null
         _currentContext.value = null
         _contextLabel.value = null

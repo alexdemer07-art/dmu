@@ -82,6 +82,7 @@ class WaveViewModel(
 
     private fun load(force: Boolean) {
         viewModelScope.launch {
+            val requestedAt = com.ozgen.navicloud.playback.PlaybackMetrics.monotonicMs()
             _state.update { it.copy(loading = it.wave.isEmpty() && !force, refreshing = force) }
             // Холодная серверная сборка иногда не успевает/обрывается на первом
             // запросе; один автоматический повтор с force почти всегда играет сразу.
@@ -107,6 +108,8 @@ class WaveViewModel(
                     empty = fetched.songs.isEmpty() && it.wave.isEmpty(),
                 )
             }
+            val elapsed = com.ozgen.navicloud.playback.PlaybackMetrics.monotonicMs() - requestedAt
+            println("DMU_PLAYBACK mode=wave event=queue_ready ms=$elapsed count=${fetched.songs.size}")
             val head = fetched.songs.take(WAVE_WARM_AHEAD).map { s -> s.id }
             if (head.isNotEmpty()) viewModelScope.launch { repo.warm(head) }
         }
