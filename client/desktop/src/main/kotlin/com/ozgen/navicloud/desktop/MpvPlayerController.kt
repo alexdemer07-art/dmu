@@ -23,6 +23,7 @@ import com.ozgen.navicloud.playback.continuationFor
 import com.ozgen.navicloud.playback.endlessAfterPlay
 import com.ozgen.navicloud.playback.isPodcastId
 import com.ozgen.navicloud.playback.podcastAdvanceIndex
+import com.ozgen.navicloud.playback.playbackStartIndex
 import com.ozgen.navicloud.playback.shouldSubmitScrobble
 import com.ozgen.navicloud.playback.warmAheadIds
 import com.ozgen.navicloud.playback.withProxyStreamFlag
@@ -76,9 +77,11 @@ class MpvPlayerController(
     private var awaitingStart = false // loadfile verildi, ilk sesi/ilerlemeyi bekliyoruz
     private var currentSkipAttempts = 0
     private var playbackGeneration = 0L
+    private var queueGeneration = 0L
     private var currentUsedProxy = false
     private var currentIsLocal = false
     private var currentStartMs = 0L
+    private var stalledSince: Long? = null
 
     // Точные секунды прослушивания для дашборда и волны (как listen.mjs в вебе).
     private val listenMeter = ListenMeter(
@@ -99,7 +102,7 @@ class MpvPlayerController(
 
     private fun trackListenMeter(idle: Boolean, posSec: Double) {
         val trackId = queue.getOrNull(index)?.song?.id
-        val playing = trackActive && !engine.isPaused && !idle && trackId != null
+        val playing = trackActive && !engine.isPaused && !idle && !engine.isBuffering && trackId != null
         if (trackId != meterTrackId) {
             listenMeter.switchTo(trackId)
             meterTrackId = trackId
@@ -294,7 +297,15 @@ class MpvPlayerController(
                 val now = nowMs()
                 val idle = engine.isIdle
                 val pos = engine.positionSec
-                if (trackActive && idle && now - loadedAtMs > 3000) {
+                val stalled = trackActive && !idle && !engine.isPaused && engine.isBuffering
+                stalledSince = if (stalled) stalledSince ?: now else null
+                if (stalled && now - (stalledSince ?: now) >= 8_000 && !currentUsedProxy &&
+                    !currentIsLocal && !isPodcastContext()
+                ) {
+                    currentStartMs = (pos * 1000).toLong().coerceAtLeast(0)
+                    trackActive = false
+                    retryWithProxyOrSkip("поток остановился")
+                } else if (trackActive && idle && now - loadedAtMs > 3000) {
                     trackActive = false
                     listenMeter.end(true)
                     meterPlaying = false
@@ -349,7 +360,9 @@ class MpvPlayerController(
         scope.launch {
             val saved = queueCore.restore() ?: return@launch
             if (queue.isNotEmpty()) return@launch
-            queue.addAll(saved.songs.map { it.toQueueTrack() })
+            val restored = saved.songs.map { it.toQueueTrack() }
+            if (queue.isNotEmpty() || queueGeneration != 0L) return@launch
+            queue.addAll(restored)
             index = saved.index.coerceIn(0, queue.size - 1)
             pendingResumeMs = saved.positionMs
             _contextLabel.value = saved.contextLabel
@@ -364,8 +377,8 @@ class MpvPlayerController(
     private fun syncState() {
         _state.value = PlayerUiState(
             currentTrack = queue.getOrNull(index),
-            isPlaying = queue.isNotEmpty() && index >= 0 && !engine.isPaused && !engine.isIdle,
-            isBuffering = false,
+            isPlaying = queue.isNotEmpty() && index >= 0 && !engine.isPaused && !engine.isIdle && !engine.isBuffering,
+            isBuffering = awaitingStart || (trackActive && engine.isBuffering),
             shuffle = shuffle,
             repeat = repeat,
             queue = queue.toList(),
@@ -383,7 +396,9 @@ class MpvPlayerController(
     )
 
     private fun playAt(i: Int, skipAttempts: Int = 0, startMs: Long = 0L, useProxy: Boolean = false) {
+        val requestedQueue = queueGeneration
         scope.launch {
+            if (requestedQueue != queueGeneration) return@launch
             val track = queue.getOrNull(i) ?: return@launch
             if (podcastEpisodeId != null) flushPodcastProgress()
             podcastProgressMeter.reset()
@@ -398,6 +413,7 @@ class MpvPlayerController(
             if (shuffle) shuffleCycle.noteStarted(track.uid)
             currentSkipAttempts = skipAttempts
             currentStartMs = effectiveStartMs
+            stalledSince = null
             awaitingStart = false
             trackActive = false
             engine.setSpeed(if (isPodcastContext()) _playbackSpeed.value else 1.0f)
@@ -691,6 +707,8 @@ class MpvPlayerController(
 
     override fun play(songs: List<Song>, startIndex: Int, context: PlaybackContext?, contextLabel: String?, startPositionMs: Long) {
         scope.launch {
+            val generation = ++queueGeneration
+            playbackGeneration++
             wavePolicy.reset()
             shuffleCycle.reset()
             playbackContext = context
@@ -699,14 +717,13 @@ class MpvPlayerController(
             // Wave is endless radio: starting it turns autoplay on by itself.
             _endless.value = endlessAfterPlay(_endless.value, context)
             val playable = queueCore.filterForOffline(songs)
+            if (generation != queueGeneration) return@launch
             if (playable.isEmpty()) {
                 if (songs.isNotEmpty()) println("TOAST: " + com.ozgen.navicloud.i18n.I18n.strings.playerOfflineNoDownloads)
                 return@launch
             }
-            val target = songs.getOrNull(startIndex)
-                ?.let { t -> playable.indexOfFirst { it.id == t.id } }
-                ?.takeIf { it >= 0 } ?: 0
-            val tracks = playable.map { it.toQueueTrack() }
+            val target = playbackStartIndex(songs, playable, startIndex)
+            val tracks = playable.map { QueueTrack(UUID.randomUUID().toString(), it, null) }
             queue.clear()
             queue.addAll(tracks)
             _playbackError.value = null
@@ -718,6 +735,20 @@ class MpvPlayerController(
             }
             playAt(target, startMs = startMs)
             ensureWavePrefetch()
+            // Обложки не задерживают loadfile. Сохраняем идентификаторы при перемещении.
+            scope.launch covers@{
+                val artwork = mutableMapOf<String, String>()
+                for (entry in tracks) {
+                    if (generation != queueGeneration) return@covers
+                    val cover = entry.song.coverArt ?: continue
+                    val url = runCatching { musicRepository.coverArtUrl(cover, 1200) }.getOrNull()
+                    if (url != null) artwork[entry.uid] = url
+                }
+                if (generation == queueGeneration && artwork.isNotEmpty()) {
+                    queue.replaceAll { it.copy(artworkUrl = artwork[it.uid] ?: it.artworkUrl) }
+                    syncState()
+                }
+            }
         }
     }
 
@@ -974,6 +1005,7 @@ class MpvPlayerController(
     }
 
     private fun stopInternal() {
+        queueGeneration++
         cancelSleepTimer()
         if (podcastEpisodeId != null) flushPodcastProgress()
         engine.command("stop")

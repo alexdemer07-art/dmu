@@ -6,8 +6,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -21,10 +19,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
@@ -59,6 +59,13 @@ class PlaybackService : MediaSessionService() {
                 ).setLoadErrorHandlingPolicy(
                     androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(0)
                 )
+            )
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(45_000, 90_000, 2_500, 5_000)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
             )
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -123,60 +130,44 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val ACTION_OPEN_PLAYER = "com.ozgen.navicloud.OPEN_PLAYER"
 
-        /** Sıradaki kaç parça ısıtılır ve her birinden kaç bayt (≈50sn @320kbps). */
         private const val PREFETCH_TRACKS = 2
-        private const val PREFETCH_BYTES = 2L * 1024 * 1024
     }
 
     private var prefetchJob: Job? = null
 
-    /**
-     * Sıradaki 1-2 parçanın ilk chunk'ını akış cache'ine önden yazar; parça
-     * geçişinde ısınma sesi anında başlar. Track değişince eski iş iptal olur,
-     * indirilmiş (file://) parçalar atlanır, metered ağda ayara uyar.
-     */
     private fun prefetchListener(player: Player) = object : Player.Listener {
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) =
-            schedulePrefetch(player)
-
-        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) =
-            schedulePrefetch(player)
-    }
-
-    private fun schedulePrefetch(player: Player) {
-        prefetchJob?.cancel()
-        prefetchJob = scope.launch {
-            // Önce çalan parça buffer'lansın; art arda queue değişikliklerini
-            // de tek işe indirger
-            delay(3_000)
-            if (!settings.prefetchEnabled.first()) return@launch
-            val cm = getSystemService(ConnectivityManager::class.java)
-            if (cm != null && cm.isActiveNetworkMetered && settings.prefetchWifiOnly.first()) return@launch
-
-            // Player'a yalnız main thread'den dokunulur
-            val nextUris = withContext(Dispatchers.Main) {
-                val from = player.currentMediaItemIndex
-                (1..PREFETCH_TRACKS).mapNotNull { off ->
-                    val i = from + off
-                    if (i < player.mediaItemCount) {
-                        player.getMediaItemAt(i).localConfiguration?.uri
-                            ?.takeIf { it.scheme == "http" || it.scheme == "https" }
-                    } else null
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (!events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_TIMELINE_CHANGED, Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) return
+            prefetchJob?.cancel()
+            if (!player.isPlaying || player.shuffleModeEnabled) return
+            val next = (1..PREFETCH_TRACKS).mapNotNull { offset ->
+                val i = player.currentMediaItemIndex + offset
+                if (i >= player.mediaItemCount) return@mapNotNull null
+                player.getMediaItemAt(i).localConfiguration?.uri?.takeIf {
+                    it.scheme in listOf("https", "http") && it.lastPathSegment == "stream" &&
+                        it.getQueryParameter("id") != null
                 }
             }
-            for (uri in nextUris) {
-                val dataSpec = DataSpec.Builder()
-                    .setUri(uri).setPosition(0).setLength(PREFETCH_BYTES)
-                    .build()
-                val writer = CacheWriter(
-                    streamCache.cacheDataSourceFactory().createDataSource(),
-                    dataSpec,
-                    /* temporaryBuffer = */ null,
-                    /* progressListener = */ null,
-                )
-                runCatching {
-                    // cache() bloklar; iptal Thread.interrupt ile ulaşır
-                    runInterruptible(Dispatchers.IO) { writer.cache() }
+            if (next.isEmpty()) return
+            prefetchJob = scope.launch {
+                val cm = getSystemService(ConnectivityManager::class.java)
+                // При просадке буфера отменяем даже уже начатый Range.
+                flow {
+                    while (true) {
+                        emit(withContext(Dispatchers.Main) {
+                            if (player.isPlaying) player.bufferedPosition - player.currentPosition else 0L
+                        })
+                        delay(500)
+                    }
+                }.let { reserve ->
+                    combine(reserve, settings.prefetchEnabled, settings.prefetchWifiOnly, settings.offlineMode) {
+                            buffered, enabled, wifiOnly, offline ->
+                        canPrefetchAudio(enabled && !offline, buffered, cm?.isActiveNetworkMetered != false, wifiOnly)
+                    }
+                }.distinctUntilChanged().collectLatest { allowed ->
+                    if (allowed) next.forEach { streamCache.prefetch(it) }
                 }
             }
         }

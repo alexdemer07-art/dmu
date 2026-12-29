@@ -1,6 +1,18 @@
 package com.ozgen.navicloud.playback
 
 import com.ozgen.navicloud.data.WAVE_WARM_AHEAD
+import com.ozgen.navicloud.core.model.Song
+
+/** При повторяющихся id сохраняем выбранное вхождение, в том числе после офлайн-фильтра. */
+fun playbackStartIndex(original: List<Song>, playable: List<Song>, index: Int): Int {
+    val target = original.getOrNull(index) ?: return 0
+    if (original === playable) return index
+    val occurrence = original.take(index).count { it.id == target.id }
+    return playable.indices.filter { playable[it].id == target.id }.getOrNull(occurrence) ?: 0
+}
+
+fun canPrefetchAudio(playing: Boolean, bufferedMs: Long, metered: Boolean, wifiOnly: Boolean) =
+    playing && bufferedMs >= 15_000 && (!metered || !wifiOnly)
 
 /**
  * DMU wave is endless radio by definition: starting it turns autoplay on, so the

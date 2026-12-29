@@ -35,6 +35,21 @@ class WaveQueuePolicyTest {
         starred = false,
     )
 
+    @Test
+    fun `offline queue retains the selected duplicate`() {
+        val original = listOf(song("a"), song("b"), song("a"))
+        assertEquals(1, playbackStartIndex(original, original.filter { it.id == "a" }, 2))
+    }
+
+    @Test
+    fun `audio prefetch stops on low reserve pause or metered network`() {
+        assertTrue(canPrefetchAudio(true, 15_000, false, true))
+        assertTrue(canPrefetchAudio(true, 15_000, true, false))
+        assertFalse(canPrefetchAudio(true, 14_999, false, false))
+        assertFalse(canPrefetchAudio(false, 20_000, false, false))
+        assertFalse(canPrefetchAudio(true, 20_000, true, true))
+    }
+
     private fun ids(range: IntRange) = range.map { "tr_$it" }
 
     @Test
