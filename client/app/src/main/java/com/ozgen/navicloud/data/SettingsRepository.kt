@@ -35,6 +35,7 @@ private val KEY_DOWNLOAD_LIKED = booleanPreferencesKey("download_liked_tracks")
 private val KEY_PREFETCH_ENABLED = booleanPreferencesKey("prefetch_enabled")
 private val KEY_PREFETCH_WIFI_ONLY = booleanPreferencesKey("prefetch_wifi_only")
 private val KEY_INTERNET_LYRICS = booleanPreferencesKey("internet_lyrics")
+private val KEY_WAVE_DJ = booleanPreferencesKey("wave_dj")
 private val KEY_TRACK_GENRES_WAVE = booleanPreferencesKey("track_genres_wave")
 private val KEY_RC_DEVICE_ID = stringPreferencesKey("rc_device_id")
 private val KEY_RC_DEVICE_NAME = stringPreferencesKey("rc_device_name")
@@ -168,6 +169,13 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setInternetLyrics(enabled: Boolean) {
         dataStore.edit { it[KEY_INTERNET_LYRICS] = enabled }
+    }
+
+    val waveDj = dataStore.data.map { it[KEY_WAVE_DJ] ?: false }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    suspend fun setWaveDj(enabled: Boolean) {
+        dataStore.edit { it[KEY_WAVE_DJ] = enabled }
     }
 
     /** Пилот per-track жанров в персональной волне; дефолт — включён. */

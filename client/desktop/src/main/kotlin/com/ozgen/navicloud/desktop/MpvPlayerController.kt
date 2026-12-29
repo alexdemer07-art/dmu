@@ -17,6 +17,11 @@ import com.ozgen.navicloud.playback.RepeatMode
 import com.ozgen.navicloud.playback.MAX_CONSECUTIVE_PLAYBACK_ERRORS
 import com.ozgen.navicloud.playback.ShuffleCycle
 import com.ozgen.navicloud.playback.queuePrefixToDrop
+import com.ozgen.navicloud.playback.DJ_MIN_FADE_MS
+import com.ozgen.navicloud.playback.DJ_PREPARE_MS
+import com.ozgen.navicloud.playback.DJ_TICK_MS
+import com.ozgen.navicloud.playback.WaveDjFade
+import com.ozgen.navicloud.playback.canMixWave
 import com.ozgen.navicloud.playback.WaveQueuePolicy
 import com.ozgen.navicloud.playback.clampPodcastSpeed
 import com.ozgen.navicloud.playback.continuationFor
@@ -31,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -45,7 +51,7 @@ import java.util.UUID
  * UID işlemleri Android'dekiyle aynı sözleşmeye uyar.
  */
 class MpvPlayerController(
-    private val engine: AudioEngine,
+    engine: AudioEngine,
     private val musicRepository: PlaybackMedia,
     private val queueCore: PlaybackQueue,
     private val quality: StateFlow<StreamQuality> = MutableStateFlow(StreamQuality.RAW),
@@ -58,6 +64,8 @@ class MpvPlayerController(
     private val proxyFallbackEnabled: () -> Boolean = { DesktopPrefs.streamProxyFallback },
     private val markProxyFallback: () -> Unit = { DesktopPrefs.streamProxyFallback = true },
     coroutineScope: CoroutineScope? = null,
+    private val waveDj: StateFlow<Boolean> = MutableStateFlow(false),
+    private val secondDeck: (() -> AudioEngine)? = null,
 ) : PlayerController {
     private var lastSaveMs = 0L
 
@@ -68,6 +76,13 @@ class MpvPlayerController(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val scope = coroutineScope
         ?: CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+
+    @Volatile private var engine = engine
+    private var spare: AudioEngine? = null
+    private var djJob: Job? = null
+    private var djNextUid: String? = null
+    private var djLocal = false
+    private var djProxy = false
 
     private val queue = mutableListOf<QueueTrack>()
     private var index = -1
@@ -273,6 +288,7 @@ class MpvPlayerController(
         sleepJob = null
         _sleepTimer.value = SleepTimerState()
         engine.setPaused(true)
+        spare?.setPaused(true)
         syncState()
     }
 
@@ -286,7 +302,100 @@ class MpvPlayerController(
         }
     }
 
-    init {
+    private fun djAllowed() = canMixWave(
+        waveDj.value, playbackContext, shuffle, repeat == RepeatMode.ONE, sleepTimer.value.preset,
+    )
+
+    private fun cancelMix(switching: Boolean = false) {
+        val job = djJob ?: return
+        job.cancel()
+        if (switching && djNextUid != null) engine.command("stop")
+        djJob = null
+        djNextUid = null
+        spare?.command("stop")
+        engine.setMixGain(1.0)
+    }
+
+    private fun maybeMix() {
+        if (djJob != null || !trackActive || !djAllowed() || engine.isPaused || !engine.readyForMix) return
+        val factory = secondDeck ?: return
+        val duration = durationMs
+        if (duration < DJ_PREPARE_MS || duration - positionMs !in DJ_MIN_FADE_MS..DJ_PREPARE_MS) return
+        val next = queue.getOrNull(index + 1) ?: return
+        if (isPodcastId(next.song.id)) return
+        // At most one attempt per track. Source failures leave ordinary advance() intact.
+        djJob = scope.launch {
+            val deck = runCatching { spare ?: factory().also { spare = it } }.getOrNull() ?: return@launch
+            val id = next.song.id
+            val url = try {
+                val local = localFile(id)
+                djLocal = local != null
+                if (local == null && queueCore.isOffline()) return@launch
+                djProxy = local == null && proxyFallbackEnabled()
+                val kbps = quality.value.kbps
+                local ?: musicRepository.streamUrl(id, kbps, kbps?.let { "mp3" })
+                    .let { if (djProxy) withProxyStreamFlag(it) else it }
+            } catch (_: Exception) {
+                return@launch
+            }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            deck.setMixGain(0.0)
+            deck.setMediaTitle(next.song.artist?.let { "$it — ${next.song.title}" } ?: next.song.title)
+            if (!deck.preparePaused(url)) return@launch
+            val fade = WaveDjFade()
+            while (djAllowed() && queue.getOrNull(index + 1)?.uid == next.uid) {
+                if (engine.isIdle) return@launch // Only natural EOF may take ownership below.
+                val paused = engine.isPaused || !engine.readyForMix
+                if (fade.started && deck.isPaused != paused) deck.setPaused(paused)
+                if (!paused) {
+                    val keep = fade.update(
+                        remainingMs = durationMs - positionMs,
+                        ready = deck.readyForMix && deck.durationSec * 1000 >= DJ_PREPARE_MS,
+                        playing = deck.readyForMix && deck.positionSec > 0,
+                    ) { deck.setPaused(false) }
+                    if (!keep) break
+                    if (fade.started) {
+                        engine.setMixGain(fade.outgoing)
+                        deck.setMixGain(fade.incoming)
+                        if (fade.incoming > 0) djNextUid = next.uid
+                    }
+                }
+                delay(if (fade.started) DJ_TICK_MS else 100L)
+            }
+            deck.command("stop")
+            engine.setMixGain(1.0)
+            djNextUid = null
+        }
+    }
+
+    private fun finishMix(): Boolean {
+        val next = queue.getOrNull(index + 1) ?: return false
+        val deck = spare ?: return false
+        if (!djAllowed() || djNextUid != next.uid || !deck.readyForMix) return false
+        djJob?.cancel()
+        djJob = null
+        djNextUid = null
+        spare = engine
+        engine = deck
+        deck.setMixGain(1.0)
+        deck.setPaused(false)
+        playbackGeneration++
+        index++
+        currentSkipAttempts = 0
+        currentIsLocal = djLocal
+        currentUsedProxy = djProxy
+        currentStartMs = positionMs
+        loadedAtMs = nowMs()
+        trackActive = true
+        warmAhead()
+        scope.launch { runCatching { musicRepository.scrobble(next.song.id, submission = false) } }
+        saveQueue()
+        return true
+    }
+
+    init { startPolling() }
+
+    private fun startPolling() {
         // Parça bitişi + durum senkronu: mpv idle'a düştüyse ve parça
         // gerçekten başlamıştı → sıradakine geç
         scope.launch {
@@ -304,8 +413,13 @@ class MpvPlayerController(
                     submitScrobbleIfDue(naturalEnd = true)
                     // "Parça bitince dur": doğal bitişte tetikle, ilerletme
                     val st = _sleepTimer.value
-                    if (st.active && st.preset == SleepTimerPreset.EndOfTrack) fireSleepTimer()
-                    else advance()
+                    if (st.active && st.preset == SleepTimerPreset.EndOfTrack) {
+                        cancelMix()
+                        fireSleepTimer()
+                    } else if (!finishMix()) {
+                        cancelMix()
+                        advance()
+                    }
                 } else if (awaitingStart && !engine.isPaused) {
                     val elapsed = now - loadedAtMs
                     if (pos > 0.5) {
@@ -319,6 +433,7 @@ class MpvPlayerController(
                 } else if (!idle && pos > 0.5) {
                     trackActive = true
                 }
+                if (!idle) maybeMix()
                 trackListenMeter(idle, pos)
                 pollPodcastProgress(idle, pos)
                 syncState()
@@ -390,6 +505,7 @@ class MpvPlayerController(
             podcastEpisodeId = null
             podcastDurationMs = 0L
             podcastWasPlaying = false
+            cancelMix(switching = true)
             _playbackError.value = null
             val podcast = isPodcastId(track.song.id) || isPodcastContext()
             val effectiveStartMs = if (podcast && startMs <= 0L) track.song.resumePositionMs else startMs
@@ -693,6 +809,7 @@ class MpvPlayerController(
         scope.launch {
             wavePolicy.reset()
             shuffleCycle.reset()
+            cancelMix(switching = true)
             playbackContext = context
             _currentContext.value = context
             _contextLabel.value = contextLabel
@@ -751,6 +868,7 @@ class MpvPlayerController(
             } else {
                 val pause = !engine.isPaused
                 engine.setPaused(pause)
+                if (pause) spare?.setPaused(true)
                 if (!pause && awaitingStart) loadedAtMs = nowMs()
             }
             syncState()
@@ -759,6 +877,7 @@ class MpvPlayerController(
 
     override fun seekTo(positionMs: Long) {
         engine.seekTo(positionMs / 1000.0)
+        scope.launch { cancelMix() }
         if (isPodcastContext()) {
             val epId = queue.getOrNull(index)?.song?.id ?: return
             if (isPodcastId(epId)) {
@@ -792,6 +911,7 @@ class MpvPlayerController(
                 playAt(prev, startMs = queue.getOrNull(prev)?.song?.resumePositionMs ?: 0L)
                 return@launch
             }
+            cancelMix()
             if (positionMs > 3000 || index <= 0) engine.seekTo(0.0)
             else { submitScrobbleIfDue(naturalEnd = false); playAt(index - 1) }
         }
@@ -848,6 +968,7 @@ class MpvPlayerController(
                 return@launch
             }
 
+            cancelMix()
             engine.command("stop")
             playbackGeneration++
             trackActive = false
@@ -975,6 +1096,7 @@ class MpvPlayerController(
 
     private fun stopInternal() {
         cancelSleepTimer()
+        cancelMix()
         if (podcastEpisodeId != null) flushPodcastProgress()
         engine.command("stop")
         engine.setSpeed(1.0f)

@@ -83,6 +83,8 @@ class MainActivity : ComponentActivity() {
                     servers = serverRepository,
                     downloads = downloadRepository,
                     offline = settingsRepository,
+                    waveDj = settingsRepository.waveDj,
+                    setWaveDj = settingsRepository::setWaveDj,
                     recents = recentSearches,
                     audioEffects = audioEffects,
                     remoteControl = remoteControl,

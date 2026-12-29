@@ -25,6 +25,8 @@ class AppContainer(
     val servers: ServerSource,
     val downloads: DownloadsPort,
     val offline: OfflineModeSource,
+    val waveDj: kotlinx.coroutines.flow.StateFlow<Boolean>,
+    val setWaveDj: suspend (Boolean) -> Unit,
     val recents: RecentSearchesStore,
     /** Ses/EQ efektleri. Desteklemeyen platform default NoOp bırakır. */
     val audioEffects: AudioEffectsController = NoOpAudioEffectsController(),

@@ -108,6 +108,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -666,6 +668,7 @@ private fun FullPlayerContent(
 ) {
     val strings = LocalStrings.current
     val playerState by vm.player.state.collectAsStateWithLifecycle()
+    val currentContext by vm.player.currentContext.collectAsStateWithLifecycle()
     val item = playerState.currentTrack
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -717,7 +720,29 @@ private fun FullPlayerContent(
             // İki ayrı durum, iki ayrı ikon: BEN başkasını sürüyorum (CastConnected/primary)
             // vs BENİ başkası sürüyor (SettingsRemote/tertiary). Badge = "canlı" vurgusu.
             // Basınca cihaz menüsü açılır — "kumandayı al"/disconnect orada.
-            val rc = com.ozgen.navicloud.ui.LocalAppContainer.current.remoteControl
+            val app = com.ozgen.navicloud.ui.LocalAppContainer.current
+            val rc = app.remoteControl
+            if (currentContext is com.ozgen.navicloud.playback.PlaybackContext.Wave &&
+                rc?.target?.collectAsStateWithLifecycle()?.value !is com.ozgen.navicloud.remote.ControlTarget.Remote
+            ) {
+                val dj by app.waveDj.collectAsStateWithLifecycle()
+                val scope = rememberCoroutineScope()
+                androidx.compose.material3.IconToggleButton(
+                    checked = dj,
+                    onCheckedChange = { scope.launch { app.setWaveDj(it) } },
+                    modifier = Modifier.semantics { contentDescription = "DJ. ${strings.waveDjDescription}" },
+                ) {
+                    Text(
+                        "DJ",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (dj) Color.Black else Color.White,
+                        modifier = Modifier.background(
+                            if (dj) accent else Color.White.copy(alpha = 0.12f),
+                            RoundedCornerShape(10.dp),
+                        ).padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
+            }
             if (rc != null) {
                 val rcTarget by rc.target.collectAsStateWithLifecycle()
                 val controlledBy by rc.controlledBy.collectAsStateWithLifecycle()
@@ -926,7 +951,6 @@ private fun FullPlayerContent(
                 )
             }
 
-            val currentContext by vm.player.currentContext.collectAsStateWithLifecycle()
             val isPodcast = currentContext is com.ozgen.navicloud.playback.PlaybackContext.Podcast
             val playbackError by vm.player.playbackError.collectAsStateWithLifecycle()
             val playbackSpeed by vm.player.playbackSpeed.collectAsStateWithLifecycle()
