@@ -208,6 +208,49 @@ class WaveChunkTest {
     }
 
     @Test
+    fun `first wave starts its own fast head even without prepare`() = runBlocking {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val h = Harness(emptyList()) { request ->
+            when (request.url.encodedPath) {
+                "/rest/waveStart" -> okWave("tr_1")
+                "/rest/wave" -> {
+                    gate.await(4, java.util.concurrent.TimeUnit.SECONDS)
+                    okWave("tr_1", "tr_2", "tr_3")
+                }
+                else -> okWave()
+            }
+        }
+        try {
+            val first = h.repo.firstWave()
+            assertEquals(listOf("tr_1"), first.songs.map { it.id })
+            gate.countDown()
+            val tail = h.repo.waveChunk(excludeIds = first.songs.map { it.id })
+            assertEquals(listOf("tr_2", "tr_3"), tail.songs.map { it.id })
+            assertEquals(1, h.requests.count { it.url.encodedPath == "/rest/wave" })
+        } finally {
+            gate.countDown()
+        }
+    }
+
+    @Test
+    fun `failed full wave does not cancel the prepared fast head`() = runBlocking {
+        val ready = kotlinx.coroutines.CompletableDeferred<String>()
+        val h = Harness(emptyList()) { request ->
+            when (request.url.encodedPath) {
+                "/rest/waveStart" -> okWave("tr_1", "tr_2")
+                "/rest/wave" -> """{"subsonic-response":{"status":"failed","error":{"code":0,"message":"boom"}}}"""
+                else -> okWave()
+            }
+        }
+        launch { h.repo.prepareWave { ready.complete(it.id) } }
+        assertEquals("tr_1", kotlinx.coroutines.withTimeout(2500) { ready.await() })
+        val first = h.repo.firstWave()
+        assertEquals(listOf("tr_1", "tr_2"), first.songs.map { it.id })
+        assertEquals(1, h.requests.count { it.url.encodedPath == "/rest/wave" })
+        assertEquals(1, h.requests.count { it.url.encodedPath == "/rest/waveStart" })
+    }
+
+    @Test
     fun `next warm is bounded and skips duplicate blank and podcast ids`() = runBlocking {
         val h = Harness(listOf(okWave()))
         h.repo.warm(listOf("a", "", "a", "pe_1", "b", "c", "d"), upcoming = true)

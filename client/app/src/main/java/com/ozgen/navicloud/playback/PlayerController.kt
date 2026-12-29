@@ -49,11 +49,12 @@ class Media3PlayerController @Inject constructor(
     private val _controller = MutableStateFlow<MediaController?>(null)
     val controller: StateFlow<MediaController?> = _controller
     private val metrics = PlaybackMetrics("android")
-    private var measuredUid: String? = null
+    private val attempts = PlaybackAttemptTracker()
+    private val queueBuilds = QueueBuildTracker()
+    private val buildingQueue: Boolean get() = queueBuilds.isBuilding
     private var pendingClick: Long? = null
     private var errorStreak = 0
     private var playJob: kotlinx.coroutines.Job? = null
-    private var buildingQueue = false
 
     private val _state = MutableStateFlow(PlayerUiState())
     override val state: StateFlow<PlayerUiState> = _state
@@ -204,9 +205,8 @@ class Media3PlayerController @Inject constructor(
                     val uid = player.currentMediaItem?.queueUid()
                     if (uid == null) {
                         metrics.end()
-                        measuredUid = null
-                    } else if (player.playWhenReady && uid != measuredUid) {
-                        measuredUid = uid
+                        attempts.reset()
+                    } else if (attempts.onCurrentItem(uid, player.playWhenReady)) {
                         metrics.begin(playbackContext, pendingClick ?: PlaybackMetrics.monotonicMs())
                         pendingClick = null
                     }
@@ -286,6 +286,8 @@ class Media3PlayerController @Inject constructor(
                         if (canRetryProxy) {
                             val pos = c.currentPosition.coerceAtLeast(0L)
                             val idx = c.currentMediaItemIndex
+                            if (isNetworkError) settings.streamRoute.markFailure()
+                            attempts.markRetryReplacement()
                             c.replaceMediaItem(
                                 idx,
                                 current.buildUpon()
@@ -316,6 +318,7 @@ class Media3PlayerController @Inject constructor(
                             if (isNetworkError) settings.streamRoute.markFailure()
                             if (!settings.streamRoute.useProxy()) {
                                 // Одиночная ошибка формата не меняет маршрут для всей очереди.
+                                attempts.markRetryReplacement()
                                 c.replaceMediaItem(idx, current.buildUpon()
                                     .setUri(withProxyStreamFlag(currentUri).toUri()).build())
                             }
@@ -325,7 +328,7 @@ class Media3PlayerController @Inject constructor(
                         }
                         PlaybackErrorAction.PAUSE -> {
                             metrics.end(failed = true)
-                            measuredUid = null
+                            attempts.reset()
                             errorStreak = 0
                             _playbackError.value = com.ozgen.navicloud.i18n.I18n.strings.playerPlaybackError
                             c.pause()
@@ -339,6 +342,7 @@ class Media3PlayerController @Inject constructor(
                                 c.pause()
                             } else {
                                 errorStreak++
+                                attempts.clearReplacement()
                                 c.seekTo(next, 0L)
                                 c.prepare()
                                 c.play()
@@ -539,6 +543,7 @@ class Media3PlayerController @Inject constructor(
         _playbackError.value = null
         // Wave is endless radio: starting it turns autoplay on by itself.
         _endless.value = endlessAfterPlay(_endless.value, context)
+        attempts.clearReplacement()
         playJob?.cancel()
         playJob = scope.launch {
             val controller = _controller.filterNotNull().first()
@@ -554,7 +559,7 @@ class Media3PlayerController @Inject constructor(
                 pendingClick = clickedAt
                 startPositionMs.coerceAtLeast(0L)
             }
-            buildingQueue = true
+            queueBuilds.enter()
             try {
                 controller.setPlaybackParameters(
                     androidx.media3.common.PlaybackParameters(
@@ -573,7 +578,7 @@ class Media3PlayerController @Inject constructor(
                 val prefix = queueItems(playable.take(effectiveIndex), proxy)
                 if (prefix.isNotEmpty() && controller.mediaItemCount > 0) controller.addMediaItems(0, prefix)
             } finally {
-                buildingQueue = false
+                queueBuilds.exit()
             }
             maybeContinueEndless(controller)
             if (controller.isPlaying) warmAhead()
@@ -911,7 +916,7 @@ class Media3PlayerController @Inject constructor(
         wavePolicy.reset()
         metrics.end()
         pendingClick = null
-        measuredUid = null
+        attempts.reset()
         playbackContext = null
         _currentContext.value = null
         _contextLabel.value = null
