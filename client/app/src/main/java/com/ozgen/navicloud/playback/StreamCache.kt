@@ -45,6 +45,24 @@ class StreamCache @Inject constructor(
     // Прямой стрим с CDN должен падать быстро, чтобы ExoPlayer успел
     // переключиться на серверный proxy=1, а не висеть в буферизации минуту.
     private val streamOkHttp: OkHttpClient = baseOkHttp.newBuilder()
+        // Проверяем сеть при открытии каждого Range, даже у давно собранной очереди.
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url
+            val music = url.encodedPath.endsWith("/rest/stream") && url.queryParameter("fallback") == "1"
+            val response = if (music && settings.streamRoute.useProxy()) {
+                val proxy = url.newBuilder().setQueryParameter("proxy", "1").build()
+                chain.proceed(request.newBuilder().url(proxy).build())
+            } else chain.proceed(request)
+            // Ошибка Subsonic может иметь HTTP 200. Не записываем её как аудио.
+            if (music && response.isSuccessful &&
+                response.body?.contentType()?.subtype in setOf("json", "html", "xml")
+            ) {
+                response.close()
+                throw java.io.IOException("Недоступен аудиопоток")
+            }
+            response
+        }
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()

@@ -96,8 +96,6 @@ object DesktopPrefs {
     private data class Prefs(
         val audioBackend: String = AudioBackend.LIBMPV.name,
         val streamQuality: String = StreamQuality.RAW.name,
-        // Прямой CDN не сыграл — дальше /rest/stream идёт через proxy=1.
-        val streamProxyFallback: Boolean = false,
         val offlineMode: Boolean = false,
         val volume: Int = 100,
         val closeToTray: Boolean = true,
@@ -171,16 +169,6 @@ object DesktopPrefs {
         set(value) {
             streamQualityFlow.value = value
             save(load().copy(streamQuality = value.name))
-        }
-
-    val streamProxyFallbackFlow: MutableStateFlow<Boolean> =
-        MutableStateFlow(load().streamProxyFallback)
-
-    var streamProxyFallback: Boolean
-        get() = streamProxyFallbackFlow.value
-        set(value) {
-            streamProxyFallbackFlow.value = value
-            save(load().copy(streamProxyFallback = value))
         }
 
     val offlineModeFlow: MutableStateFlow<Boolean> = MutableStateFlow(load().offlineMode)
