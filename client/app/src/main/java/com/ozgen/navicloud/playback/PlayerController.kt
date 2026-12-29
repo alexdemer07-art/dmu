@@ -264,7 +264,8 @@ class Media3PlayerController @Inject constructor(
                     val currentUri = current.localConfiguration?.uri?.toString().orEmpty()
                     val podcast = isPodcastContext() || isPodcastId(current.mediaId)
                     val isNetworkError = error.errorCode in 2000..2999
-                    val canRetryProxy = currentUri.startsWith("http") && !isProxiedStreamUrl(currentUri)
+                    val canRetryProxy = currentUri.startsWith("http") && !isProxiedStreamUrl(currentUri) &&
+                        (podcast || !settings.streamRoute.useProxy())
                     if (podcast) {
                         if (canRetryProxy) {
                             val pos = c.currentPosition.coerceAtLeast(0L)
@@ -293,15 +294,14 @@ class Media3PlayerController @Inject constructor(
                         )
                     ) {
                         PlaybackErrorAction.RETRY_VIA_PROXY -> {
-                            if (isNetworkError) scope.launch { settings.setStreamProxyFallback(true) }
                             val pos = c.currentPosition.coerceAtLeast(0L)
                             val idx = c.currentMediaItemIndex
-                            c.replaceMediaItem(
-                                idx,
-                                current.buildUpon()
-                                    .setUri(withProxyStreamFlag(currentUri).toUri())
-                                    .build(),
-                            )
+                            if (isNetworkError) settings.streamRoute.markFailure()
+                            if (!settings.streamRoute.useProxy()) {
+                                // Одиночная ошибка формата не меняет маршрут для всей очереди.
+                                c.replaceMediaItem(idx, current.buildUpon()
+                                    .setUri(withProxyStreamFlag(currentUri).toUri()).build())
+                            }
                             c.seekTo(idx, pos)
                             c.prepare()
                             c.play()
@@ -451,8 +451,7 @@ class Media3PlayerController @Inject constructor(
         val localUri = downloads.localFile(id)?.toUri()?.toString()
         val uri = localUri ?: run {
             val q = settings.streamQuality.first()
-            val direct = musicRepository.streamUrl(id, q.kbps, if (q.kbps != null) "mp3" else null)
-            if (settings.streamProxyFallback.first()) withProxyStreamFlag(direct) else direct
+            musicRepository.streamUrl(id, q.kbps, if (q.kbps != null) "mp3" else null)
         }
         // Full-width player art on 1080p screens — 600px looked soft
         val art = runCatching { musicRepository.coverArtUrl(coverArt, 1200) }.getOrNull()

@@ -13,6 +13,7 @@ import com.ozgen.navicloud.playback.PlayerController
 import com.ozgen.navicloud.playback.PlayerUiState
 import com.ozgen.navicloud.playback.PodcastProgressMeter
 import com.ozgen.navicloud.playback.QueueTrack
+import com.ozgen.navicloud.playback.ProxyCooldown
 import com.ozgen.navicloud.playback.RepeatMode
 import com.ozgen.navicloud.playback.MAX_CONSECUTIVE_PLAYBACK_ERRORS
 import com.ozgen.navicloud.playback.ShuffleCycle
@@ -56,8 +57,9 @@ class MpvPlayerController(
     private val pollIntervalMs: Long = 500L,
     private val startupTimeoutMs: Long = 20_000L,
     private val idleGraceMs: Long = 3_000L,
-    private val proxyFallbackEnabled: () -> Boolean = { DesktopPrefs.streamProxyFallback },
-    private val markProxyFallback: () -> Unit = { DesktopPrefs.streamProxyFallback = true },
+    private val route: ProxyCooldown = ProxyCooldown(network = ::networkSnapshot),
+    private val proxyFallbackEnabled: () -> Boolean = route::useProxy,
+    private val markProxyFallback: () -> Unit = route::markFailure,
     coroutineScope: CoroutineScope? = null,
 ) : PlayerController {
     private var lastSaveMs = 0L
@@ -514,8 +516,7 @@ class MpvPlayerController(
 
     /**
      * Прямой CDN не открылся — пробуем тот же трек через серверный proxy=1 один раз.
-     * После первого успешного фолбэка флаг запоминается, и следующие треки идут сразу
-     * через прокси, не тратя 20 секунд на таймаут.
+     * Маршрут сбрасывается через десять минут или при смене сети.
      */
     private fun retryWithProxyOrSkip(reason: String) {
         val currentSongId = queue.getOrNull(index)?.song?.id
@@ -1056,3 +1057,11 @@ class MpvPlayerController(
 
     override fun requestExpand() { _expandRequests.value++ }
 }
+
+/** Снимок остаётся в памяти, читается только после отказа CDN. */
+private fun networkSnapshot(): Set<String>? = runCatching {
+    java.net.NetworkInterface.getNetworkInterfaces().toList()
+        .filter { it.isUp && !it.isLoopback }
+        .flatMap { iface -> iface.inetAddresses.toList().map { "${iface.index}/${it.hostAddress}" } }
+        .toSet().ifEmpty { null }
+}.getOrNull()
