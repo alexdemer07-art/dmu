@@ -3,13 +3,8 @@
 Звук отдаёт серверный источник → честная ошибка, если его нет. Клиент не
 выбирает: он просит трек, сервер сам знает, жив ли источник.
 
-Серверный источник — `sources.resolve`: он синхронный и держит `threading.Lock`
-(на 1 vCPU одновременно ищется один трек), поэтому вызывается только через
-`asyncio.to_thread`. Прямой вызов повесил бы event loop вместе с `/healthz`.
-
-Аудио транзитное: байты идут источник → сервер → устройство и на диск не
-попадают. Прямая ссылка привязана к IP сервера, поэтому клиенту она не
-отдаётся — только через этот прокси.
+Поиск ссылок идёт в рабочих потоках. Для совместимого клиента HitMo
+перенаправляется на проверенный CDN. Прочие потоки проксируются без хранения.
 """
 
 from __future__ import annotations
@@ -118,6 +113,7 @@ def forget_final(origin: str) -> None:
         return
     with _FINAL_LOCK:
         _FINAL.pop(origin, None)
+        _VERIFIED.pop(origin, None)
 
 
 def _shared_client() -> httpx.AsyncClient:
@@ -165,10 +161,11 @@ def warm_tracks(settings, cards) -> int:
     Возвращает число треков, для которых ссылка действительно нашлась.
     """
     ready = 0
+    epoch = sources.warm_epoch()
     for card in list(cards or [])[:WARM_LIMIT]:
         # Человек уже ждёт свой трек: прогрев не повод ставить его в очередь
         # за тремя чужими поисками.
-        if sources.is_resolving():
+        if sources.warm_epoch() != epoch or sources.is_resolving():
             break
         try:
             with connect(settings.db_path) as conn:
@@ -181,7 +178,7 @@ def warm_tracks(settings, cards) -> int:
                 card.duration,
                 mirrors=settings.hitmo_mirrors,
                 cdn=settings.hitmo_cdn,
-                background=True,
+                background=True, epoch=epoch,
             )
         except sources.SourceError:
             continue
@@ -204,7 +201,7 @@ def play(request: Request, card: TrackCard, user: Principal = Depends(current_us
     return {"status": "ok", "track_id": track, "stream": f"/api/stream/{track}"}
 
 
-def warm_ids(settings, track_ids, limit: int = WARM_LIMIT) -> int:
+def warm_ids(settings, track_ids, limit: int = WARM_LIMIT, *, upcoming=False, epoch=None) -> int:
     """Готовит ссылки для треков, которые клиент сыграет следующими.
 
     Зачем: холодный поиск источника — это 4–13 секунд тишины между треками
@@ -215,14 +212,15 @@ def warm_ids(settings, track_ids, limit: int = WARM_LIMIT) -> int:
     иначе очередь прогрева встала бы поперёк кнопки «играть».
     """
     ready = 0
-    epoch = sources.warm_epoch()
+    if epoch is None:
+        epoch = sources.warm_epoch()
     seen: set[str] = set()
     with connect(settings.db_path) as conn:
         for track_id in [str(item) for item in track_ids or []][:limit]:
             # Человек нажал «играть» — его поиск важнее остатка нашей очереди.
             if sources.warm_epoch() != epoch:
                 break
-            if sources.is_resolving():
+            if not upcoming and sources.is_resolving():
                 break
             canonical = resolve_track_id(conn, track_id)
             if canonical in seen:
@@ -244,7 +242,7 @@ def warm_ids(settings, track_ids, limit: int = WARM_LIMIT) -> int:
                     row["duration"],
                     mirrors=settings.hitmo_mirrors,
                     cdn=settings.hitmo_cdn,
-                    background=True,
+                    background=True, upcoming=upcoming, epoch=epoch,
                 )
             except sources.SourceError:
                 continue
@@ -255,7 +253,7 @@ def warm_ids(settings, track_ids, limit: int = WARM_LIMIT) -> int:
     return ready
 
 
-async def _resolve_source(settings, track: str) -> sources.Stream:
+async def _resolve_source(settings, track: str, *, prefetch: bool = False) -> sources.Stream:
     """Прямая ссылка с сервера: артист и название берутся из каталога.
 
     `sources.resolve` синхронный (семафор + подпроцесс `yt-dlp`), поэтому уходит
@@ -281,6 +279,7 @@ async def _resolve_source(settings, track: str) -> sources.Stream:
             row["duration"],
             mirrors=settings.hitmo_mirrors,
             cdn=settings.hitmo_cdn,
+            background=prefetch, upcoming=prefetch,
         )
     except sources.SourceError:
         raise SubsonicError(70, f"Источник не найден: {track}") from None
@@ -365,7 +364,9 @@ def _stream_response(upstream) -> StreamingResponse:
 # Сколько ждём подтверждения ссылки перед 302. CDN отвечает первым байтом за
 # 0,1–0,3 с; дольше — это уже «сегодня медленно», и держать человека из-за
 # проверки незачем: клиент подождёт сам, у него таймаут на чтение больше.
-PROBE_TIMEOUT = 3.0
+PROBE_TIMEOUT = 1.0
+PROBE_TTL = 60
+_VERIFIED: dict[str, tuple[str, float]] = {}
 
 
 async def _probe(url: str, headers: dict[str, str], settings) -> tuple[str, str | None]:
@@ -376,6 +377,12 @@ async def _probe(url: str, headers: dict[str, str], settings) -> tuple[str, str 
     неё свой и короткий, а «не успел ответить» не равен «ссылка умерла».
     `dead` — только явный отказ (403/404/410), тогда ссылку надо разрешить заново.
     """
+    with _FINAL_LOCK:
+        known = _VERIFIED.get(url)
+    if known and known[1] > time.monotonic() and sources.allowed_host(
+        known[0], mirrors=settings.hitmo_mirrors, cdn=settings.hitmo_cdn
+    ):
+        return "alive", known[0]
     try:
         upstream = await asyncio.wait_for(
             _follow(url, headers, settings), timeout=PROBE_TIMEOUT
@@ -383,14 +390,19 @@ async def _probe(url: str, headers: dict[str, str], settings) -> tuple[str, str 
     except (TimeoutError, SubsonicError) as exc:
         # Медленный или привередливый CDN: отдаём адрес как есть, а клиент
         # разберётся сам. Пустая тишина из-за проверки хуже возможной ошибки.
-        log.debug("проба %s не удалась за %.1f с: %s", url, PROBE_TIMEOUT, type(exc).__name__)
+        log.debug("проба не удалась за %.1f с: %s", PROBE_TIMEOUT, type(exc).__name__)
         return "unknown", cached_final(url) or url
     try:
         if upstream.status_code in STALE_STATUSES or upstream.status_code >= 400:
             return "dead", None
         # Цепочка редиректов запомнена в `_follow`: отдаём конечный адрес,
         # чтобы клиент не повторял её сам на каждый байт-запрос.
-        return "alive", cached_final(url) or url
+        target = cached_final(url) or url
+        with _FINAL_LOCK:
+            _VERIFIED[url] = (target, time.monotonic() + PROBE_TTL)
+            if len(_VERIFIED) > MAX_FINAL_URLS:
+                _VERIFIED.pop(next(iter(_VERIFIED)))
+        return "alive", target
     finally:
         await upstream.aclose()
 
@@ -405,10 +417,17 @@ async def _play_from_source(request: Request, track: str, *, redirect: bool = Fa
 
     # Живой клик: остаток фонового прогрева больше не нужен, а очередь за
     # семафором — это секунды тишины у человека.
-    sources.abandon_warm()
+    prefetch = request.query_params.get("prefetch") == "1"
+    if not prefetch:
+        sources.abandon_warm()
+
+    async def resolve():
+        if prefetch:
+            return await _resolve_source(settings, track, prefetch=True)
+        return await _resolve_source(settings, track)
 
     started = time.monotonic()
-    found = await _resolve_source(settings, track)
+    found = await resolve()
 
     if redirect and found.provider == sources.PROVIDER_HITMO:
         # HitMo отдаёт mp3 с любого IP, поэтому байты можно отправить прямо с
@@ -416,8 +435,9 @@ async def _play_from_source(request: Request, track: str, *, redirect: bool = Fa
         # качает параллельно сколько угодно треков, не деля одну трубу VPS.
         verdict, alive = await _probe(found.url, {"Range": "bytes=0-0"}, settings)
         if verdict == "dead":
+            forget_final(found.url)
             sources.invalidate(settings.db_path, track, found.provider)
-            found = await _resolve_source(settings, track)
+            found = await resolve()
             if found.provider == sources.PROVIDER_HITMO:
                 verdict, alive = await _probe(found.url, {"Range": "bytes=0-0"}, settings)
         if alive is not None:
@@ -432,8 +452,9 @@ async def _play_from_source(request: Request, track: str, *, redirect: bool = Fa
         # Ссылка была живой по сроку, но источник её не признал: забываем и
         # разрешаем ровно один раз. Второй отказ — это уже «источника нет».
         await upstream.aclose()
+        forget_final(found.url)
         sources.invalidate(settings.db_path, track, found.provider)
-        found = await _resolve_source(settings, track)
+        found = await resolve()
         upstream = await _follow(found.url, headers, settings)
 
     if upstream.status_code >= 400:

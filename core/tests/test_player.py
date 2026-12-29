@@ -328,6 +328,7 @@ def test_redirect_to_cdn_is_followed(client, monkeypatch):
 def _clean_player_cache(monkeypatch):
     """Общий клиент и кэш адресов живут в модуле: тесты не должны их наследовать."""
     monkeypatch.setattr(player, "_FINAL", {}, raising=False)
+    monkeypatch.setattr(player, "_VERIFIED", {})
     monkeypatch.setattr(player, "_CLIENT", None, raising=False)
     monkeypatch.setattr(player, "_CLIENT_LOOP", None, raising=False)
 
@@ -987,3 +988,36 @@ def test_server_source_does_not_block_event_loop(client, settings, monkeypatch):
         return ticked_during_search
 
     assert asyncio.run(scenario()) is True
+
+
+def test_only_recent_success_skips_cdn_probe(client, monkeypatch):
+    opened = []
+
+    async def fake_open(url, headers):
+        opened.append(url)
+        return FakeUpstream(chunks=(b"ok",))
+
+    monkeypatch.setattr(player, "_resolve_source", _fake_resolve())
+    monkeypatch.setattr(player, "_open_source", fake_open)
+    params = {**auth(), "id": "tr_1", "fallback": "1"}
+    for _ in range(2):
+        response = client.get("/rest/stream", params=params, follow_redirects=False)
+        assert response.headers["location"] == SOURCE_URL
+    assert opened == [SOURCE_URL]
+    player._VERIFIED[SOURCE_URL] = (SOURCE_URL, 0)
+    client.get("/rest/stream", params=params, follow_redirects=False)
+    assert len(opened) == 2
+
+
+def test_prefetch_does_not_cancel_warm_or_start_youtube(client, monkeypatch):
+    epoch = sources.warm_epoch()
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(kwargs)
+        raise sources.SourceError()
+
+    monkeypatch.setattr(sources, "resolve", fake)
+    client.get("/rest/stream", params={**auth(), "id": "tr_1", "prefetch": "1"})
+    assert sources.warm_epoch() == epoch
+    assert calls[0]["background"] and calls[0]["upcoming"]
