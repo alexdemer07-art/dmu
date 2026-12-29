@@ -119,7 +119,18 @@ fun warmAheadIds(
         .distinct()
 }
 
-/** Фолбэк-флаг `/rest/stream`: просить сервер проксировать звук, если прямой CDN не играет. */
+/**
+ * Гибридный стрим с `fallback=1`: музыка `/rest/stream` или выпуск подкаста
+ * `/api/podcasts/episodes/{id}/stream`. Только такие ответы можно переводить
+ * на `proxy=1` и отличать от ошибки Subsonic с HTTP 200.
+ */
+fun isFallbackStreamEndpoint(path: String, fallback: String?): Boolean =
+    fallback == "1" && (
+        path.endsWith("/rest/stream") ||
+            (path.contains("/podcasts/episodes/") && path.endsWith("/stream"))
+        )
+
+/** Фолбэк-флаг стрима: просить сервер проксировать звук, если прямой CDN не играет. */
 fun withProxyStreamFlag(url: String): String {
     if (isProxiedStreamUrl(url)) return url
     val separator = if (url.contains('?')) '&' else '?'

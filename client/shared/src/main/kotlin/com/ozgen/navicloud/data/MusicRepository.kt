@@ -33,8 +33,16 @@ import com.ozgen.navicloud.core.network.dto.WaveSeedDto
 import com.ozgen.navicloud.core.network.ListenRequest
 import com.ozgen.navicloud.core.network.SubsonicException
 import com.ozgen.navicloud.core.network.unwrap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -797,61 +805,112 @@ class MusicRepository @Inject constructor(
             api().getSimilarSongs2(artistId, count).unwrap().similarSongs2?.song.orEmpty().map { it.toModel() }
         }.getOrElse { emptyList() }
 
-    private class LaunchWave(val key: String, val fresh: Deferred<Wave>) {
+    private class LaunchWave(
+        val key: String,
+        val fresh: Deferred<Wave>,
+        private val job: Job,
+    ) {
         val first = CompletableDeferred<Wave>()
         val created = System.currentTimeMillis()
         @Volatile var starterIds: List<String> = emptyList()
+
+        fun cancel() = job.cancel()
     }
+
+    private val waveScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile private var launchWave: LaunchWave? = null
 
     private suspend fun waveKey() = serverPrefix() + trackGenresEnabled()
 
-    /** Быстрый пул и полная подборка запрашиваются параллельно. Проигрывает только плеер. */
-    suspend fun prepareWave(prefetch: suspend (Song) -> Unit) = coroutineScope {
-        if (offline.offlineMode.first()) return@coroutineScope
-        val key = waveKey()
-        val previous = launchWave
-        if (previous?.key == key && previous.first.isCompleted && !previous.fresh.isCancelled &&
-            !previous.first.isCancelled && ForYouMixer.isFresh(previous.created)
-        ) return@coroutineScope
-        val fresh = async { wave(force = true) }
-        val session = LaunchWave(key, fresh)
-        launchWave = session
-        val quick = launch {
+    /**
+     * Сессия волны живёт в скоупе репозитория, а не в LaunchedEffect экрана:
+     * быстрый `/waveStart` и полная подборка стартуют параллельно, падение
+     * полной подборки не отменяет уже готовый хед, а порядок композиции
+     * экрана больше не решает, будет ли быстрый старт.
+     */
+    private fun startWaveSession(key: String, prefetch: suspend (Song) -> Unit): LaunchWave {
+        val job = SupervisorJob(waveScope.coroutineContext[Job])
+        val scope = CoroutineScope(waveScope.coroutineContext + job)
+        val fresh = scope.async { wave(force = true) }
+        val session = LaunchWave(key, fresh, job)
+        val quick = scope.launch {
             val head = runCatching {
                 val songs = api().waveStart().unwrap().wave?.song.orEmpty()
                 Wave(songs.map { it.toModel() })
             }.getOrDefault(Wave())
             if (head.songs.isNotEmpty()) session.first.complete(head)
         }
-        launch {
-            val result = fresh.await()
-            if (result.songs.isEmpty()) quick.join()
-            session.first.complete(result)
-        }
-        try {
-            val first = session.first.await()
-            val blocked = dislikedIds()
-            val songs = first.songs.filterNot { it.id in blocked }.take(WAVE_WARM_AHEAD)
-            if (songs.isNotEmpty() && waveKey() == key) {
-                launch { warm(songs.map { it.id }) }
-                prefetch(songs.first())
+        scope.launch {
+            val result = try {
+                fresh.await()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
             }
-        } finally {
-            if (!session.first.isCompleted) session.first.cancel()
+            if (result == null || result.songs.isEmpty()) quick.join()
+            if (!session.first.isCompleted) {
+                session.first.complete(result ?: Wave())
+            }
         }
+        scope.launch {
+            try {
+                val first = session.first.await()
+                val blocked = dislikedIds()
+                val songs = first.songs.filterNot { it.id in blocked }.take(WAVE_WARM_AHEAD)
+                if (songs.isNotEmpty() && waveKey() == key) {
+                    launch { warm(songs.map { it.id }) }
+                    prefetch(songs.first())
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Предзагрузка не должна ронять сессию волны.
+            }
+        }
+        return session
+    }
+
+    /** Быстрый пул и полная подборка запрашиваются параллельно. Проигрывает только плеер. */
+    suspend fun prepareWave(prefetch: suspend (Song) -> Unit) {
+        if (offline.offlineMode.first()) return
+        val key = waveKey()
+        val previous = launchWave
+        if (previous != null && previous.key == key && !previous.first.isCancelled &&
+            !previous.fresh.isCancelled && ForYouMixer.isFresh(previous.created)
+        ) return
+        previous?.cancel()
+        launchWave = startWaveSession(key, prefetch)
     }
 
     /** Возвращает подготовленное начало один раз. Полный ответ подхватит дозаправка. */
     suspend fun firstWave(): Wave {
-        val session = launchWave
-        if (session == null || session.key != waveKey() || !ForYouMixer.isFresh(session.created) ||
-            session.first.isCancelled || session.starterIds.isNotEmpty() || offline.offlineMode.first()
-        ) return wave()
-        val head = runCatching { session.first.await() }.getOrNull() ?: return wave()
-        val blocked = dislikedIds()
+        if (offline.offlineMode.first()) return wave()
+        val key = waveKey()
+        var session = launchWave
+        if (session != null && (session.key != key || !ForYouMixer.isFresh(session.created) ||
+                session.first.isCancelled || session.fresh.isCancelled)
+        ) {
+            session.cancel()
+            if (launchWave === session) launchWave = null
+            session = null
+        }
+        if (session == null) {
+            session = startWaveSession(key, prefetch = {})
+            launchWave = session
+        }
+        if (session.starterIds.isNotEmpty()) return wave()
+        val head = try {
+            session.first.await()
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            return wave()
+        } catch (_: Throwable) {
+            return wave()
+        }
         if (session.key != waveKey()) return wave(force = true)
+        val blocked = dislikedIds()
         val songs = head.songs.filterNot { it.id in blocked }
         if (songs.isEmpty()) return wave()
         session.starterIds = songs.map { it.id }
@@ -935,8 +994,13 @@ class MusicRepository @Inject constructor(
             if (session != null && session.starterIds == excludeIds.toList() &&
                 session.key == waveKey() && ForYouMixer.isFresh(session.created)
             ) {
-                launchWave = null
-                val result = runCatching { session.fresh.await() }.getOrNull()
+                if (launchWave === session) launchWave = null
+                val result = runCatching { session.fresh.await() }
+                    .onFailure {
+                        if (it is CancellationException) currentCoroutineContext().ensureActive()
+                    }
+                    .getOrNull()
+                session.cancel()
                 val tail = result?.songs.orEmpty().filterNot { it.id in excludeIds }.take(count)
                 if (tail.isNotEmpty()) return Wave(tail, result?.seed)
             }

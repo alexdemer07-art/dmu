@@ -50,7 +50,9 @@ class StreamCache @Inject constructor(
         .addInterceptor { chain ->
             val request = chain.request()
             val url = request.url
-            val music = url.encodedPath.endsWith("/rest/stream") && url.queryParameter("fallback") == "1"
+            val music = isFallbackStreamEndpoint(
+                url.encodedPath, url.queryParameter("fallback")
+            )
             val response = if (music && settings.streamRoute.useProxy()) {
                 val proxy = url.newBuilder().setQueryParameter("proxy", "1").build()
                 chain.proceed(request.newBuilder().url(proxy).build())

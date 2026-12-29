@@ -31,6 +31,25 @@ class PlaybackMetricsTest {
     }
 
     @Test
+    fun `proxy retry replacement reports a single start from the original click`() {
+        var time = 0L
+        val events = mutableListOf<String>()
+        val m = PlaybackMetrics("test", { time }, events::add)
+        val tracker = PlaybackAttemptTracker()
+        m.begin(PlaybackContext.Wave(), at = 0)
+        assertTrue(tracker.onCurrentItem("u1", playWhenReady = true))
+        time = 100
+        m.retry()
+        tracker.markRetryReplacement()
+        assertTrue(!tracker.onCurrentItem("u2", playWhenReady = true))
+        time = 400
+        m.sample(true, false, false)
+        assertEquals(listOf("DMU_PLAYBACK platform=test mode=wave event=proxy_retry count=1",
+            "DMU_PLAYBACK platform=test mode=wave event=start ms=400 n=1 p50_ms=400 p95_ms=400"),
+            events)
+    }
+
+    @Test
     fun `percentiles have a bounded window per mode`() {
         var time = 0L
         val events = mutableListOf<String>()

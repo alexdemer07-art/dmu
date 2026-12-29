@@ -262,6 +262,16 @@ class PlaybackRulesTest {
     }
 
     @Test
+    fun `fallback stream endpoint matches music and podcast streams only`() {
+        assertTrue(isFallbackStreamEndpoint("/rest/stream", "1"))
+        assertTrue(isFallbackStreamEndpoint("/api/podcasts/episodes/pd_1/stream", "1"))
+        assertFalse(isFallbackStreamEndpoint("/rest/stream", null))
+        assertFalse(isFallbackStreamEndpoint("/api/podcasts/episodes/pd_1/stream", "0"))
+        assertFalse(isFallbackStreamEndpoint("/api/stream/tr_1", "1"))
+        assertFalse(isFallbackStreamEndpoint("/rest/download", "1"))
+    }
+
+    @Test
     fun `default warm ahead is three tracks`() {
         val ids = (1..30).map { "tr_$it" }
         assertEquals(
