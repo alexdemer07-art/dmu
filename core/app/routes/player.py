@@ -29,6 +29,12 @@ from ..users import Principal
 router = APIRouter()
 
 log = logging.getLogger("dmu.core.player")
+# В проде uvicorn работает на уровне warning. Открываем только обезличенные
+# события воспроизведения, не включая журнал HTTP с параметрами авторизации.
+metrics_log = log.getChild("metrics")
+metrics_log.setLevel(logging.INFO)
+if not metrics_log.hasHandlers():
+    metrics_log.addHandler(logging.StreamHandler())
 
 TIMEOUT = httpx.Timeout(10.0, read=None)
 # Сколько редиректов источника проходим вручную. HitMo уводит mp3 на CDN, то
@@ -269,6 +275,7 @@ async def _resolve_source(settings, track: str, *, prefetch: bool = False) -> so
     if row is None:
         raise SubsonicError(70, f"Song not found: {track}")
 
+    lookup_started = time.monotonic()
     try:
         return await asyncio.to_thread(
             sources.resolve,
@@ -282,6 +289,7 @@ async def _resolve_source(settings, track: str, *, prefetch: bool = False) -> so
             background=prefetch, upcoming=prefetch,
         )
     except sources.SourceError:
+        metrics_log.info("DMU_PLAYBACK event=resolve_error ms=%d", (time.monotonic() - lookup_started) * 1000)
         raise SubsonicError(70, f"Источник не найден: {track}") from None
 
 
@@ -429,6 +437,16 @@ async def _play_from_source(request: Request, track: str, *, redirect: bool = Fa
     started = time.monotonic()
     found = await resolve()
 
+    prefetch_request = request.query_params.get("prefetch") == "1"
+    resolved = time.monotonic()
+
+    def report(route: str) -> None:
+        metrics_log.info(
+            "DMU_PLAYBACK event=stream_ready route=%s provider=%s prefetch=%s resolve_ms=%d open_ms=%d",
+            route, found.provider, prefetch_request, (resolved - started) * 1000,
+            (time.monotonic() - resolved) * 1000,
+        )
+
     if redirect and found.provider == sources.PROVIDER_HITMO:
         # HitMo отдаёт mp3 с любого IP, поэтому байты можно отправить прямо с
         # CDN: сервер не гоняет звук через себя (это и есть E0). Заодно телефон
@@ -444,6 +462,7 @@ async def _play_from_source(request: Request, track: str, *, redirect: bool = Fa
             log.debug(
                 "трек %s: 302 на CDN за %.2f с (%s)", track, time.monotonic() - started, verdict
             )
+            report("cdn")
             return RedirectResponse(alive, status_code=302)
 
     upstream = await _follow(found.url, headers, settings)
@@ -463,6 +482,7 @@ async def _play_from_source(request: Request, track: str, *, redirect: bool = Fa
 
     # DEBUG, а не INFO: строка нужна для замера повтора, но не для каждого клика.
     log.debug("трек %s: поток открыт за %.2f с", track, time.monotonic() - started)
+    report("proxy")
     return _stream_response(upstream)
 
 
