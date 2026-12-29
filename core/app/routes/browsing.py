@@ -387,6 +387,7 @@ def warm(
     request: Request,
     background: BackgroundTasks,
     ids: str = "",
+    priority: str = "",
     user: Principal = Depends(current_user),
 ) -> object:
     """Прогрев ссылок для треков, которые клиент сыграет следующими.
@@ -403,7 +404,10 @@ def warm(
     track_ids = [part.strip() for part in (ids or "").split(",") if part.strip()]
     track_ids = track_ids[: player.WARM_LIMIT]
     if track_ids:
-        background.add_task(player.warm_ids, request.app.state.settings, track_ids)
+        background.add_task(
+            player.warm_ids, request.app.state.settings, track_ids,
+            upcoming=priority == "next", epoch=player.sources.warm_epoch(),
+        )
     return ok({"warm": {"queued": len(track_ids)}})
 
 

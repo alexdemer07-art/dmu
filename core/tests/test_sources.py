@@ -406,7 +406,7 @@ def test_foreground_gives_up_instead_of_waiting_minute(db, monkeypatch):
     monkeypatch.setattr(sources, "_resolve_youtube", lambda *a, **k: None)
     now = dt.datetime(2026, 11, 21, 12, 0, 0)
 
-    with sources._RESOLVE_LOCK:
+    with sources._HITMO_SLOTS, sources._HITMO_SLOTS:
         began = time.monotonic()
         with pytest.raises(sources.SourceError, match="занят"):
             sources.resolve(db, "tr_2", "Сплин", "Выхода нет", 200, now=now)
@@ -415,7 +415,7 @@ def test_foreground_gives_up_instead_of_waiting_minute(db, monkeypatch):
     assert elapsed < 1.0, "второй поиск ждал дольше лимита"
     # Отказ «занято» не должен запоминаться как «трек не нашёлся»:
     # как только лок свободен, тот же трек ищется снова.
-    with sources._RESOLVE_LOCK:
+    with sources._HITMO_SLOTS, sources._HITMO_SLOTS:
         assert not sources._recently_failed("tr_2", now)
 
 
@@ -856,10 +856,8 @@ def test_failure_is_cached(db, monkeypatch):
 # --- 9. ограничения параллельных поисков --------------------------------------
 
 
-def test_hitmo_serialized_and_youtube_capped_at_two(db, monkeypatch):
-    """HitMo-поиск идёт по одному (быстрые запросы), а тяжёлые YouTube-поиски
-    ограничены двумя процессами на 2 vCPU; при этом YouTube одного трека не
-    держит HitMo-замок другого."""
+def test_hitmo_and_youtube_each_capped_at_two(db, monkeypatch):
+    """Два параллельных поиска HitMo и независимо до двух процессов YouTube."""
     hitmo_running = 0
     hitmo_peak = 0
     yt_running = 0
@@ -907,7 +905,7 @@ def test_hitmo_serialized_and_youtube_capped_at_two(db, monkeypatch):
     for thread in threads:
         thread.join(timeout=10)
 
-    assert hitmo_peak == 1
+    assert hitmo_peak == 2
     assert yt_peak <= 2
 
 
@@ -1108,3 +1106,31 @@ def test_ytdlp_is_declared_dependency():
     # Точная версия, а не `>=`: новый релиз экстрактора не должен приезжать на
     # прод сам. Обновление — осознанно, через `core/scripts/smoke_sources.py`.
     assert any(line.startswith("yt-dlp==") for line in lines), "yt-dlp должен быть запинен точной версией"
+
+
+def test_pending_warm_does_not_reserve_the_clicked_track(db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(sources, "_resolve_hitmo", lambda *a, **k: sources.Candidate("hitmo", HITMO_URL))
+    with ThreadPoolExecutor(1) as pool:
+        with sources._admission(True, False, None):
+            waiting = pool.submit(
+                sources.resolve, db, "tr_2", "A", "B", background=True, upcoming=True
+            )
+            with sources._WARM_EPOCH_LOCK:
+                assert sources._WARM_EPOCH_LOCK.wait_for(lambda: sources._NEXT_WAITERS == 1, 1)
+            assert "tr_2" not in sources._TRACK_LOCKS
+            sources.abandon_warm()
+            assert sources.resolve(db, "tr_2", "A", "B").url == HITMO_URL
+            with pytest.raises(sources.SourceError, match="отменён"):
+                waiting.result(timeout=1)
+    assert not sources._TRACK_LOCKS
+
+
+def test_same_track_wait_has_a_deadline(db, monkeypatch):
+    monkeypatch.setattr(sources, "RESOLVE_WAIT_TIMEOUT", 0.01)
+    with sources._track_lock("tr_1"):
+        with pytest.raises(sources.SourceError, match="занят"):
+            sources.resolve(db, "tr_1", "A", "B")
+        assert sources._TRACK_LOCKS["tr_1"][1] == 1
+    assert "tr_1" not in sources._TRACK_LOCKS

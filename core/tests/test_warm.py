@@ -148,7 +148,7 @@ def test_warm_tracks_yields_to_a_real_search(settings, monkeypatch):
         lambda db_path, track_id, *a, **k: calls.append(track_id) or stream(track_id),
     )
 
-    with sources._RESOLVE_LOCK:
+    with sources._admission(False, False, None):
         ready = player.warm_tracks(settings, [TrackCard(**card(1))])
 
     assert ready == 0

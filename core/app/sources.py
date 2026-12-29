@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from subprocess import TimeoutExpired
@@ -315,17 +316,15 @@ _FAILURES: dict[str, dt.datetime] = {}
 # `pop` — а на 1 vCPU это падение запроса, а не редкая аномалия.
 _FAILURES_LOCK = threading.Lock()
 
-# Быстрый HitMo-поиск сериализуем отдельно от тяжёлого YouTube: пока один
-# пользователь ждёт `yt-dlp`, клик другого по треку, который есть на HitMo,
-# не должен стоять в очереди за чужим поиском. Фоновый прогрев идёт через
-# отдельную блокировку и перед каждым треком смотрит `is_resolving()`.
-_RESOLVE_LOCK = threading.Lock()
-_BACKGROUND_RESOLVE_LOCK = threading.Lock()
+# Два независимых клика могут искать HitMo одновременно. Фон допускается
+# отдельно и только ДО захвата блокировки конкретного трека.
+_HITMO_SLOTS = threading.BoundedSemaphore(2)
+_FOREGROUND = 0
+_WARM_BUSY = False
+_NEXT_WAITERS = 0
 # YouTube (`yt-dlp`) — не больше двух процессов одновременно на 2 vCPU: один
 # ещё терпимо, десяток конкурирующих подпроцессов вешает сервер.
 _YOUTUBE_SEM = threading.Semaphore(2)
-_YOUTUBE_INFLIGHT = 0
-_YOUTUBE_INFLIGHT_LOCK = threading.Lock()
 # Один и тот же трек в один момент ищет только один поток; второй дождётся и
 # возьмёт готовую ссылку или запомненную неудачу.
 _TRACK_LOCKS: dict[str, tuple[threading.Lock, int]] = {}
@@ -338,7 +337,7 @@ RESOLVE_WAIT_TIMEOUT = 15.0
 # Поколение прогрева: растёт, когда человек нажимает «играть». Фон видит смену
 # и бросает остаток очереди — прогревать то, что уже не сыграет, незачем.
 _WARM_EPOCH = 0
-_WARM_EPOCH_LOCK = threading.Lock()
+_WARM_EPOCH_LOCK = threading.Condition()
 
 
 def warm_epoch() -> int:
@@ -352,6 +351,43 @@ def abandon_warm() -> None:
     global _WARM_EPOCH
     with _WARM_EPOCH_LOCK:
         _WARM_EPOCH += 1
+        _WARM_EPOCH_LOCK.notify_all()
+
+
+@contextmanager
+def _admission(background: bool, upcoming: bool, epoch: int | None):
+    """Фон занимает один слот. Очередь плеера опережает подсказки экранов."""
+    global _WARM_BUSY, _NEXT_WAITERS, _FOREGROUND
+    with _WARM_EPOCH_LOCK:
+        if not background:
+            _FOREGROUND += 1
+        else:
+            if epoch is None:
+                epoch = _WARM_EPOCH
+            _NEXT_WAITERS += int(upcoming)
+            _WARM_EPOCH_LOCK.notify_all()
+            try:
+                available = _WARM_EPOCH_LOCK.wait_for(
+                    lambda: epoch != _WARM_EPOCH or (
+                        not _FOREGROUND and not _WARM_BUSY and (upcoming or not _NEXT_WAITERS)
+                    ),
+                    timeout=RESOLVE_WAIT_TIMEOUT,
+                )
+                if not available or epoch != _WARM_EPOCH:
+                    raise SourceError("прогрев отменён")
+                _WARM_BUSY = True
+            finally:
+                _NEXT_WAITERS -= int(upcoming)
+                _WARM_EPOCH_LOCK.notify_all()
+    try:
+        yield
+    finally:
+        with _WARM_EPOCH_LOCK:
+            if background:
+                _WARM_BUSY = False
+            else:
+                _FOREGROUND -= 1
+            _WARM_EPOCH_LOCK.notify_all()
 
 
 def _now() -> dt.datetime:
@@ -404,7 +440,8 @@ def _cached(
     return None
 
 
-def _track_lock(track_id: str) -> threading.Lock:
+@contextmanager
+def _track_lock(track_id: str):
     """Замок одного трека: одинаковые клики не запускают два поиска."""
     with _TRACK_LOCKS_GUARD:
         entry = _TRACK_LOCKS.get(track_id)
@@ -414,12 +451,18 @@ def _track_lock(track_id: str) -> threading.Lock:
         else:
             lock, count = entry
         _TRACK_LOCKS[track_id] = (lock, count + 1)
-    lock.acquire()
-    return lock
+    try:
+        if not lock.acquire(timeout=RESOLVE_WAIT_TIMEOUT):
+            raise SourceError("трек занят другим поиском")
+        try:
+            yield
+        finally:
+            lock.release()
+    finally:
+        _release_track_lock(track_id)
 
 
-def _release_track_lock(track_id: str, lock: threading.Lock) -> None:
-    lock.release()
+def _release_track_lock(track_id: str) -> None:
     with _TRACK_LOCKS_GUARD:
         entry = _TRACK_LOCKS.get(track_id)
         if entry is None:
@@ -503,6 +546,8 @@ def resolve(
     providers: tuple[str, ...] | None = None,
     now: dt.datetime | None = None,
     background: bool = False,
+    upcoming: bool = False,
+    epoch: int | None = None,
 ) -> Stream:
     """Прямая ссылка на аудио: из кэша, иначе поиском по источникам.
 
@@ -520,7 +565,7 @@ def resolve(
     не запоминаем: иначе промах HitMo на пять минут закрыл бы и полный
     `/api/stream`, где YouTube мог бы сработать.
 
-    Два этапа разведены: быстрый HitMo под коротким замком, тяжёлый YouTube
+    Два этапа разведены: HitMo под семафором на два слота, тяжёлый YouTube
     под отдельным семафором (не больше двух `yt-dlp` сразу). Пока один
     пользователь ждёт YouTube, клик другого по HitMo-треку проходит без
     ожидания. Фоновый прогрев греет только HitMo: `yt-dlp` в фоне не спамит.
@@ -534,8 +579,8 @@ def resolve(
     if _recently_failed(track_id, moment):
         raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
 
-    tlock = _track_lock(track_id)
-    try:
+    with _admission(background, upcoming, epoch), _track_lock(track_id):
+        moment = now or _now()
         cached = _cached(db_path, track_id, moment, mirrors, cdn, providers=providers)
         if cached is not None:
             return cached
@@ -551,17 +596,8 @@ def resolve(
             ordered = [provider for provider in ordered if provider == PROVIDER_HITMO]
 
         if PROVIDER_HITMO in ordered:
-            # Фоновый прогрев не занимает пользовательскую блокировку — клик
-            # не ждёт его долгий поиск.
-            lock = _BACKGROUND_RESOLVE_LOCK if background else _RESOLVE_LOCK
-            if background:
-                acquired = lock.acquire()
-            else:
-                acquired = lock.acquire(timeout=RESOLVE_WAIT_TIMEOUT)
-            if not acquired:
-                raise SourceError(
-                    "источник сейчас занят другим поиском, попробуй ещё раз через несколько секунд"
-                )
+            if not background and not _HITMO_SLOTS.acquire(timeout=RESOLVE_WAIT_TIMEOUT):
+                raise SourceError("источник сейчас занят другим поиском")
             try:
                 cached = _cached(
                     db_path, track_id, moment, mirrors, cdn, providers=providers
@@ -586,7 +622,8 @@ def resolve(
                 if stream is not None:
                     return stream
             finally:
-                lock.release()
+                if not background:
+                    _HITMO_SLOTS.release()
 
         if not background and PROVIDER_YOUTUBE in ordered:
             if not _YOUTUBE_SEM.acquire(timeout=RESOLVE_WAIT_TIMEOUT):
@@ -594,33 +631,26 @@ def resolve(
                     "источник сейчас занят другим поиском, попробуй ещё раз через несколько секунд"
                 )
             try:
-                global _YOUTUBE_INFLIGHT
-                with _YOUTUBE_INFLIGHT_LOCK:
-                    _YOUTUBE_INFLIGHT += 1
-                try:
-                    cached = _cached(
-                        db_path, track_id, moment, mirrors, cdn, providers=providers
-                    )
-                    if cached is not None:
-                        return cached
-                    if _recently_failed(track_id, moment):
-                        raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
-                    found = _search_provider(
-                        PROVIDER_YOUTUBE,
-                        artist,
-                        title,
-                        expected_duration,
-                        mirrors=mirrors,
-                        ytdlp_timeout=ytdlp_timeout,
-                    )
-                    stream = _accept_candidate(
-                        db_path, track_id, PROVIDER_YOUTUBE, found, moment, mirrors, cdn
-                    )
-                    if stream is not None:
-                        return stream
-                finally:
-                    with _YOUTUBE_INFLIGHT_LOCK:
-                        _YOUTUBE_INFLIGHT -= 1
+                cached = _cached(
+                    db_path, track_id, moment, mirrors, cdn, providers=providers
+                )
+                if cached is not None:
+                    return cached
+                if _recently_failed(track_id, moment):
+                    raise SourceError(f"трек {track_id} недавно не нашёлся, повтор позже")
+                found = _search_provider(
+                    PROVIDER_YOUTUBE,
+                    artist,
+                    title,
+                    expected_duration,
+                    mirrors=mirrors,
+                    ytdlp_timeout=ytdlp_timeout,
+                )
+                stream = _accept_candidate(
+                    db_path, track_id, PROVIDER_YOUTUBE, found, moment, mirrors, cdn
+                )
+                if stream is not None:
+                    return stream
             finally:
                 _YOUTUBE_SEM.release()
 
@@ -630,17 +660,14 @@ def resolve(
         # запоминаем: их промах не должен закрывать полный `/api/stream`.
         if providers is None and not background:
             _remember_failure(track_id, moment)
-    finally:
-        _release_track_lock(track_id, tlock)
 
     raise SourceError(f"источник для трека {track_id} не найден")
 
 
 def is_resolving() -> bool:
     """Идёт ли сейчас пользовательский поиск. По этому признаку фон уступает человеку."""
-    with _YOUTUBE_INFLIGHT_LOCK:
-        youtube_busy = _YOUTUBE_INFLIGHT > 0
-    return _RESOLVE_LOCK.locked() or youtube_busy
+    with _WARM_EPOCH_LOCK:
+        return _FOREGROUND > 0
 
 
 def _recently_failed(track_id: str, moment: dt.datetime) -> bool:
