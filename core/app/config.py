@@ -9,6 +9,7 @@ from pathlib import Path
 from .sources import DEFAULT_HITMO_CDN, DEFAULT_HITMO_MIRRORS
 
 BASE_DIR = Path(__file__).resolve().parent.parent  # каталог core/
+WEB_DIR = BASE_DIR / "frontend" / "out" if (BASE_DIR / "frontend").is_dir() else BASE_DIR / "web"
 
 
 @dataclass(frozen=True)

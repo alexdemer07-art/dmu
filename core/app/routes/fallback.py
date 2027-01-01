@@ -13,7 +13,6 @@ router = APIRouter()
 
 # Метод → что вернуть. Пустые объекты клиенты переживают.
 EMPTY_PAYLOADS: dict[str, dict] = {
-    "getPlaylists": {"playlists": {}},
     "getPlayQueue": {"playQueue": {}},
     "getNowPlaying": {"nowPlaying": {}},
     "getIndexes": {"indexes": {"ignoredArticles": "", "index": []}},
@@ -42,9 +41,6 @@ EMPTY_PAYLOADS: dict[str, dict] = {
 
 # Методы-действия: ответ пустой, но успешный.
 NO_CONTENT_METHODS = {
-    "createPlaylist",
-    "updatePlaylist",
-    "deletePlaylist",
     "savePlayQueue",
     "createBookmark",
     "deleteBookmark",
@@ -53,7 +49,7 @@ NO_CONTENT_METHODS = {
     "downloadPodcastEpisode",
 }
 
-NOT_FOUND_METHODS = {"getPlaylist", "getMusicDirectory", "getVideoInfo"}
+NOT_FOUND_METHODS = {"getMusicDirectory", "getVideoInfo"}
 
 
 @router.get("/{method}")

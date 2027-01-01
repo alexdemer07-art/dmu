@@ -9,7 +9,6 @@ import asyncio
 import logging
 import mimetypes
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -28,7 +27,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest", strict=True)
 # установку, а человек решит, что кнопка «сломалась».
 mimetypes.add_type("application/vnd.android.package-archive", ".apk", strict=True)
 
-from .config import Settings, load_settings
+from .config import WEB_DIR, Settings, load_settings
 from . import catalog, charts, covers, enrich, genres, home, podcasts, stats
 from .csrf import CsrfError
 from .db import connect, init_db, prune_legacy_mix_playlists
@@ -52,6 +51,7 @@ from .routes import (
     api,
     auth,
     browsing,
+    collections,
     fallback,
     invite_page,
     lists,
@@ -203,7 +203,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         Без `cache-control` браузер и WebView кэшируют модули по собственной
         эвристике (доля от возраста файла). Человек перезапускал приложение и
-        получал вчерашний `app.mjs` — выглядело как «фикс не приехал». Данные
+        получал старый интерфейс — выглядело как «фикс не приехал». Данные
         (`/api`, `/rest`) не трогаем: их кэш запрещён отдельно, а `no-cache`
         здесь означал бы лишний круг на каждый запрос.
         """
@@ -223,7 +223,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for module in (system, browsing, lists, annotation, media):
         app.include_router(module.router, prefix="/rest", dependencies=protected)
 
+    app.include_router(collections.rest, prefix="/rest", dependencies=protected)
+
     # Наш API: каталог, лайки, импорт, настройки вкуса.
+    app.include_router(collections.router, prefix="/api", dependencies=protected)
     app.include_router(api.router, prefix="/api", dependencies=protected)
     # Полный трек: карточка в каталог и звук из серверного источника.
     app.include_router(player.router, prefix="/api", dependencies=protected)
@@ -243,7 +246,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Страница инвайта живёт до монтирования статики: иначе `/` перехватит путь.
     app.include_router(invite_page.router)
 
-    web_dir = Path(__file__).resolve().parent.parent / "web"
+    web_dir = WEB_DIR
     if (web_dir / "index.html").is_file():
 
         @app.get("/sw.js")

@@ -15,7 +15,7 @@ DMU_ROOT = Path(__file__).resolve().parents[2]
 # (путь в репозитории, путь на сервере относительно /home/demer/dmu)
 SERVER_LAYOUT: tuple[tuple[str, str], ...] = (
     ("core/app", "app"),
-    ("core/web", "web"),
+    ("core/frontend/out", "web"),
     ("core/requirements.txt", "requirements.txt"),
 )
 

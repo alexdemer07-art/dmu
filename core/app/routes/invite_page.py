@@ -17,11 +17,11 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, HTMLResponse
 
-from ..config import BASE_DIR
+from ..config import WEB_DIR
 
 router = APIRouter()
 
-INVITE_PAGE = BASE_DIR / "web" / "invite.html"
+INVITE_PAGE = WEB_DIR / "invite.html"
 
 # Если страницу забыли положить рядом с сервисом, честно говорим об этом по-русски,
 # а не отдаём 404: ссылку человек получил от владельца, и «не найдено» его только

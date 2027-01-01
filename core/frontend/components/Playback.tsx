@@ -1,0 +1,454 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  Airplay,
+  Ellipsis,
+  FastForward,
+  FileText,
+  ListMusic,
+  LoaderCircle,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Rewind,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Timer,
+} from "lucide-react";
+import { useSession } from "./session";
+import { Cover, Modal } from "./UI";
+import { Like, Meta, Reorder } from "./Tracks";
+import { key, read, save, time } from "../lib/api";
+import type { Player } from "../lib/player";
+
+function Timeline({
+  player,
+  mini = false,
+}: {
+  player: Player;
+  mini?: boolean;
+}) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => tick((v) => v + 1), 400);
+    return () => clearInterval(id);
+  }, []);
+  const pos = player.position;
+  const max = player.duration;
+  const percent = (max ? Math.min(100, (pos / max) * 100) : 0) + "%";
+  if (mini)
+    return (
+      <div className="progress">
+        <div style={{ width: percent }} />
+      </div>
+    );
+  return (
+    <div className="timeline">
+      <input
+        aria-label="Перемотка"
+        type="range"
+        min={0}
+        max={max}
+        step={0.1}
+        value={Math.min(pos, max)}
+        style={{
+          background:
+            "linear-gradient(to right, var(--accent) " +
+            percent +
+            ", #ffffff30 " +
+            percent +
+            ") center / 100% 5px no-repeat",
+        }}
+        onChange={(e) => {
+          player.seek(+e.target.value);
+          tick((v) => v + 1);
+        }}
+      />
+      <div>
+        <small>{time(pos)}</small>
+        <small>{time(max)}</small>
+      </div>
+    </div>
+  );
+}
+function TextPanel() {
+  const { player, notify } = useSession();
+  const id = "dmu:text:" + player.user + ":" + key(player.current);
+  const [text, set] = useState(() => read(id, ""));
+  const [position, tick] = useState(0);
+  const active = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const n = setInterval(() => tick(player.position), 500);
+    return () => clearInterval(n);
+  }, [player]);
+  const lines = text.split("\n").map((line) => {
+    const m = line.match(/^\[(\d+):(\d+(?:\.\d+)?)\](.*)$/);
+    return {
+      pos: m ? Number(m[1]) * 60 + Number(m[2]) : -1,
+      line: m ? m[3] : line,
+    };
+  });
+  const index = lines.findLastIndex((l) => l.pos >= 0 && l.pos <= position);
+  useEffect(() => active.current?.scrollIntoView({ block: "center" }), [index]);
+  return (
+    <>
+      <label className="line">
+        <FileText />
+        Открыть текст .lrc или .txt
+        <input
+          type="file"
+          accept=".txt,.lrc"
+          hidden
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            if (file.size > 250000) {
+              notify("Слишком большой файл");
+              return;
+            }
+            const value = await file.text();
+            save(id, value);
+            set(value);
+          }}
+        />
+      </label>
+      {lines.map(({ pos, line }, i) =>
+        pos < 0 ? (
+          <p key={i}>{line}</p>
+        ) : (
+          <button
+            className="line"
+            key={i}
+            ref={i === index ? active : null}
+            aria-pressed={i === index}
+            onClick={() => player.seek(pos)}
+          >
+            {line}
+          </button>
+        ),
+      )}
+    </>
+  );
+}
+type TargetAudio = HTMLAudioElement & {
+  webkitShowPlaybackTargetPicker?: () => void;
+  setSinkId?: (id: string) => Promise<void>;
+};
+export function Playback({
+  open,
+  set,
+}: {
+  open: boolean;
+  set: (v: boolean) => void;
+}) {
+  const { player, more, notify } = useSession();
+  const audio = useRef<TargetAudio>(null);
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const [view, viewAs] = useState("Сейчас играет");
+  const [eq, change] = useState([0, 0, 0, 0, 0]);
+  const [devices, outputs] = useState<MediaDeviceInfo[]>([]);
+  useEffect(() => player.connect(audio.current!), [player]);
+  const s = useSyncExternalStore(player.subscribe, player.snapshot);
+  const t = player.current;
+  const full = () => {
+    viewAs("Сейчас играет");
+    set(true);
+  };
+  const toggle = (
+    <button
+      className="toggle"
+      aria-label={s.playing || s.loading ? "Пауза" : "Воспроизвести"}
+      onClick={() => player.toggle()}
+    >
+      {s.loading ? (
+        <LoaderCircle className="spin" />
+      ) : s.playing ? (
+        <Pause fill="currentColor" />
+      ) : (
+        <Play fill="currentColor" />
+      )}
+    </button>
+  );
+  const next = (
+    <button aria-label="Следующий" onClick={() => player.next()}>
+      <SkipForward fill="currentColor" />
+    </button>
+  );
+  const prev = (
+    <button aria-label="Предыдущий" onClick={() => player.previous()}>
+      <SkipBack fill="currentColor" />
+    </button>
+  );
+  const queue = (
+    <button
+      aria-label="Очередь"
+      onClick={() => {
+        viewAs("Очередь");
+        set(true);
+      }}
+    >
+      <ListMusic />
+    </button>
+  );
+  const output = player.output as TargetAudio | undefined;
+  const air = output?.webkitShowPlaybackTargetPicker;
+  return (
+    <>
+      <audio ref={audio} preload="metadata" />
+      {t && (
+        <>
+          <aside className="mini">
+            <button className="item" onClick={full}>
+              <Cover src={t.cover} />
+              <Meta t={t} />
+            </button>
+            <div className="desktop">
+              {!t.show_id && <Like track={t} />}
+              {prev}
+            </div>
+            {toggle}
+            {next}
+            <div className="desktop">
+              <Timeline player={player} />
+              {queue}
+            </div>
+            <Timeline mini player={player} />
+          </aside>
+          {open && (
+            <Modal title={view} full close={() => set(false)}>
+              {view !== "Сейчас играет" && (
+                <button className="item backPlayer" onClick={full}>
+                  <Cover src={t.cover} />
+                  <Meta t={t} />
+                </button>
+              )}
+              {view === "Очередь" ? (
+                s.items.map((track, i) => (
+                  <div
+                    className={"row " + (s.index === i ? "current" : "")}
+                    key={i}
+                  >
+                    <button
+                      className="item"
+                      onClick={() => player.play(s.items, i, s.wave)}
+                    >
+                      <Meta t={track} />
+                    </button>
+                    <Reorder
+                      index={i}
+                      count={s.items.length}
+                      active={i === s.index}
+                      change={(i, to) => player.edit(i, to)}
+                    />
+                  </div>
+                ))
+              ) : view === "Текст" ? (
+                <TextPanel key={t.id} />
+              ) : view === "Настройки звука" ? (
+                <>
+                  <label className="line">
+                    <input
+                      type="checkbox"
+                      checked={s.dj}
+                      onChange={() => player.dj(!s.dj)}
+                    />
+                    DJ-режим «Волны»
+                  </label>
+                  <small>
+                    Плавный переход до 8 секунд при автоматической смене трека.
+                  </small>
+                  <h3>Скорость</h3>
+                  <div className="chips">
+                    {[0.75, 1, 1.25, 1.5, 2].map((v) => (
+                      <button
+                        key={v}
+                        aria-pressed={v === s.speed}
+                        onClick={() => player.rate(v)}
+                      >
+                        {v}×
+                      </button>
+                    ))}
+                  </div>
+                  <h3>Эквалайзер</h3>
+                  {["80 Гц", "300 Гц", "1 кГц", "4 кГц", "12 кГц"].map(
+                    (name, i) => (
+                      <label className="band" key={name}>
+                        {name}
+                        <input
+                          aria-label={name}
+                          type="range"
+                          min="-10"
+                          max="10"
+                          value={eq[i]}
+                          onChange={(e) => {
+                            player.equalize(i, +e.target.value);
+                            change(
+                              eq.map((n, j) => (j === i ? +e.target.value : n)),
+                            );
+                          }}
+                        />
+                        {eq[i]} дБ
+                      </label>
+                    ),
+                  )}
+                  {air && (
+                    <button className="line" onClick={() => air.call(output)}>
+                      <Airplay />
+                      AirPlay
+                    </button>
+                  )}
+                  {devices.map((d, i) => (
+                    <button
+                      className="line"
+                      key={i}
+                      onClick={() =>
+                        output
+                          ?.setSinkId?.(d.deviceId)
+                          .catch(() => notify("Устройство недоступно"))
+                      }
+                    >
+                      <Airplay />
+                      {d.label || "Выход " + (i + 1)}
+                    </button>
+                  ))}
+                </>
+              ) : view === "Таймер сна" ? (
+                <>
+                  <p>
+                    {s.timer
+                      ? "Пауза в " +
+                        new Date(s.timer).toLocaleTimeString("ru", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : "Остановить воспроизведение через"}
+                  </p>
+                  {[10, 15, 30, 45, 60, 90, 0].map((m) => (
+                    <button
+                      key={m}
+                      className="line"
+                      onClick={() => {
+                        player.timer(m);
+                        full();
+                      }}
+                    >
+                      {m ? m + " мин" : "Отключить"}
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <div
+                  className="playing"
+                  onTouchStart={(e) => {
+                    if (!(e.target as Element).closest(".cover")) return;
+                    touch.current = {
+                      x: e.touches[0].clientX,
+                      y: e.touches[0].clientY,
+                    };
+                  }}
+                  onTouchEnd={(e) => {
+                    if (!touch.current) return;
+                    const dx = e.changedTouches[0].clientX - touch.current.x,
+                      dy = e.changedTouches[0].clientY - touch.current.y;
+                    touch.current = null;
+                    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy))
+                      dx < 0 ? player.next() : player.previous();
+                    else if (dy > 90 && Math.abs(dx) < 40) set(false);
+                  }}
+                >
+                  <Cover src={t.cover} />
+                  <div className="row">
+                    <Meta t={t} />
+                    {!t.show_id && <Like track={t} />}
+                    <button aria-label="Действия" onClick={() => more(t)}>
+                      <Ellipsis />
+                    </button>
+                  </div>
+                  {s.preview && <small>Превью</small>}
+                  <Timeline player={player} />
+                  <div className="controls">
+                    {t.show_id ? (
+                      <button
+                        aria-label="Назад 15 секунд"
+                        onClick={() => player.seek(player.position - 15)}
+                      >
+                        <Rewind />
+                      </button>
+                    ) : (
+                      <button
+                        aria-label="Перемешать очередь"
+                        disabled={s.items.length - s.index < 3}
+                        onClick={() => {
+                          player.shuffle();
+                          notify("Очередь перемешана");
+                        }}
+                      >
+                        <Shuffle />
+                      </button>
+                    )}
+                    {prev}
+                    {toggle}
+                    {next}
+                    {t.show_id ? (
+                      <button
+                        aria-label="Вперёд 15 секунд"
+                        onClick={() => player.seek(player.position + 15)}
+                      >
+                        <FastForward />
+                      </button>
+                    ) : (
+                      <button
+                        aria-label="Повтор"
+                        aria-pressed={!!s.repeat}
+                        onClick={() => player.repeat()}
+                      >
+                        {s.repeat === 2 ? <Repeat1 /> : <Repeat />}
+                      </button>
+                    )}
+                  </div>
+                  <div className="controls secondary">
+                    {!t.show_id && (
+                      <button
+                        aria-label="Текст"
+                        onClick={() => viewAs("Текст")}
+                      >
+                        <FileText />
+                      </button>
+                    )}
+                    <button
+                      aria-label="Таймер сна"
+                      aria-pressed={!!s.timer}
+                      onClick={() => viewAs("Таймер сна")}
+                    >
+                      <Timer />
+                    </button>
+                    <button
+                      aria-label="Настройки звука"
+                      onClick={() => {
+                        viewAs("Настройки звука");
+                        if (output?.setSinkId)
+                          navigator.mediaDevices
+                            ?.enumerateDevices()
+                            .then((ds) =>
+                              outputs(
+                                ds.filter((d) => d.kind === "audiooutput"),
+                              ),
+                            )
+                            .catch(() => {});
+                      }}
+                    >
+                      <SlidersHorizontal />
+                    </button>
+                    {queue}
+                  </div>
+                </div>
+              )}
+            </Modal>
+          )}
+        </>
+      )}
+    </>
+  );
+}

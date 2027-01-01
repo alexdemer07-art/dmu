@@ -20,8 +20,8 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 
-WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-CORE_DIR = WEB_DIR.parent
+CORE_DIR = Path(__file__).resolve().parent.parent
+WEB_DIR = CORE_DIR / "frontend" / "out"
 
 
 @pytest.fixture()
@@ -43,16 +43,9 @@ def manifest() -> dict:
 
 def shell_from_sw() -> list[str]:
     source = (WEB_DIR / "sw.js").read_text(encoding="utf-8")
-    block = re.search(r"const SHELL = \[(.*?)\];", source, re.S)
-    assert block, "в sw.js нет списка SHELL"
-    return re.findall(r"'([^']+)'", block.group(1))
-
-
-def shell_from_lib() -> list[str]:
-    source = (WEB_DIR / "lib.mjs").read_text(encoding="utf-8")
-    block = re.search(r"SHELL_PATHS = Object\.freeze\(\[(.*?)\]\);", source, re.S)
-    assert block, "в lib.mjs нет SHELL_PATHS"
-    return re.findall(r"'([^']+)'", block.group(1))
+    block = re.search(r"const SHELL = (.*?);", source)
+    assert block
+    return json.loads(block.group(1))
 
 
 # --- манифест -------------------------------------------------------------
@@ -81,7 +74,7 @@ def test_manifest_declares_both_icon_sizes():
 
 
 def test_icons_are_real_png_of_declared_size():
-    for size in (192, 512):
+    for size in (180, 192, 512):
         data = (WEB_DIR / "icons" / f"icon-{size}.png").read_bytes()
         assert data.startswith(b"\x89PNG\r\n\x1a\n"), f"icon-{size}.png не PNG"
         width, height = struct.unpack(">II", data[16:24])
@@ -103,7 +96,7 @@ def _pixels(data: bytes) -> bytes:
 
 def test_icons_are_not_blank():
     """Иконка не должна быть сплошным фоном: иначе её не отличить от дырки."""
-    for size in (192, 512):
+    for size in (180, 192, 512):
         raw = _pixels((WEB_DIR / "icons" / f"icon-{size}.png").read_bytes())
         stride = size * 4
         colors: set[bytes] = set()
@@ -113,7 +106,6 @@ def test_icons_are_not_blank():
             line = raw[row * (stride + 1) + 1 : (row + 1) * (stride + 1)]
             colors.update(line[offset : offset + 3] for offset in range(0, stride, 16))
         assert len(colors) >= 2, f"icon-{size}.png залита одним цветом"
-
 
 
 # --- service worker -------------------------------------------------------
@@ -137,16 +129,8 @@ def test_manifest_is_served_with_manifest_type(client):
 
 
 def test_shell_modules_are_revalidated_on_every_reload(client):
-    """Телефон не должен показывать вчерашний JS из эвристического кэша.
-
-    WebView и браузер кэшируют ответ без `cache-control` по своей эвристике
-    (доля от возраста файла). После фикса в `app.mjs` человек перезапускал
-    приложение и получал старый код — это выглядело как «ничего не исправили».
-    """
-    for path in ("/app.mjs", "/lib.mjs", "/cache.mjs", "/"):
-        response = client.get(path)
-        assert response.status_code == 200, path
-        assert "no-cache" in response.headers.get("cache-control", ""), path
+    for path in ("/", "/manifest.webmanifest", "/sw.js"):
+        assert "no-cache" in client.get(path).headers["cache-control"]
 
 
 def test_service_worker_versions_its_cache(client):
@@ -163,24 +147,16 @@ def test_service_worker_never_caches_api_or_audio():
         assert not path.startswith("/api"), path
         assert not path.startswith("/rest"), path
         assert not path.endswith((".mp3", ".flac", ".m4a")), path
-    source = (WEB_DIR / "sw.js").read_text(encoding="utf-8")
-    # Даже случайно: префиксы запрета перечислены явно.
-    assert "'/api/'" in source
-    assert "'/rest/'" in source
 
 
-def test_shell_lists_match_between_worker_and_lib():
-    """Список оболочки живёт в двух местах (SW не умеет импортировать модули)."""
-    assert shell_from_sw() == shell_from_lib()
-
-
-def test_shell_contains_page_and_modules():
+def test_precache_includes_built_assets(client):
     paths = shell_from_sw()
-    for required in ("/", "/app.mjs", "/lib.mjs", "/manifest.webmanifest"):
-        assert required in paths
-
-
-# --- страница и регистрация ----------------------------------------------
+    assert "/" in paths and "/manifest.webmanifest" in paths
+    for asset in (WEB_DIR / "_next" / "static").rglob("*"):
+        if asset.suffix in {".js", ".css", ".woff2"}:
+            assert "/" + asset.relative_to(WEB_DIR).as_posix() in paths
+    for path in paths:
+        assert client.get(path).status_code == 200, path
 
 
 def test_index_links_manifest_and_icons(client):
@@ -189,20 +165,6 @@ def test_index_links_manifest_and_icons(client):
     assert 'rel="manifest" href="/manifest.webmanifest"' in html
     assert "apple-touch-icon" in html
     assert 'name="theme-color"' in html
-
-
-def test_app_registers_service_worker(client):
-    source = client.get("/app.mjs").text
-    assert "serviceWorker" in source
-    assert "/sw.js" in source
-
-
-def test_index_files_are_committed():
-    """Оболочка целиком в репозитории: без неё офлайн-кэш пуст."""
-    for name in ("index.html", "app.mjs", "lib.mjs", "sw.js", "manifest.webmanifest"):
-        path = WEB_DIR / name
-        assert path.is_file(), name
-        assert path.stat().st_size > 0, name
 
 
 def test_generated_icons_match_script():

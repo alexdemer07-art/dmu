@@ -6,7 +6,7 @@ RGBA, без интерлейса, сжатие zlib. Рисуем вручну�
 262 тысячи операций, для скрипта, который запускают раз в жизни, нормально.
 
 Запуск (из каталога core/):
-    python scripts/make_icons.py            # перезапишет web/icons/*.png
+    python scripts/make_icons.py            # перезапишет frontend/public/icons/*.png
     python scripts/make_icons.py --check    # только проверить размеры файлов
 """
 
@@ -18,13 +18,9 @@ import sys
 import zlib
 from pathlib import Path
 
-# Палитра та же, что в CSS веб-клиента: тёмный фон и фиолетовый акцент.
-BACKGROUND = (15, 17, 21, 255)      # #0f1115
-ACCENT = (124, 92, 255, 255)        # #7c5cff
-ACCENT_DIM = (42, 35, 80, 255)      # #2a2350
-
-SIZES = (192, 512)
-ICONS_DIR = Path(__file__).resolve().parent.parent / "web" / "icons"
+BACKGROUND = (16, 15, 18, 255)
+SIZES = (180, 192, 512)
+ICONS_DIR = Path(__file__).resolve().parent.parent / "frontend" / "public" / "icons"
 
 
 def _chunk(kind: bytes, data: bytes) -> bytes:
@@ -54,36 +50,20 @@ def png_bytes(width: int, height: int, pixels: bytes) -> bytes:
 
 
 def render(size: int) -> bytes:
-    """Тёмный квадрат, фиолетовый круг-пластинка и тёмное отверстие в центре.
-
-    Круг держим в пределах 80% площади: столько требует маска Android
-    (maskable icon), иначе система обрежет края сама и по-своему.
-    """
-    center = size / 2
-    outer = size * 0.40
-    inner = size * 0.12
-    ring = size * 0.035
-
-    rows = []
+    """Звуковая волна DMU в безопасной зоне маски."""
+    pixels = bytearray()
     for y in range(size):
-        row = bytearray()
         for x in range(size):
-            dx = x + 0.5 - center
-            dy = y + 0.5 - center
-            distance = (dx * dx + dy * dy) ** 0.5
-
-            if distance <= inner:
-                color = BACKGROUND
-            elif distance <= inner + ring:
-                color = ACCENT_DIM
-            elif distance <= outer:
-                color = ACCENT
-            else:
-                color = BACKGROUND
-            row += bytes(color)
-        rows.append(bytes(row))
-
-    return png_bytes(size, size, b"".join(rows))
+            dx = (x + .5) / size - .5
+            dy = (y + .5) / size - .5
+            bar = round(dx / .128)
+            height = (.28, .15, .055)[min(2, abs(bar))]
+            distance = (dx - bar * .128)**2 + max(0, abs(dy) - height)**2
+            color = BACKGROUND
+            if abs(bar) <= 2 and distance < .044**2:
+                color = (255, round(165 - dy * 110), round(119 - dy * 50), 255)
+            pixels.extend(color)
+    return png_bytes(size, size, bytes(pixels))
 
 
 def write_icons(icons_dir: Path = ICONS_DIR) -> list[Path]:
