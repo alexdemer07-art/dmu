@@ -46,7 +46,7 @@ KMP-клиентах; музыкальная статистика (`stats_daily`
 | Путь | Что это |
 |---|---|
 | [core/](core/) | `dmu-core`: FastAPI + SQLite, Subsonic-подмножество и свой API. Живёт на VPS: справочник, добытчик прямой ссылки (`yt-dlp`/HitMo) и транзит звука. Аудио не хранит. См. [core/README.md](core/README.md) |
-| [core/web/](core/web/index.html) | веб-клиент (PWA): одна страница без сборки, отдаётся сервисом на `/` |
+| [core/frontend/](core/frontend/README.md) | PWA на React и Next.js, статический экспорт обслуживает FastAPI |
 | [client/](client/) | KMP-клиенты Android и Windows (форк NaviCloud): `:shared`, `:sharedUi`, `:app`, `:desktop`; отдельный git-репозиторий внутри workspace |
 | [decisions.md](decisions.md) | журнал решений: что решено и почему (история v1 + свежие решения) |
 | [STATUS.md](STATUS.md), [HANDOFF.md](HANDOFF.md), [TECH_DEBT.md](TECH_DEBT.md) | актуальный статус, передача сессии, открытые долги |
@@ -136,7 +136,7 @@ demer  owner  сегодня       сегодня            31         31     2
 Что считается временем прослушивания:
 
 - **Браузер** — реально проигранное медиавремя, а не открытая вкладка. Счётчик
-  ([listen.mjs](core/web/listen.mjs)) на каждом `timeupdate` берёт
+  ([ListeningTime](core/frontend/lib/player.ts)) на каждом `timeupdate` берёт
   `min(Δ позиции, Δ реального времени)`: перемотка за минуту не начисляет минуту, пауза и
   буферизация не считаются, фоновая вкладка не теряется. Пакеты уходят по 30 секунд, остаток —
   при паузе, смене трека и уходе со страницы; меньше 5 секунд не отправляется.
@@ -304,22 +304,10 @@ seed}`, где `seed.mode` = `history` / `artist` / `chart`. `GET /rest/getSimil
 
 ## PWA
 
-Страница ставится на телефон с домашнего экрана: `manifest.webmanifest` (`standalone`,
-иконки 192 и 512, `theme_color`), `sw.js` (`dmu-shell-v14`), регистрация воркера в
-[app.mjs](core/web/app.mjs). Основной мобильный/десктопный путь теперь — KMP-клиент в
-`client/` (офлайн-загрузки, фон, локскрин); PWA остаётся лёгким веб-клиентом без
-офлайн-аудио.
-
-**Кэшируется только оболочка:** `/`, `/index.html`, `app.mjs`, `lib.mjs`, манифест, иконки,
-`invite.html`, `invite.mjs` — cache-first, чтобы второй запуск открывался без сети.
-**Не кэшируется ничего из данных:** `/api/*` (каталог, лайки, волна, очередь), `/rest/*`
-(Subsonic), аудио и обложки с чужих домов. Закэшированный каталог показывал бы вчерашние
-треки, а аудио на VPS не хранится и храниться не будет. Полный трек — это поток с `/api/stream`,
-он тоже не кэшируется: service worker пропускает его мимо кэша (`core/web/tests/sw.test.mjs`).
-
-Список оболочки живёт в двух местах — `SHELL` в [sw.js](core/web/sw.js:11) и `SHELL_PATHS`
-в [lib.mjs](core/web/lib.mjs:32): service worker не умеет импортировать модули. Совпадение
-проверяет `core/tests/test_pwa.py`, иначе переименование файла молча оставит оболочку без него.
+[Веб-плеер DMU](core/frontend/README.md) работает в браузере и с экрана «Домой» на iPhone.
+Перед запуском сервера выполните `npm --prefix core/frontend ci` и
+`npm --prefix core/frontend run build`. FastAPI отдаёт готовый сайт из `core/frontend/out/`.
+Список файлов для офлайн-запуска формируется при сборке. Загрузки хранятся отдельно в IndexedDB.
 
 ## Решения, принятые на старте
 
@@ -371,9 +359,7 @@ seed}`, где `seed.mode` = `history` / `artist` / `chart`. `GET /rest/getSimil
 
 ## Чего сейчас нет
 
-- **iOS-клиента.** Android и Windows есть (`client/`); iOS не поддерживается.
-- **Офлайн-аудио в веб-PWA.** PWA кэширует только оболочку; офлайн-загрузки лайкнутого
-  есть в нативном KMP-клиенте.
+- Нативного приложения для iOS. На iPhone доступна PWA.
 - **`GET /api/download/{track_id}`** — отдельного метода в нашем API нет (бэклог). Файл
   сохраняется через Subsonic `download` или стримом.
 - **Owner-UI для пользователей/инвайтов** — пока только CLI/SSH; вывоз бэкапов БД вне VPS
@@ -384,9 +370,7 @@ seed}`, где `seed.mode` = `history` / `artist` / `chart`. `GET /rest/getSimil
 
 ## Правила разработки
 
-- Логика фронтенда живёт в [core/web/lib.mjs](core/web/lib.mjs) (чистые функции, тестируются
-  через `node --test`), DOM — только в [core/web/app.mjs](core/web/app.mjs).
-  Смешивать нельзя: иначе снова получим баг, который нечем поймать.
+- Компоненты веб-клиента находятся в `core/frontend/components/`, плеер и работа с API — в `core/frontend/lib/`.
 - Перед деплоем обязателен `pwsh -File scripts/test.ps1` — он гоняет pytest и node-тесты.
   Клиент проверяется `client\\gradlew.bat :shared:test :desktop:test`; APK/десктоп собираются
   `scripts/build_apk.ps1 -Release -Publish` и `scripts/build_desktop.ps1 -Publish -RemoteHost demer-ee`.
@@ -403,11 +387,11 @@ seed}`, где `seed.mode` = `history` / `artist` / `chart`. `GET /rest/getSimil
   подменить боевой пароль.
 - В вебе нет ни пароля, ни токена в `localStorage`: вход только через `auth/login`, состояние
   меняется только не-GET запросом и только с заголовком `X-DMU-CSRF: 1`
-  ([lib.mjs](core/web/lib.mjs:54)). Новый изменяющий вызов без CSRF-заголовка сломает
+  ([api.ts](core/frontend/lib/api.ts)). Новый изменяющий вызов без CSRF-заголовка сломает
   состояние на 403 — и это правильный отказ, а не баг.
 - Service worker кэширует **только оболочку**. Данные (`/api/*`, `/rest/*`), аудио и чужие
   обложки не кэшируются никогда: иначе один неверный `match` начнёт отдавать чужие ответы
-  из кэша ([sw.js](core/web/sw.js:26)).
+  из кэша ([worker.js](core/frontend/scripts/worker.js)).
 - `getCoverArt` — не открытый прокси картинок: сервер ходит только по `https` и только на
   `*.dzcdn.net`, всё остальное отклоняется ([media.py](core/app/routes/media.py:223)).
   Исключение по хосту, а не по «любой URL»: 1 vCPU не должен качать чужие гигабайты.
