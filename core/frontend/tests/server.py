@@ -46,7 +46,16 @@ async def fixtures(request, call_next):
         ]})
     if path in ("/api/search", "/api/wave"):
         await asyncio.wait_for(catalog_ready.wait(), timeout=12)
+        if path == "/api/wave" and request.query_params.get("station") == "work":
+            return JSONResponse({"tracks": [
+                dict(t, artist_id="8", artist="Студия DMU", cover="/api/sample-cover")
+                for t in tracks
+            ]})
         return JSONResponse({"tracks": tracks})
+    if path == "/api/artist/8/picture":
+        return JSONResponse({"picture": "/ghost/dance_01.png"})
+    if path == "/api/artist/7/picture":
+        return JSONResponse({"picture": None})
     if path == "/api/sample-cover":
         return FileResponse(Path(__file__).parents[1] / "out/icons/icon-192.png")
     if path == "/api/podcasts/continue":

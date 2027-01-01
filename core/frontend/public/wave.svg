@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" fill="none">
+  <defs>
+    <linearGradient id="gold" x1="0" x2="1" y1="0" y2="0">
+      <stop stop-color="#ff9952" stop-opacity="0"/>
+      <stop offset=".21" stop-color="#ffcf94"/>
+      <stop offset=".65" stop-color="#ffad75"/>
+      <stop offset="1" stop-color="#ff9661" stop-opacity="0"/>
+    </linearGradient>
+    <path id="arc" d="M-50 391 C80 469 131 148 246 249 S365 548 454 325 573 146 711 285"/>
+    <g id="ribbon" stroke="url(#gold)" stroke-width="1">
+      <use href="#arc"/>
+      <use href="#arc" transform="rotate(2 320 320)"/>
+      <use href="#arc" transform="rotate(4 320 320)"/>
+      <use href="#arc" transform="rotate(6 320 320)"/>
+      <use href="#arc" transform="rotate(8 320 320)"/>
+      <use href="#arc" transform="rotate(10 320 320)"/>
+    </g>
+    <circle id="star" r="2" fill="#ffe4b9" stroke="#ffe0a2" stroke-opacity=".15" stroke-width="5"/>
+  </defs>
+  <g opacity=".44">
+    <use href="#ribbon"/>
+    <use href="#ribbon" opacity=".8" transform="rotate(12 320 320)"/>
+    <use href="#ribbon" opacity=".5" transform="rotate(24 320 320)"/>
+    <use href="#ribbon" opacity=".25" transform="rotate(36 320 320)"/>
+  </g>
+  <g opacity=".75">
+    <use href="#star" x="146" y="134"/><use href="#star" x="363" y="88"/>
+    <use href="#star" x="410" y="181"/><use href="#star" x="486" y="243"/>
+    <use href="#star" x="205" y="293"/><use href="#star" x="159" y="391"/>
+    <use href="#star" x="455" y="425"/><use href="#star" x="348" y="562"/>
+    <use href="#star" x="260" y="489"/><use href="#star" x="384" y="362"/>
+    <use href="#star" x="569" y="348"/><use href="#star" x="122" y="537"/>
+  </g>
+  <path stroke="#fff1d2" stroke-width="2" stroke-linecap="round" d="M174 51h0m110 77h0m114 7h0m70-9h0M138 276h0m43 52h0m16 93h0m-74 29h0m173 82h0m129-67h0m43-117h0m43-77h0m-63-79h0M215 133h0m-28 37h0m-45 54h0m116 162h0m-17 59h0m216 86h0m-72-40h0"/>
+</svg>

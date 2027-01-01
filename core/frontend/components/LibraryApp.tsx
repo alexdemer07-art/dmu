@@ -1,5 +1,11 @@
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   BarChart3,
   ChevronLeft,
@@ -23,6 +29,7 @@ import {
 import { Ghost } from "./Ghost";
 import { Logo } from "./Art";
 import { Install } from "./UI";
+import { WavePage } from "./WavePage";
 import { Playback } from "./Playback";
 import { TrackMenu } from "./Tracks";
 import {
@@ -30,7 +37,6 @@ import {
   Library,
   SearchPage,
   Collection,
-  WavePage,
   PlaylistPage,
   Details,
   ShowPage,
@@ -57,8 +63,6 @@ function Browser({ route: r }: { route: Route }) {
       return <ShowPage id={r.id!} />;
     case "Библиотека":
       return <Library />;
-    case "Волна":
-      return <WavePage route={r} />;
     case "Подборка":
       return <Collection items={r.tracks!} wave={r.wave} />;
     case "Загрузки":
@@ -92,11 +96,11 @@ export function LibraryApp({
 }) {
   const [toast, say] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  function notify(s: string) {
+  const notify = useCallback((s: string) => {
     say(s);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => say(""), 3200);
-  }
+  }, []);
   const [player] = useState(() => new Player(user.id, notify));
   const [routes, push] = useState<Route[]>([
     { page: navigator.onLine && !offline ? "Главная" : "Загрузки" },
@@ -109,6 +113,7 @@ export function LibraryApp({
   const [dark, black] = useState(() => read("dmu:black", false));
   const [auto, download] = useState(() => read(user.id + ":auto", true));
   const route = routes.at(-1)!;
+  const onWave = route.page === "Волна";
   const scroll = useRef<HTMLDivElement>(null);
   function clear() {
     more(undefined);
@@ -166,6 +171,17 @@ export function LibraryApp({
       <span>Настройки</span>
     </button>
   );
+  const back = routes.length > 1 && (
+    <button
+      aria-label="Назад"
+      onClick={() => {
+        clear();
+        push(routes.slice(0, -1));
+      }}
+    >
+      <ChevronLeft />
+    </button>
+  );
   const target = document.querySelector("dialog[open]:last-of-type .sheet");
   const notification = (
     <div className="toast" role="status">
@@ -186,7 +202,9 @@ export function LibraryApp({
     >
       <div
         className={
-          "app " + (dark ? "black " : "") + (state.index >= 0 ? "hasTrack" : "")
+          "app " +
+          (dark ? "black " : "") +
+          (onWave ? "waveScreen" : state.index >= 0 ? "hasTrack" : "")
         }
       >
         <nav>
@@ -194,7 +212,11 @@ export function LibraryApp({
           {nav.map(([page, Icon]) => (
             <button
               key={page}
-              aria-current={routes[0].page === page ? "page" : undefined}
+              aria-current={
+                (onWave ? route.page : routes[0].page) === page
+                  ? "page"
+                  : undefined
+              }
               onClick={() => tab(page)}
             >
               <Icon />
@@ -204,87 +226,88 @@ export function LibraryApp({
           {settings}
         </nav>
         <main ref={scroll}>
-          <header>
-            {routes.length > 1 && (
-              <button
-                aria-label="Назад"
-                onClick={() => {
-                  clear();
-                  push(routes.slice(0, -1));
-                }}
-              >
-                <ChevronLeft />
-              </button>
-            )}
-            <h1>{route.name || route.page}</h1>
-            {(!online || offline) && (
-              <button
-                className="offlineBadge"
-                onClick={() => {
-                  if (route.page !== "Загрузки") go({ page: "Загрузки" });
-                  else scroll.current?.scrollTo(0, 0);
-                }}
-              >
-                <Ghost mood="offline" />
-                Офлайн
-              </button>
-            )}
-            {route.page !== "Настройки" && settings}
-          </header>
-          {route.page === "Настройки" ? (
-            <>
-              <h2>{user.username}</h2>
-              <button
-                className="line"
-                onClick={() => go({ page: "Статистика" })}
-              >
-                <BarChart3 />
-                Статистика
-              </button>
-              <label className="line">
-                <input
-                  type="checkbox"
-                  checked={auto}
-                  onChange={() => {
-                    save(user.id + ":auto", !auto);
-                    download(!auto);
-                  }}
-                />
-                Скачивать новые любимые треки
-              </label>
-              <label className="line">
-                <input
-                  type="checkbox"
-                  checked={dark}
-                  onChange={() => {
-                    save("dmu:black", !dark);
-                    black(!dark);
-                  }}
-                />
-                Чёрный фон
-              </label>
-              <Install />
-              {user.role === "owner" && (
-                <a href="/admin" className="line">
-                  Обзор сервера
-                </a>
-              )}
-              <button
-                className="line"
-                onClick={() => logout().catch((e) => notify(message(e)))}
-              >
-                <LogOut />
-                Выйти
-              </button>
-            </>
-          ) : (
-            <Browser
-              key={route.page + route.id + routes.length}
+          {onWave ? (
+            <WavePage
+              key={routes.length}
               route={route}
+              leading={back || settings}
+              openPlayer={() => set(true)}
             />
+          ) : (
+            <>
+              <header>
+                {back}
+                <h1>{route.name || route.page}</h1>
+                {(!online || offline) && (
+                  <button
+                    className="offlineBadge"
+                    onClick={() => {
+                      if (route.page !== "Загрузки") go({ page: "Загрузки" });
+                      else scroll.current?.scrollTo(0, 0);
+                    }}
+                  >
+                    <Ghost mood="offline" />
+                    Офлайн
+                  </button>
+                )}
+                {route.page !== "Настройки" && settings}
+              </header>
+              {route.page === "Настройки" ? (
+                <>
+                  <h2>{user.username}</h2>
+                  <button
+                    className="line"
+                    onClick={() => go({ page: "Статистика" })}
+                  >
+                    <BarChart3 />
+                    Статистика
+                  </button>
+                  <label className="line">
+                    <input
+                      type="checkbox"
+                      checked={auto}
+                      onChange={() => {
+                        save(user.id + ":auto", !auto);
+                        download(!auto);
+                      }}
+                    />
+                    Скачивать новые любимые треки
+                  </label>
+                  <label className="line">
+                    <input
+                      type="checkbox"
+                      checked={dark}
+                      onChange={() => {
+                        save("dmu:black", !dark);
+                        black(!dark);
+                      }}
+                    />
+                    Чёрный фон
+                  </label>
+                  <Install />
+                  {user.role === "owner" && (
+                    <a href="/admin" className="line">
+                      Обзор сервера
+                    </a>
+                  )}
+                  <button
+                    className="line"
+                    onClick={() => logout().catch((e) => notify(message(e)))}
+                  >
+                    <LogOut />
+                    Выйти
+                  </button>
+                </>
+              ) : (
+                <Browser
+                  key={route.page + route.id + routes.length}
+                  route={route}
+                />
+              )}
+            </>
           )}
         </main>
-        <Playback open={open} set={set} />
+        <Playback hideMini={onWave} open={open} set={set} />
         {track && <TrackMenu track={track} close={() => more(undefined)} />}
         {toast && (target ? createPortal(notification, target) : notification)}
       </div>

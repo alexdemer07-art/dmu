@@ -121,19 +121,100 @@ try {
   await page.locator(".ghostStatus").waitFor({ state: "detached" });
   await btn("Волна").click();
   await btn("Слушать волну").waitFor();
-  await page.locator(".row .item").first().waitFor();
+  assert.equal(await page.locator("main .row,.mini").count(), 0);
   await whileLoading(
     () => btn("Обновить волну").click(),
     ".ghostStatus",
     "ghost-wave",
   );
-  await page.locator(".row .item").first().waitFor();
+  await btn("Слушать волну").waitFor();
+  await shot("wave-idle");
+  await btn("Слушать волну").click();
+  const playingTime = () =>
+    page.locator("audio").evaluate((a) => a.currentTime);
+  await page.waitForFunction(
+    () => document.querySelector("audio").currentTime > 0.1,
+  );
+  assert.equal(await page.locator("main .row,.mini,dialog").count(), 0);
+  for (const [width, height] of [
+    [1440, 900],
+    [844, 390],
+    [375, 667],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await fit();
+    await shot("wave-page" + width);
+    assert.ok(
+      await page
+        .locator("main")
+        .evaluate((m) => m.scrollHeight <= m.clientHeight + 1),
+    );
+  }
+  await btn("Пауза").click();
+  await btn("Воспроизвести").click();
+  await btn("Следующий").click();
+  await page.locator(".waveTitle").getByText("Запись 2").waitFor();
+  await btn("Открыть плеер").click();
+  await page.locator("dialog").getByText("Запись 2").waitFor();
+  await btn("Закрыть").click();
+  await page.waitForFunction(
+    () => document.querySelector("audio").currentTime > 0.15,
+  );
+  const started = await playingTime();
+  for (const tab of ["Главная", "Библиотека", "Поиск", "Подкасты"]) {
+    await btn(tab).click();
+    await page.locator(".mini").getByText("Запись 2").waitFor();
+  }
+  await btn("Волна").click();
+  await page.locator(".waveTitle").getByText("Запись 2").waitFor();
+  assert.ok((await playingTime()) > started);
+  assert.equal(await page.locator(".mini").count(), 0);
+  await btn("Для работы").click();
+  await page.locator(".wavePortrait").evaluate((img) => img.decode());
+  await page.locator(".waveAlbum").evaluate((img) => img.decode());
+  await page.waitForFunction(
+    () =>
+      document.querySelector("audio").currentTime > 0.2 &&
+      !document.querySelector(".wavePlay .spin"),
+  );
+  await fit();
+  await shot("wave-work");
+  const insets = await page.addStyleTag({
+    content: ":root{--top:47px;--bottom:34px}",
+  });
+  await fit();
+  await shot("wave-safe");
+  assert.ok(
+    await page
+      .locator("main")
+      .evaluate((m) => m.scrollHeight <= m.clientHeight + 1),
+  );
+  await insets.evaluate((el) => el.remove());
+  await btn("Блюз").click();
+  await page.locator(".waveArt .ghost").waitFor();
+  await btn("Поиск").click();
+  await btn("Волна").click();
+  await page.waitForFunction(() => {
+    const station = document.querySelector(".stations [aria-pressed=true]");
+    return (
+      station?.textContent === "Блюз" &&
+      station.getBoundingClientRect().right <= innerWidth
+    );
+  });
   await btn("Главная").click();
   await page.locator(".tile button").first().click();
   await btn("Пауза").waitFor();
   await page.waitForFunction(
     () => document.querySelector("audio").currentTime > 0.1,
   );
+  const songStart = await playingTime();
+  await btn("Волна").click();
+  await btn("Слушать волну").waitFor();
+  assert.equal(await page.locator(".mini").count(), 0);
+  await btn("Главная").click();
+  await page.locator(".mini").getByText("Запись 1").waitFor();
+  assert.ok((await playingTime()) > songStart);
   for (const [width, height] of [
     [1440, 900],
     [834, 1194],
@@ -357,7 +438,16 @@ try {
   assert.equal(await page.locator(".playing > .cover .ghost").count(), 0);
   await shot("podcast");
   await btn("Закрыть").click();
+  await btn("Волна").click();
+  await btn("Слушать волну").waitFor();
+  assert.equal(await page.locator(".mini").count(), 0);
+  assert.ok(
+    await page
+      .locator("audio")
+      .evaluate((a) => a.src.includes("/podcasts/") && !a.paused),
+  );
   await btn("Главная").click();
+  await page.locator(".mini").getByText("Выпуск 1").waitFor();
   await whileLoading(() => btn("Слушать").click(), ".hero", "ghost-home");
   await page.locator(".hero .ghost-dance").waitFor({ state: "detached" });
   await page.locator(".mini .item").click();

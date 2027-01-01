@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "@fontsource-variable/manrope";
 import "./style.css";
+import "./wave.css";
 
 export const metadata: Metadata = {
   title: "DMU",

@@ -1,0 +1,319 @@
+.app.waveScreen main {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  isolation: isolate;
+  padding: 0;
+  background:
+    linear-gradient(#180906a1, transparent 23%),
+    url("/wave.svg") center 35% / auto 98% no-repeat,
+    radial-gradient(ellipse 75% 40% at 52% 32%, #ffb55488, transparent),
+    radial-gradient(ellipse 92% 43% at 68% 28%, #df6123 0%, transparent 99%),
+    radial-gradient(
+      ellipse 95% 48% at 16% 30%,
+      #bb4523,
+      #531f1a 72%,
+      transparent
+    ),
+    linear-gradient(#1d100e, #703013 41%, #180f0f 76%, var(--bg));
+  color: #fffaf6;
+}
+.app.waveScreen main > header:first-child {
+  position: relative;
+  background: transparent;
+  padding: calc(var(--top) + clamp(6px, 2.7dvh, 32px)) var(--right) 0
+    var(--left);
+  margin: 0 auto;
+  width: min(100%, 1080px);
+}
+.waveScreen header h1 {
+  text-align: center;
+  font-size: clamp(1.15rem, 2.4dvh, 1.5rem);
+  color: #ffe49d;
+  letter-spacing: -0.03em;
+}
+.app.waveScreen main > header button[aria-label="Настройки"] {
+  display: flex;
+}
+.waveScreen main > header button span {
+  display: none;
+}
+.waveStage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1;
+  padding-bottom: clamp(8px, 2.5dvh, 28px);
+}
+.waveScene {
+  overflow: clip;
+  flex: 1;
+  min-height: 200px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(10px, 4dvh, 50px) var(--right) 0 var(--left);
+}
+.waveScene h2 {
+  width: min(100%, 920px);
+  text-align: center;
+  font-size: clamp(2rem, min(13vw, 8.6dvh), 6.5rem);
+  line-height: 1.04;
+  letter-spacing: -0.06em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding-bottom: 0.1em;
+}
+.waveScene .longArtist {
+  font-size: clamp(1.6rem, min(8vw, 5.4dvh), 4rem);
+}
+.waveVisual {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 120px;
+  padding: 0;
+  container-type: size;
+}
+.waveArt {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset: 0;
+}
+.waveArt > * {
+  grid-area: 1/1;
+}
+.waveArt .ghost {
+  width: min(84%, 86cqh, 370px);
+  filter: drop-shadow(0 20px 24px #35130966) drop-shadow(0 0 40px #ffbd7c75);
+}
+.wavePortrait {
+  position: absolute;
+  width: min(125%, 122cqh, 660px);
+  height: 110%;
+  bottom: -3%;
+  object-fit: cover;
+  object-position: 50% 30%;
+  mask-image: radial-gradient(
+    ellipse 50% 51% at 50% 50%,
+    #000 38%,
+    #000c 63%,
+    transparent
+  );
+}
+.waveAlbum {
+  width: min(72%, 80cqh, 350px);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 11%;
+  box-shadow:
+    0 12px 35px #220b0755,
+    0 1px 1px #fff3 inset;
+}
+.wavePortrait + .waveAlbum {
+  position: relative;
+  align-self: end;
+  width: min(30%, 32cqh, 144px);
+  margin-bottom: 2cqh;
+}
+.waveError,
+.waveScene .ghostStatus {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 0;
+  color: inherit;
+}
+.waveError button {
+  background: #fff2;
+  border-radius: 28px;
+  padding: 0 20px;
+}
+.waveControls {
+  --control: clamp(50px, 7.4dvh, 72px);
+  display: flex;
+  align-items: stretch;
+  width: min(100%, 550px);
+  padding: 0 var(--right) 0 var(--left);
+  gap: 7px;
+  margin: clamp(8px, 1.8dvh, 20px) 0 clamp(26px, 6dvh, 68px);
+}
+.waveControls > * {
+  height: var(--control);
+  border-radius: 100px;
+  background: linear-gradient(145deg, #ffd59a35, #ffffff12);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  box-shadow: inset 0 1px 1px #ffe2bd35;
+}
+.waveControls > button {
+  width: var(--control);
+  flex: none;
+}
+.waveControls > button svg {
+  width: 26px;
+  height: 26px;
+}
+.wavePlay .lucide-play {
+  margin-left: 3px;
+}
+.waveTitle {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  padding: 0 6px;
+  overflow: hidden;
+}
+.waveTitle button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.waveTitle strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: clamp(1rem, 2.4dvh, 1.25rem);
+  letter-spacing: -0.03em;
+}
+.waveTitle .progress {
+  display: block;
+  position: absolute;
+  inset: auto 24px 1px;
+  height: 2px;
+  background: #ffffff22;
+}
+.waveTitle .progress div {
+  height: 100%;
+  background: var(--accent);
+}
+.stations {
+  width: 100%;
+  display: flex;
+  padding: 10px var(--right) 4px var(--left);
+  gap: clamp(6px, 1vw, 18px);
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--left) var(--right);
+  scrollbar-width: none;
+}
+.stations::-webkit-scrollbar {
+  display: none;
+}
+.stations button {
+  --color: 255 127 54;
+  flex: none;
+  flex-direction: column;
+  scroll-snap-align: start;
+  width: clamp(106px, 15dvh, 162px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  font-size: clamp(0.84rem, 1.75dvh, 1.03rem);
+  line-height: 1.16;
+  gap: 7px;
+  padding: 10px;
+  text-wrap: balance;
+  background:
+    radial-gradient(
+      ellipse 85% 50% at 66% 0%,
+      rgb(var(--color) / 0.64),
+      transparent
+    ),
+    linear-gradient(
+      165deg,
+      rgb(var(--color) / 0.56) 0%,
+      rgb(var(--color) / 0.08) 67%,
+      transparent 90%
+    );
+  box-shadow: inset 0 2px 1px rgb(var(--color) / 0.9);
+}
+.stations button:first-child {
+  margin-left: auto;
+}
+.stations button:last-child {
+  margin-right: auto;
+}
+.stations button:nth-child(4n + 2) {
+  --color: 103 163 239;
+}
+.stations button:nth-child(4n + 3) {
+  --color: 228 93 164;
+}
+.stations button:nth-child(4n + 4) {
+  --color: 137 99 255;
+}
+.stations button svg {
+  width: 28px;
+  height: 28px;
+  stroke-width: 1.6;
+}
+.stations button[aria-pressed="true"] {
+  color: white;
+  box-shadow:
+    inset 0 0 0 2px #fff9,
+    inset 0 4px 24px rgb(var(--color) / 0.7),
+    0 0 16px rgb(var(--color) / 0.22);
+  background: linear-gradient(
+    165deg,
+    rgb(var(--color)),
+    rgb(var(--color) / 0.22)
+  );
+}
+@media (min-width: 851px) {
+  .waveStage {
+    padding-bottom: max(24px, var(--bottom));
+  }
+  .stations {
+    scrollbar-width: thin;
+    scrollbar-color: #fff3 transparent;
+    padding-bottom: 16px;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .app.waveScreen main > header:first-child {
+    padding-top: var(--top);
+  }
+  .waveStage {
+    display: grid;
+    grid-template-columns: 42% 58%;
+    grid-template-rows: 1fr auto;
+    align-items: center;
+    padding-bottom: 6px;
+  }
+  .waveScene {
+    grid-row: 1/3;
+    height: 100%;
+    min-height: 145px;
+    padding-top: 6px;
+  }
+  .waveScene h2 {
+    font-size: clamp(1.25rem, 7dvh, 2.3rem);
+  }
+  .waveControls {
+    grid-column: 2;
+    grid-row: 1;
+    margin: 0;
+  }
+  .stations {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .stations button {
+    width: clamp(86px, 26dvh, 115px);
+    font-size: 0.77rem;
+    gap: 4px;
+  }
+  .stations button svg {
+    width: 20px;
+    height: 20px;
+  }
+}

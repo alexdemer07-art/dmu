@@ -33,7 +33,7 @@ import { PlayerCard, speeds } from "./PlayerCard";
 import { lyricsKey, parseLyrics, activeLine } from "../lib/lyrics";
 import type { Player } from "../lib/player";
 
-function Timeline({
+export function Timeline({
   player,
   mini = false,
 }: {
@@ -133,9 +133,11 @@ type TargetAudio = HTMLAudioElement & {
   setSinkId?: (id: string) => Promise<void>;
 };
 export function Playback({
+  hideMini,
   open,
   set,
 }: {
+  hideMini: boolean;
   open: boolean;
   set: (v: boolean) => void;
 }) {
@@ -148,6 +150,9 @@ export function Playback({
   useEffect(() => player.connect(audio.current!), [player]);
   const s = useSyncExternalStore(player.subscribe, player.snapshot);
   const t = player.current;
+  useEffect(() => {
+    if (!open) viewAs("Сейчас играет");
+  }, [open]);
   const full = () => {
     viewAs("Сейчас играет");
     set(true);
@@ -198,23 +203,25 @@ export function Playback({
       <audio ref={audio} preload="metadata" />
       {t && (
         <>
-          <aside className="mini">
-            <button className="item" onClick={full}>
-              <Cover src={t.cover} fallback={missingCover} />
-              <Meta t={t} />
-            </button>
-            <div className="desktop">
-              {!t.show_id && <Like track={t} />}
-              {prev}
-            </div>
-            {toggle}
-            {next}
-            <div className="desktop">
-              <Timeline player={player} />
-              {queue}
-            </div>
-            <Timeline mini player={player} />
-          </aside>
+          {!hideMini && (
+            <aside className="mini">
+              <button className="item" onClick={full}>
+                <Cover src={t.cover} fallback={missingCover} />
+                <Meta t={t} />
+              </button>
+              <div className="desktop">
+                {!t.show_id && <Like track={t} />}
+                {prev}
+              </div>
+              {toggle}
+              {next}
+              <div className="desktop">
+                <Timeline player={player} />
+                {queue}
+              </div>
+              <Timeline mini player={player} />
+            </aside>
+          )}
           {open && (
             <Modal title={view} full close={() => set(false)}>
               {view !== "Сейчас играет" && (

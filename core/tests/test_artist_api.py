@@ -89,6 +89,26 @@ def acdc_routes() -> dict:
     }
 
 
+async def test_wave_picture_only_requests_artist_metadata(client, monkeypatch):
+    calls = []
+
+    async def lookup(path, params, db_path, *, ttl):
+        calls.append(path)
+        if path == "/artist/404":
+            raise catalog.CatalogError("offline")
+        return {"picture_big": "https://pic/big", "picture_medium": "https://pic/small"}
+
+    monkeypatch.setattr(catalog, "deezer", lookup)
+    assert client.get("/api/artist/ar_27/picture", params=auth()).json() == {
+        "picture": "https://pic/big"
+    }
+    for artist_id in ("404", "unknown"):
+        assert client.get(f"/api/artist/{artist_id}/picture", params=auth()).json() == {
+            "picture": None
+        }
+    assert calls == ["/artist/27", "/artist/404"]
+
+
 async def test_artist_page_returns_full_discography_top_and_similar(client, db, monkeypatch):
     monkeypatch.setattr(catalog, "deezer", fake_deezer(acdc_routes()))
 

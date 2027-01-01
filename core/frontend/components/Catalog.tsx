@@ -9,7 +9,6 @@ import {
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   Search,
   Shuffle,
   Trash2,
@@ -154,82 +153,6 @@ export function Home() {
           )
         );
       })}
-    </>
-  );
-}
-
-export function WavePage({ route }: { route: Route }) {
-  const [choice, choose] = useState<Wave>(route.wave || {});
-  const list = useData<{ tracks: Track[] }>(wavePath(choice));
-  const { player } = useSession();
-  const genres = [
-    "Pop",
-    "Electronic",
-    "Hip-Hop & R&B",
-    "Rock & Alternative",
-    "Afro & Latin",
-    "Jazz & Classical",
-    "Chanson",
-    "Folk & Acoustic",
-    "Blues",
-  ];
-  return (
-    <>
-      <div className="chips">
-        <button
-          aria-pressed={!Object.keys(choice).length}
-          onClick={() => choose({})}
-        >
-          Для вас
-        </button>
-        <button
-          aria-pressed={!!choice.station}
-          onClick={() => choose({ station: "work" })}
-        >
-          Для работы
-        </button>
-        {genres.map((g) => (
-          <button
-            key={g}
-            aria-pressed={choice.genre === g}
-            onClick={() => choose({ genre: g })}
-          >
-            {g}
-          </button>
-        ))}
-      </div>
-      <div className="inline">
-        <button
-          className="primary"
-          disabled={list.loading || !list.data?.tracks.length}
-          onClick={() => player.play(list.data!.tracks, 0, choice)}
-        >
-          <Play />
-          Слушать волну
-        </button>
-        <button
-          aria-label="Обновить волну"
-          disabled={list.loading}
-          onClick={list.reload}
-        >
-          <RefreshCw />
-        </button>
-      </div>
-      {list.loading || (!list.data && !list.error) ? (
-        <GhostStatus>Подбираем музыку…</GhostStatus>
-      ) : (
-        <Status
-          {...list}
-          empty={
-            list.data && !list.data.tracks.length
-              ? "Выберите другой жанр"
-              : undefined
-          }
-        />
-      )}
-      {list.data && !list.loading && (
-        <Tracks items={list.data.tracks} wave={choice} />
-      )}
     </>
   );
 }
