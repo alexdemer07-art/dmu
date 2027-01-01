@@ -1,139 +1,160 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
+import { ArrowLeft, RefreshCw, UserRoundPlus } from "lucide-react";
 import { Logo } from "../../components/Art";
-import { Chart } from "../../components/Extras";
 import { Status } from "../../components/UI";
 import { useData } from "../../lib/useData";
-type Entry = {
-  minutes: number;
-  listens: number;
-  artist: string;
-  title?: string;
-  device?: string;
+import { stamp, type Dashboard, type Listener } from "./data";
+import { Overview } from "./Overview";
+import { ListenerPanel, People } from "./People";
+import { InviteList, NewInvite } from "./Invitations";
+import "./admin.css";
+
+const sections = {
+  overview: "Обзор",
+  listeners: "Слушатели",
+  invites: "Приглашения",
 };
-type Dashboard = {
-  totals: {
-    seconds_today: number;
-    seconds_7: number;
-    seconds_30: number;
-    listens_30: number;
-  };
-  now: { online_count: number; people: number; logins_24h: number };
-  days: { date: string; seconds: number }[];
-  hours: { hour: number; minutes: number }[];
-  users: {
-    online: boolean;
-    username: string;
-    role: string;
-    last_login: string;
-    last_listen: string;
-    minutes_today: number;
-    minutes_7: number;
-    minutes_30: number;
-    listens_30: number;
-    likes: number;
-  }[];
-  sources: Record<string, { seconds: number; listens: number }>;
-  devices: Entry[];
-  top_artists: Entry[];
-  top_tracks: Entry[];
-};
+type Section = keyof typeof sections;
 export default function Admin() {
-  const [rev, tick] = useState(0);
+  const [section, show] = useState<Section>("overview");
+  const [revision, tick] = useState(0);
+  const [selected, open] = useState<string>();
+  const [creating, create] = useState(false);
+  const [notice, say] = useState("");
+  const refresh = () => tick((n) => n + 1);
   useEffect(() => {
-    const n = setInterval(() => tick((v) => v + 1), 60000);
-    return () => clearInterval(n);
+    const navigate = () => {
+      const hash = location.hash.slice(1);
+      window.scrollTo(0, 0);
+      show(hash === "listeners" || hash === "invites" ? hash : "overview");
+      open(undefined);
+      create(false);
+    };
+    const exit = () => location.replace("/");
+    navigate();
+    const timer = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 60000);
+    window.addEventListener("hashchange", navigate);
+    window.addEventListener("signed-out", exit);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("hashchange", navigate);
+      window.removeEventListener("signed-out", exit);
+    };
   }, []);
-  const res = useData<Dashboard>("admin/stats", rev);
-  const d = res.data;
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => say(""), 3500);
+    return () => clearTimeout(t);
+  }, [notice]);
+  const stats = useData<Dashboard>("admin/stats", revision);
+  const d = stats.error ? undefined : stats.data;
+  const person = d?.users.find((u) => (u.id ?? u.username) === selected);
+  function done(text: string) {
+    open(undefined);
+    say(text);
+    refresh();
+  }
+  function details(u: Listener) {
+    open(u.id ?? u.username);
+  }
   return (
     <main className="admin">
-      <header>
-        <Logo />
-        <a href="/">К плееру</a>
-      </header>
-      <h1>Обзор сервера</h1>
-      <Status {...res} />
-      {d && (
-        <>
-          <p>
-            Онлайн {d.now.online_count} из {d.now.people} · Заходили за сутки{" "}
-            {d.now.logins_24h}
-          </p>
-          <h2>Время прослушивания</h2>
-          <p>
-            Сегодня {Math.round(d.totals.seconds_today / 60)} мин · 7 дней{" "}
-            {Math.round(d.totals.seconds_7 / 60)} мин · 30 дней{" "}
-            {Math.round(d.totals.seconds_30 / 60)} мин
-          </p>
-          <Chart
-            points={d.days.map((t) => ({ key: t.date, seconds: t.seconds }))}
-          />
-          <h2>По часам</h2>
-          <Chart
-            points={d.hours.map((t) => ({
-              key: String(t.hour),
-              seconds: t.minutes * 60,
-            }))}
-          />
-          <h2>Слушатели</h2>
-          <div className="scroll">
-            <table>
-              <thead>
-                <tr>
-                  {[
-                    "Логин",
-                    "Вход, UTC",
-                    "Слушал, UTC",
-                    "Сегодня, мин",
-                    "7 дней",
-                    "30 дней",
-                    "Замеры",
-                    "Лайки",
-                  ].map((h) => (
-                    <th key={h}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {d.users.map((u) => (
-                  <tr key={u.username}>
-                    <td>
-                      {u.username} {u.online ? "онлайн" : ""}{" "}
-                      {u.role === "owner" ? "· владелец" : ""}
-                    </td>
-                    <td>{u.last_login}</td>
-                    <td>{u.last_listen}</td>
-                    <td>{u.minutes_today}</td>
-                    <td>{u.minutes_7}</td>
-                    <td>{u.minutes_30}</td>
-                    <td>{u.listens_30}</td>
-                    <td>{u.likes}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <div className="adminTop">
+        <div className="wrap">
+          <Logo />
+          <div
+            className="adminNav"
+            role="navigation"
+            aria-label="Разделы управления"
+          >
+            {Object.entries(sections).map(([id, label]) => (
+              <a
+                key={id}
+                href={"#" + id}
+                aria-current={section === id ? "page" : undefined}
+              >
+                {label}
+              </a>
+            ))}
           </div>
-          <h2>Источники и устройства</h2>
-          {Object.entries(d.sources).map(([k, s]) => (
-            <p key={k}>
-              {k} · {Math.round(s.seconds / 60)} мин · {s.listens} замеров
-            </p>
-          ))}
-          {d.devices.map((s) => (
-            <p key={s.device}>
-              {s.device} · {s.minutes} мин · {s.listens} замеров
-            </p>
-          ))}
-          <h2>Артисты и треки</h2>
-          {[...d.top_artists, ...d.top_tracks].map((e, i) => (
-            <div className="line" key={i}>
-              {[e.artist, e.title].filter(Boolean).join(" — ")}
-              <small>{e.minutes} мин</small>
+          <a className="toPlayer" href="/">
+            <ArrowLeft />К плееру
+          </a>
+        </div>
+      </div>
+      <div className="wrap adminBody">
+        <div className="adminTitle">
+          <div>
+            <h1>
+              {section === "overview" ? "Обзор сервера" : sections[section]}
+            </h1>
+            {d && <small>Обновлено в {stamp(d.generated_at, true)} МСК</small>}
+          </div>
+          {d && (
+            <div className="adminActions">
+              <button
+                className="refresh"
+                aria-label="Обновить данные"
+                onClick={() => {
+                  refresh();
+                  say("Обновляем данные…");
+                }}
+              >
+                <RefreshCw />
+              </button>
+              <button
+                className="primary"
+                aria-label="Пригласить слушателя"
+                onClick={() => create(true)}
+              >
+                <UserRoundPlus />
+                <span>Пригласить</span>
+              </button>
             </div>
-          ))}
-        </>
-      )}
+          )}
+        </div>
+        <Status {...stats} />
+        {d && (
+          <>
+            {section === "overview" ? (
+              <Overview
+                data={d}
+                people={() => {
+                  location.hash = "listeners";
+                }}
+                details={details}
+              />
+            ) : section === "listeners" ? (
+              <People users={d.users} details={details} />
+            ) : (
+              <InviteList
+                revision={revision}
+                create={() => create(true)}
+                done={done}
+              />
+            )}
+            {person && (
+              <ListenerPanel
+                key={person.id ?? person.username}
+                user={person}
+                close={() => open(undefined)}
+                done={done}
+              />
+            )}
+          </>
+        )}
+        {creating && (
+          <NewInvite close={() => create(false)} updated={refresh} />
+        )}
+        {notice && (
+          <div className="toast" role="status">
+            {notice}
+          </div>
+        )}
+      </div>
     </main>
   );
 }

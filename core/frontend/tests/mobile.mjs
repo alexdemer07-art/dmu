@@ -1,3 +1,4 @@
+import { checkAdmin } from "./admin.mjs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -306,7 +307,7 @@ try {
     [...document.querySelectorAll("input")].some((e) => e.value === "abc123"),
   );
   await page.goto(url + "admin");
-  await page.getByText("Слушатели").waitFor();
+  await checkAdmin(page, shot, fit);
   await page.goto(url);
   await page.locator(".tile").first().waitFor();
   await stop();
