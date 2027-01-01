@@ -10,7 +10,6 @@ import {
   Radio,
   Search,
   Settings,
-  WifiOff,
 } from "lucide-react";
 import { Player } from "../lib/player";
 import { message, read, save, type Profile, type Track } from "../lib/api";
@@ -21,6 +20,7 @@ import {
   type Route,
   type Page,
 } from "./session";
+import { Ghost } from "./Ghost";
 import { Logo } from "./Art";
 import { Install } from "./UI";
 import { Playback } from "./Playback";
@@ -218,8 +218,14 @@ export function LibraryApp({
             )}
             <h1>{route.name || route.page}</h1>
             {(!online || offline) && (
-              <button onClick={() => go({ page: "Загрузки" })}>
-                <WifiOff />
+              <button
+                className="offlineBadge"
+                onClick={() => {
+                  if (route.page !== "Загрузки") go({ page: "Загрузки" });
+                  else scroll.current?.scrollTo(0, 0);
+                }}
+              >
+                <Ghost mood="offline" />
                 Офлайн
               </button>
             )}

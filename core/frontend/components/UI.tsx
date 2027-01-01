@@ -75,7 +75,13 @@ export function Install() {
     </>
   );
 }
-export function Cover({ src }: { src?: string }) {
+export function Cover({
+  src,
+  fallback,
+}: {
+  src?: string;
+  fallback?: ReactNode;
+}) {
   const [failed, set] = useState("");
   return src && failed !== src && /^https?:\/\/|^\/api\//.test(src) ? (
     <img
@@ -86,9 +92,7 @@ export function Cover({ src }: { src?: string }) {
       onError={() => set(src)}
     />
   ) : (
-    <span className="cover blank">
-      <Disc3 />
-    </span>
+    <span className="cover blank">{fallback ?? <Disc3 />}</span>
   );
 }
 export function Status({

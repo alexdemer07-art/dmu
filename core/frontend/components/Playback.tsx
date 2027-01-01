@@ -24,6 +24,7 @@ import {
   Timer,
 } from "lucide-react";
 import { useSession } from "./session";
+import { Ghost } from "./Ghost";
 import { Cover, Modal } from "./UI";
 import { ArtistPreferences, Like, Meta, Reorder } from "./Tracks";
 import { key, read, save, time } from "../lib/api";
@@ -187,6 +188,9 @@ export function Playback({
       <ListMusic />
     </button>
   );
+  const missingCover = (
+    <Ghost mood={s.playing && !s.loading ? "dance" : "rest"} />
+  );
   const output = player.output as TargetAudio | undefined;
   const air = output?.webkitShowPlaybackTargetPicker;
   return (
@@ -196,7 +200,7 @@ export function Playback({
         <>
           <aside className="mini">
             <button className="item" onClick={full}>
-              <Cover src={t.cover} />
+              <Cover src={t.cover} fallback={missingCover} />
               <Meta t={t} />
             </button>
             <div className="desktop">
@@ -215,7 +219,7 @@ export function Playback({
             <Modal title={view} full close={() => set(false)}>
               {view !== "Сейчас играет" && (
                 <button className="item backPlayer" onClick={full}>
-                  <Cover src={t.cover} />
+                  <Cover src={t.cover} fallback={missingCover} />
                   <Meta t={t} />
                 </button>
               )}
@@ -386,7 +390,7 @@ export function Playback({
                     else if (dy > 90 && Math.abs(dx) < 40) set(false);
                   }}
                 >
-                  <Cover src={t.cover} />
+                  <Cover src={t.cover} fallback={missingCover} />
                   <div className="row">
                     <Meta t={t} />
                     {!t.show_id && <Like track={t} />}

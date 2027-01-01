@@ -1,4 +1,5 @@
 """Run from core with python frontend/tests/server.py. Local, disposable DB and silent media."""
+import asyncio
 import os
 from pathlib import Path
 import secrets
@@ -24,20 +25,34 @@ tracks = [dict(id=str(330+i), title=f"Запись {i+1}", artist="Студия"
                artist_id="7", duration=30) for i in range(6)]
 
 
+# Playwright cannot intercept all requests controlled by a service worker.
+catalog_ready = asyncio.Event()
+catalog_ready.set()
+
+
 @app.middleware("http")
 async def fixtures(request, call_next):
     path = request.url.path
+    if path in ("/test/hold", "/test/resume"):
+        if path == "/test/hold":
+            catalog_ready.clear()
+        else:
+            catalog_ready.set()
+        return JSONResponse({})
     if path == "/api/home":
         return JSONResponse({"shelves": [
             {"key": title, "title": title, "songs": tracks}
             for title in ("Новые релизы", "Сейчас слушают")
         ]})
     if path in ("/api/search", "/api/wave"):
+        await asyncio.wait_for(catalog_ready.wait(), timeout=12)
         return JSONResponse({"tracks": tracks})
+    if path == "/api/sample-cover":
+        return FileResponse(Path(__file__).parents[1] / "out/icons/icon-192.png")
     if path == "/api/podcasts/continue":
         return JSONResponse({"episodes": [
             dict(id="ep1", show_id="show1", title="Выпуск 1",
-                 show_title="Подкаст студии", duration=30)
+                 show_title="Подкаст студии", duration=30, cover_url="/api/sample-cover")
         ]})
     if path == "/api/podcasts/home":
         return JSONResponse({"shelves": []})
@@ -48,7 +63,7 @@ async def fixtures(request, call_next):
     if path in ("/api/warm", "/api/preview", "/api/podcasts/progress"):
         return JSONResponse({})
     if path.startswith("/api/") and not path.startswith((
-        "/api/auth/", "/api/likes", "/api/reaction", "/api/listens", "/api/me",
+        "/api/auth/", "/api/playlists", "/api/likes", "/api/reaction", "/api/listens", "/api/me",
         "/api/play", "/api/artist-pref", "/api/admin/", "/api/stats/"
     )):
         return JSONResponse({}, status_code=404)

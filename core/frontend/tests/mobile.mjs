@@ -43,6 +43,21 @@ const fit = async () =>
     ),
     true,
   );
+// Keep the request pending until the loading state has actually been rendered.
+async function whileLoading(trigger, selector, shotName) {
+  await fetch(url + "test/hold", { method: "POST" });
+  try {
+    await trigger();
+    const dance = page.locator(selector + " .ghost-dance");
+    await dance.waitFor();
+    await dance.evaluate((el) =>
+      Promise.all([...el.querySelectorAll("img")].map((img) => img.decode())),
+    );
+    await shot(shotName);
+  } finally {
+    await fetch(url + "test/resume", { method: "POST" });
+  }
+}
 try {
   for (let n = 0; n < 100; n++) {
     if (server.exitCode !== null) throw Error("Test server failed");
@@ -54,7 +69,26 @@ try {
       break;
     await delay(50);
   }
+  // Hold the profile check to inspect the splash without slowing down the app.
+  const { promise: held, resolve: failProfile } = Promise.withResolvers();
+  await page.route(
+    "**/api/me",
+    async (route) => {
+      await held;
+      await route.abort();
+    },
+    { times: 1 },
+  );
   await page.goto(url);
+  await page
+    .locator(".splash .ghost-welcome img")
+    .evaluate((img) => img.decode());
+  await shot("ghost-start");
+  failProfile();
+  await page.locator(".splash .ghost-offline").waitFor();
+  await page.waitForLoadState("networkidle");
+  await shot("ghost-sad");
+  await btn("Нет связи. Повторить").click();
   await btn("Войти").waitFor();
   await page.evaluate(() => document.fonts.ready);
   await shot("login");
@@ -77,6 +111,24 @@ try {
   await page.locator(".tile").first().waitFor();
   await shot("home");
   await fit();
+  await btn("Библиотека").click();
+  await page.locator(".libraryWelcome .ghost").waitFor();
+  await shot("ghost-hello");
+  await btn("Найти музыку").click();
+  await page.getByRole("searchbox").fill("Студия");
+  await page.locator(".ghostStatus").waitFor();
+  await page.getByRole("searchbox").clear();
+  await page.locator(".ghostStatus").waitFor({ state: "detached" });
+  await btn("Волна").click();
+  await btn("Слушать волну").waitFor();
+  await page.locator(".row .item").first().waitFor();
+  await whileLoading(
+    () => btn("Обновить волну").click(),
+    ".ghostStatus",
+    "ghost-wave",
+  );
+  await page.locator(".row .item").first().waitFor();
+  await btn("Главная").click();
   await page.locator(".tile button").first().click();
   await btn("Пауза").waitFor();
   await page.waitForFunction(
@@ -114,7 +166,45 @@ try {
   }
   await page.locator(".mini .item").click();
   await fit();
+  const pose = page.locator(".playing > .cover .ghostFrames");
+  await page.locator(".playing > .cover .ghost-dance").waitFor();
+  assert.equal(await pose.locator("img").count(), 4);
+  await pose.evaluate((el) =>
+    Promise.all([...el.children].map((img) => img.decode())),
+  );
+  assert.equal(
+    await pose.evaluate((el) => getComputedStyle(el).animationDuration),
+    "0.68s",
+  );
   await shot("player");
+  for (let i = 0; i < 4; i++) {
+    const visible = await pose.evaluate((strip, index) => {
+      const animation = strip.getAnimations()[0];
+      animation.pause();
+      animation.currentTime = (index + 0.5) * 170;
+      const frame = strip.children[index].getBoundingClientRect();
+      return (
+        Math.abs(
+          frame.left - strip.parentElement.getBoundingClientRect().left,
+        ) < 1
+      );
+    }, i);
+    assert.ok(visible, "Frame " + (i + 1) + " should be visible");
+    await shot("ghost-frame" + i);
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(
+    await pose.evaluate((el) => getComputedStyle(el).animationName),
+    "none",
+  );
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.locator("dialog").getByRole("button", { name: "Пауза" }).click();
+  await page.locator(".playing > .cover .ghost-rest").waitFor();
+  await page
+    .locator("dialog")
+    .getByRole("button", { name: "Воспроизвести" })
+    .click();
+  await page.locator(".mini .ghost-dance").waitFor();
   const card = page.locator(".playerCard");
   await card.getByText("Запись 2", { exact: false }).waitFor();
   assert.equal(await card.locator(".cardSwitch").count(), 0);
@@ -202,7 +292,11 @@ try {
   await page.locator("dialog .row").last().getByLabel("Выше").click();
   await btn("Закрыть").click();
   await btn("Поиск").click();
-  await page.getByRole("searchbox").fill("Студия");
+  await whileLoading(
+    () => page.getByRole("searchbox").fill("Студия"),
+    ".ghostStatus",
+    "ghost-search",
+  );
   await page.locator(".row .item").first().waitFor();
   const first = page.locator(".row").first();
   if (await first.getByLabel("Убрать из любимых").count()) {
@@ -213,6 +307,8 @@ try {
   }
   await first.getByLabel("В любимые", { exact: true }).click();
   await btn("Библиотека").click();
+  await page.getByRole("button", { name: /Загрузки 1/ }).waitFor();
+  assert.equal(await page.locator(".libraryWelcome").count(), 0);
   await page.getByRole("button", { name: /Загрузки 1/ }).click();
   await page.locator(".row .item").first().click();
   await page.waitForFunction(() =>
@@ -257,10 +353,13 @@ try {
   );
   assert.match(await card.locator("strong").innerText(), /^0:(20|19|18)$/);
   await page.locator(".toast").waitFor({ state: "hidden" });
+  await page.locator(".playing > img.cover").evaluate((img) => img.decode());
+  assert.equal(await page.locator(".playing > .cover .ghost").count(), 0);
   await shot("podcast");
   await btn("Закрыть").click();
   await btn("Главная").click();
-  await btn("Слушать").click();
+  await whileLoading(() => btn("Слушать").click(), ".hero", "ghost-home");
+  await page.locator(".hero .ghost-dance").waitFor({ state: "detached" });
   await page.locator(".mini .item").click();
   await page.locator("dialog").getByText("Запись 1").waitFor();
   await card.getByText("Моя волна").waitFor();
@@ -315,7 +414,14 @@ try {
   // to verify an actual launch from Cache Storage with no server available.
   await page.reload();
   await page.getByRole("heading", { name: "Загрузки" }).waitFor();
+  await page.locator(".offlineBadge .ghost-offline").waitFor();
+  await page.locator(".row .item").first().waitFor();
+  await shot("ghost-offline");
   await page.locator(".row .item").first().click();
+  await page
+    .locator(".mini .ghost-dance img")
+    .first()
+    .evaluate((img) => img.decode());
   await page.waitForFunction(
     () => document.querySelector("audio").currentTime > 0.1,
   );

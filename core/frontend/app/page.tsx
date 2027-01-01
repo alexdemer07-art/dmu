@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Access } from "../components/Access";
+import { Ghost } from "../components/Ghost";
 import { Logo } from "../components/Art";
 import { LibraryApp } from "../components/LibraryApp";
 import { api, read, save, type Profile } from "../lib/api";
@@ -58,6 +59,7 @@ export default function Page() {
   if (user === undefined)
     return (
       <div className="splash">
+        <Ghost mood={error ? "offline" : "welcome"} />
         <Logo />
         {error && <button onClick={check}>Нет связи. Повторить</button>}
       </div>

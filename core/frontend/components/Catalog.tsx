@@ -29,6 +29,7 @@ import { shuffled } from "../lib/player";
 import { useData } from "../lib/useData";
 import { useSession, type Route } from "./session";
 import { Tracks, Meta, ArtistPreferences } from "./Tracks";
+import { Ghost, GhostStatus } from "./Ghost";
 import { Art } from "./Art";
 import { Cover, Status } from "./UI";
 
@@ -81,7 +82,7 @@ function Hero({
   }
   return (
     <div className="hero">
-      <Art />
+      {busy ? <Ghost /> : <Art />}
       <div>
         <h2>{title}</h2>
         <button className="primary" onClick={start} disabled={busy}>
@@ -200,25 +201,35 @@ export function WavePage({ route }: { route: Route }) {
       <div className="inline">
         <button
           className="primary"
-          disabled={!list.data?.tracks.length}
+          disabled={list.loading || !list.data?.tracks.length}
           onClick={() => player.play(list.data!.tracks, 0, choice)}
         >
           <Play />
           Слушать волну
         </button>
-        <button aria-label="Обновить волну" onClick={list.reload}>
+        <button
+          aria-label="Обновить волну"
+          disabled={list.loading}
+          onClick={list.reload}
+        >
           <RefreshCw />
         </button>
       </div>
-      <Status
-        {...list}
-        empty={
-          list.data && !list.data.tracks.length
-            ? "Выберите другой жанр"
-            : undefined
-        }
-      />
-      {list.data && <Tracks items={list.data.tracks} wave={choice} />}
+      {list.loading || (!list.data && !list.error) ? (
+        <GhostStatus>Подбираем музыку…</GhostStatus>
+      ) : (
+        <Status
+          {...list}
+          empty={
+            list.data && !list.data.tracks.length
+              ? "Выберите другой жанр"
+              : undefined
+          }
+        />
+      )}
+      {list.data && !list.loading && (
+        <Tracks items={list.data.tracks} wave={choice} />
+      )}
     </>
   );
 }
@@ -289,6 +300,8 @@ export function SearchPage({ podcasts = false }: { podcasts?: boolean }) {
       ? (podcasts ? "podcasts/" : "") + "search?q=" + encodeURIComponent(q)
       : "",
   );
+  const searching =
+    query.trim() && (q !== query.trim() || (!result.data && !result.error));
   const { tracks, artists, shows } = result.data || {};
   useEffect(() => {
     if (q && result.data)
@@ -307,7 +320,11 @@ export function SearchPage({ podcasts = false }: { podcasts?: boolean }) {
           type="search"
         />
       </label>
-      {q ? (
+      {searching ? (
+        <GhostStatus>
+          {podcasts ? "Ищем подкасты…" : "Ищем музыку…"}
+        </GhostStatus>
+      ) : query.trim() ? (
         <>
           <Status
             {...result}
@@ -511,6 +528,21 @@ export function Library() {
         </button>
       </header>
       <Status {...lists} />
+      {lists.data &&
+        !lists.error &&
+        !lists.data.playlists.length &&
+        !likes.length &&
+        !saved.length && (
+          <div className="libraryWelcome">
+            <Ghost mood="welcome" />
+            <strong>Привет!</strong>
+            <p>Здесь появятся любимые треки и плейлисты.</p>
+            <button onClick={() => go({ page: "Поиск" })}>
+              <Search />
+              Найти музыку
+            </button>
+          </div>
+        )}
       {lists.data?.playlists.map((p) => (
         <button
           key={p.id}

@@ -262,10 +262,141 @@ textarea {
 .install svg {
   width: 17px;
 }
+.ghost {
+  display: block;
+  flex: none;
+  width: 132px;
+  aspect-ratio: 1;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.ghost img,
+.ghost svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.ghostFrames {
+  display: flex;
+  width: 400%;
+  height: 100%;
+}
+.ghostFrames img {
+  flex: 0 0 25%;
+  min-width: 0;
+  width: 25%;
+}
+/* Four 170 ms poses, matching the native player. */
+.ghost-dance .ghostFrames {
+  animation: ghostDance 680ms steps(4, end) infinite;
+}
+.ghost-rest .ghostFrames {
+  transform: translateX(-25%);
+}
+@keyframes ghostDance {
+  to {
+    transform: translateX(-100%);
+  }
+}
+.ghost-welcome {
+  animation: ghostHello 1.15s ease-in-out 2;
+  transform-origin: 50% 82%;
+}
+@keyframes ghostHello {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  30% {
+    transform: translateY(-5%) rotate(-9deg);
+  }
+  62% {
+    transform: translateY(-2%) rotate(5deg);
+  }
+}
+.ghostStatus,
+.libraryWelcome,
 .splash {
-  height: 100dvh;
   display: grid;
-  place-content: center;
+  justify-items: center;
+  align-content: center;
+  text-align: center;
+}
+.ghostStatus,
+.libraryWelcome {
+  color: var(--muted);
+  padding: clamp(22px, 6dvh, 64px) 0;
+  gap: 10px;
+}
+.ghostStatus .ghost,
+.libraryWelcome .ghost,
+.splash .ghost {
+  filter: drop-shadow(0 0 32px #ffb58126);
+}
+.libraryWelcome {
+  padding-top: 14px;
+  gap: 6px;
+}
+.libraryWelcome .ghost {
+  width: 114px;
+}
+.libraryWelcome strong {
+  font-size: 1.13rem;
+  color: var(--ink);
+}
+.libraryWelcome p {
+  margin: 0;
+  max-width: 285px;
+}
+.libraryWelcome button,
+.splash button {
+  color: var(--accent);
+}
+.splash {
+  min-height: 100dvh;
+  gap: 8px;
+  background: radial-gradient(
+    ellipse 280px 230px at 50% 46%,
+    #3b292f70,
+    transparent
+  );
+}
+.splash .ghost {
+  width: 148px;
+}
+.offlineBadge {
+  color: var(--muted);
+  gap: 4px;
+  padding: 0;
+}
+.offlineBadge .ghost {
+  width: 48px;
+}
+.hero > .ghost {
+  position: absolute;
+  right: 6%;
+  width: min(38%, 230px);
+}
+.mini .ghost,
+.backPlayer .ghost {
+  width: 90%;
+}
+.playing > .cover .ghost {
+  width: 48%;
+}
+@media (max-width: 370px) {
+  .offlineBadge {
+    font-size: 0.77rem;
+    gap: 0;
+  }
+  .offlineBadge .ghost {
+    width: 38px;
+  }
+  .hero > .ghost {
+    right: 2%;
+    width: 35%;
+  }
 }
 .access {
   min-height: 100vh;
