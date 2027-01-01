@@ -34,13 +34,22 @@ async def fixtures(request, call_next):
         ]})
     if path in ("/api/search", "/api/wave"):
         return JSONResponse({"tracks": tracks})
-    if path.startswith("/api/stream/"):
+    if path == "/api/podcasts/continue":
+        return JSONResponse({"episodes": [
+            dict(id="ep1", show_id="show1", title="Выпуск 1",
+                 show_title="Подкаст студии", duration=30)
+        ]})
+    if path == "/api/podcasts/home":
+        return JSONResponse({"shelves": []})
+    if path == "/api/podcasts/favorites":
+        return JSONResponse({"shows": [], "new_episodes": []})
+    if path.startswith(("/api/stream/", "/api/podcasts/episodes/ep1/stream")):
         return FileResponse(audio, media_type="audio/wav")
-    if path in ("/api/warm", "/api/preview"):
+    if path in ("/api/warm", "/api/preview", "/api/podcasts/progress"):
         return JSONResponse({})
     if path.startswith("/api/") and not path.startswith((
         "/api/auth/", "/api/likes", "/api/reaction", "/api/listens", "/api/me",
-        "/api/play", "/api/admin/", "/api/stats/"
+        "/api/play", "/api/artist-pref", "/api/admin/", "/api/stats/"
     )):
         return JSONResponse({}, status_code=404)
     return await call_next(request)

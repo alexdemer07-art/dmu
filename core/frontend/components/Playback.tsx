@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Airplay,
   Ellipsis,
@@ -19,8 +25,11 @@ import {
 } from "lucide-react";
 import { useSession } from "./session";
 import { Cover, Modal } from "./UI";
-import { Like, Meta, Reorder } from "./Tracks";
+import { ArtistPreferences, Like, Meta, Reorder } from "./Tracks";
 import { key, read, save, time } from "../lib/api";
+import { usePlaybackClock } from "../lib/usePlaybackClock";
+import { PlayerCard, speeds } from "./PlayerCard";
+import { lyricsKey, parseLyrics, activeLine } from "../lib/lyrics";
 import type { Player } from "../lib/player";
 
 function Timeline({
@@ -30,13 +39,7 @@ function Timeline({
   player: Player;
   mini?: boolean;
 }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => tick((v) => v + 1), 400);
-    return () => clearInterval(id);
-  }, []);
-  const pos = player.position;
-  const max = player.duration;
+  const { position: pos, duration: max, refresh } = usePlaybackClock(player);
   const percent = (max ? Math.min(100, (pos / max) * 100) : 0) + "%";
   if (mini)
     return (
@@ -63,7 +66,7 @@ function Timeline({
         }}
         onChange={(e) => {
           player.seek(+e.target.value);
-          tick((v) => v + 1);
+          refresh();
         }}
       />
       <div>
@@ -75,23 +78,14 @@ function Timeline({
 }
 function TextPanel() {
   const { player, notify } = useSession();
-  const id = "dmu:text:" + player.user + ":" + key(player.current);
+  const id = lyricsKey(player.user, player.current);
   const [text, set] = useState(() => read(id, ""));
-  const [position, tick] = useState(0);
   const active = useRef<HTMLButtonElement>(null);
+  const lines = useMemo(() => parseLyrics(text), [text]);
+  const index = activeLine(lines, usePlaybackClock(player).position);
   useEffect(() => {
-    const n = setInterval(() => tick(player.position), 500);
-    return () => clearInterval(n);
-  }, [player]);
-  const lines = text.split("\n").map((line) => {
-    const m = line.match(/^\[(\d+):(\d+(?:\.\d+)?)\](.*)$/);
-    return {
-      pos: m ? Number(m[1]) * 60 + Number(m[2]) : -1,
-      line: m ? m[3] : line,
-    };
-  });
-  const index = lines.findLastIndex((l) => l.pos >= 0 && l.pos <= position);
-  useEffect(() => active.current?.scrollIntoView({ block: "center" }), [index]);
+    active.current?.scrollIntoView({ block: "center" });
+  }, [index]);
   return (
     <>
       <label className="line">
@@ -109,7 +103,8 @@ function TextPanel() {
               return;
             }
             const value = await file.text();
-            save(id, value);
+            if (!save(id, value))
+              notify("Не удалось сохранить текст на устройстве");
             set(value);
           }}
         />
@@ -143,7 +138,7 @@ export function Playback({
   open: boolean;
   set: (v: boolean) => void;
 }) {
-  const { player, more, notify } = useSession();
+  const { player, more, notify, react, go } = useSession();
   const audio = useRef<TargetAudio>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const [view, viewAs] = useState("Сейчас играет");
@@ -245,7 +240,32 @@ export function Playback({
                   </div>
                 ))
               ) : view === "Текст" ? (
-                <TextPanel key={t.id} />
+                <TextPanel key={key(t)} />
+              ) : view === "Рекомендации" ? (
+                <>
+                  {t.artist_id && (
+                    <>
+                      <h3>{t.artist || "Этот артист"}</h3>
+                      <ArtistPreferences artistId={t.artist_id} />
+                    </>
+                  )}
+                  <button
+                    className="line"
+                    onClick={() => {
+                      react(t, "dislike");
+                      full();
+                      player.next();
+                    }}
+                  >
+                    Не рекомендовать этот трек
+                  </button>
+                  <button
+                    className="line"
+                    onClick={() => go({ page: "Волна", wave: s.wave })}
+                  >
+                    Выбрать жанр или станцию
+                  </button>
+                </>
               ) : view === "Настройки звука" ? (
                 <>
                   <label className="line">
@@ -261,7 +281,7 @@ export function Playback({
                   </small>
                   <h3>Скорость</h3>
                   <div className="chips">
-                    {[0.75, 1, 1.25, 1.5, 2].map((v) => (
+                    {speeds.map((v) => (
                       <button
                         key={v}
                         aria-pressed={v === s.speed}
@@ -341,8 +361,16 @@ export function Playback({
               ) : (
                 <div
                   className="playing"
+                  onTouchCancel={() => {
+                    touch.current = null;
+                  }}
                   onTouchStart={(e) => {
-                    if (!(e.target as Element).closest(".cover")) return;
+                    touch.current = null;
+                    if (
+                      e.touches.length !== 1 ||
+                      !(e.target as Element).closest(".playing > .cover")
+                    )
+                      return;
                     touch.current = {
                       x: e.touches[0].clientX,
                       y: e.touches[0].clientY,
@@ -443,6 +471,7 @@ export function Playback({
                     </button>
                     {queue}
                   </div>
+                  <PlayerCard key={key(t)} state={s} viewAs={viewAs} />
                 </div>
               )}
             </Modal>

@@ -32,6 +32,26 @@ import { useData } from "../lib/useData";
 import { useSession } from "./session";
 import { Cover, Modal, Status } from "./UI";
 
+export function ArtistPreferences({ artistId }: { artistId: string }) {
+  const { notify } = useSession();
+  function pref(mode: string) {
+    const id = bare(artistId);
+    const call = mode
+      ? api("artist-pref", { artist_id: id, mode })
+      : api("artist-pref/" + encodeURIComponent(id), undefined, "DELETE");
+    call
+      .then(() => notify("Рекомендации обновлены"))
+      .catch((e) => notify(message(e)));
+  }
+  return (
+    <div className="chips">
+      <button onClick={() => pref("more")}>Чаще</button>
+      <button onClick={() => pref("mute")}>Не играть</button>
+      <button onClick={() => pref("")}>Сбросить</button>
+    </div>
+  );
+}
+
 export function Like({ track }: { track: Track }) {
   const { likes, react } = useSession();
   const liked = likes.some((t) => key(t) === key(track));

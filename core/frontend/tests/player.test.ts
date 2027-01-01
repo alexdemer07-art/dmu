@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { editQueue, ListeningTime, shuffled } from "../lib/player";
+import { activeLine, lyricsKey, parseLyrics } from "../lib/lyrics";
 import { card, wavePath } from "../lib/api";
 const items = ["1", "2", "3", "4"].map((id) => ({
   title: "Song " + id,
@@ -43,4 +44,17 @@ test("Seeking and pausing do not earn listening time, qualification is sent once
     qualified: false,
     completed: false,
   });
+});
+
+test("Lyrics keep plain text and follow timestamps after backward seeks", () => {
+  const lines = parseLyrics(
+    "[00:01.25]Первая строка\r\n[01:03.50]Вторая строка",
+  );
+  assert.equal(activeLine(lines, 1), -1);
+  assert.equal(activeLine(lines, 63.5), 1);
+  assert.equal(activeLine(lines, 1.25), 0);
+  assert.deepEqual(parseLyrics("Простой текст"), [
+    { pos: -1, line: "Простой текст" },
+  ]);
+  assert.equal(lyricsKey("user", items[0]), "dmu:text:user:1");
 });

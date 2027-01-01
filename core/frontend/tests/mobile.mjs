@@ -114,11 +114,86 @@ try {
   await page.locator(".mini .item").click();
   await fit();
   await shot("player");
+  const card = page.locator(".playerCard");
+  await card.getByText("Запись 2", { exact: false }).waitFor();
+  assert.equal(await card.locator(".cardSwitch").count(), 0);
+  await card.getByText("Далее").click();
+  await page.locator(".backPlayer").click();
+  await btn("Текст").click();
+  await page.locator("dialog input[type=file]").setInputFiles({
+    name: "example.lrc",
+    mimeType: "text/plain",
+    buffer: Buffer.from("[00:00.00]Первая строка\n[00:15.00]Вторая строка"),
+  });
+  await page.locator("dialog").getByText("Первая строка").waitFor();
+  await page.locator(".backPlayer").click();
+  for (const [width, height] of [
+    [1440, 900],
+    [844, 390],
+    [375, 667],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await fit();
+    await shot("player" + width);
+    assert.ok(
+      await card.evaluate(
+        (el) =>
+          el.getBoundingClientRect().bottom <=
+          el.closest("dialog").getBoundingClientRect().bottom + 1,
+      ),
+    );
+  }
+  await page
+    .addStyleTag({ content: ":root{--top:47px;--bottom:34px}" })
+    .then(async (tag) => {
+      await shot("playerSafe");
+      assert.ok(
+        await card.evaluate(
+          (el) => el.getBoundingClientRect().bottom <= innerHeight - 34,
+        ),
+      );
+      await tag.evaluate((el) => el.remove());
+    });
+  const pages = card.locator(".cardPages");
+  if (engine === chromium) {
+    const client = await page.context().newCDPSession(page);
+    const { x, y, width } = await pages.boundingBox();
+    for (let i = 0; i <= 8; i++) {
+      await client.send("Input.dispatchTouchEvent", {
+        type: i ? "touchMove" : "touchStart",
+        touchPoints: [{ x: x + width * (0.84 - i * 0.09), y: y + 30 }],
+      });
+    }
+    await client.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await client.detach();
+  } else {
+    await pages.evaluate((el) => el.scrollBy({ left: el.clientWidth }));
+  }
+  await page.waitForFunction(() => {
+    const el = document.querySelector(".cardPages");
+    return el.scrollLeft >= el.clientWidth - 1;
+  });
+  await page.locator(".playing > .row").getByText("Запись 1").waitFor();
+  await shot("lyrics");
+  await page.evaluate(() => (document.querySelector("audio").currentTime = 16));
+  await card.locator("strong").getByText("Вторая строка").waitFor();
+  await btn("Открыть текст песни").click();
+  await page.locator("dialog").getByText("Вторая строка").waitFor();
+  await page.locator(".backPlayer").click();
+  await btn("Повтор").click();
+  await btn("Повтор").click();
+  await card.getByText("На повторе").waitFor();
+  await btn("Повтор").click();
   await page
     .locator("dialog")
     .getByRole("button", { name: "Следующий" })
     .click();
-  await page.locator("dialog").getByText("Запись 2").waitFor();
+  await page.locator(".playing > .row").getByText("Запись 2").waitFor();
+  assert.equal(await card.locator(".cardSwitch").count(), 0);
   await page
     .locator("dialog")
     .getByRole("button", { name: "Очередь", exact: true })
@@ -166,10 +241,55 @@ try {
     );
     await page.context().setOffline(false);
   }
+  await btn("Подкасты").click();
+  await page.locator(".row .item").getByText("Выпуск 1").click();
+  await page.locator(".mini .item").click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector("audio").currentTime > 0 &&
+      document.querySelector("audio").src.includes("/podcasts/"),
+  );
+  const speed = card.getByLabel("Скорость воспроизведения");
+  await speed.selectOption("1.5");
+  await page.waitForFunction(
+    () => document.querySelector("audio").playbackRate === 1.5,
+  );
+  assert.match(await card.locator("strong").innerText(), /^0:(20|19|18)$/);
+  await page.locator(".toast").waitFor({ state: "hidden" });
+  await shot("podcast");
+  await btn("Закрыть").click();
   await btn("Главная").click();
   await btn("Слушать").click();
   await page.locator(".mini .item").click();
   await page.locator("dialog").getByText("Запись 1").waitFor();
+  await card.getByText("Моя волна").waitFor();
+  await page.waitForFunction(
+    () =>
+      document.querySelector("audio").currentTime > 0.3 &&
+      !document.querySelector(".playing .spin"),
+  );
+  assert.equal(
+    await page.locator("audio").evaluate((el) => el.playbackRate),
+    1,
+  );
+  await shot("wave");
+  await page.locator("dialog").getByRole("button", { name: "Пауза" }).click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector(".waveBars i").style.animationPlayState ===
+      "paused",
+  );
+  await page
+    .locator("dialog")
+    .getByRole("button", { name: "Воспроизвести" })
+    .click();
+  await btn("Настроить рекомендации").click();
+  const [pref] = await Promise.all([
+    page.waitForResponse("**/api/artist-pref"),
+    btn("Чаще").click(),
+  ]);
+  assert.equal((await pref.json()).mode, "more");
+  await page.locator(".backPlayer").click();
   await btn("Настройки звука").click();
   await page.getByLabel("DJ-режим «Волны»").check();
   await page.locator("dialog .backPlayer").click();
@@ -177,7 +297,8 @@ try {
     () => document.querySelector("audio").currentTime > 0.1,
   );
   await page.evaluate(() => (document.querySelector("audio").currentTime = 23));
-  await page.locator("dialog").getByText("Запись 2").waitFor();
+  await page.locator(".playing > .row").getByText("Запись 2").waitFor();
+  assert.equal(await card.locator(".cardSwitch").count(), 0);
   await page.locator("dialog").getByRole("button", { name: "Пауза" }).click();
   await page.goto(url + "invite/abc123");
   await page.getByRole("heading", { name: "Регистрация" }).waitFor();

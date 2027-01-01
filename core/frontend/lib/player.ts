@@ -74,6 +74,7 @@ type Snapshot = Queue & {
 };
 export class Player {
   private state: Snapshot;
+  private rates = { music: 1, podcast: 1 };
   private updates = new Set<() => void>();
   private version = 0;
   private audio?: HTMLAudioElement;
@@ -434,6 +435,7 @@ export class Player {
       items,
       index,
       wave,
+      speed: t.show_id ? this.rates.podcast : this.rates.music,
       playing: false,
       loading: true,
       preview: false,
@@ -584,6 +586,7 @@ export class Player {
   }
   rate(speed: number) {
     this.audio!.playbackRate = speed;
+    this.rates[this.current.show_id ? "podcast" : "music"] = speed;
     this.update({ speed });
   }
   dj(enabled: boolean) {

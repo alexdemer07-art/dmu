@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import {
   api,
-  bare,
   message,
   read,
   save,
@@ -29,7 +28,7 @@ import {
 import { shuffled } from "../lib/player";
 import { useData } from "../lib/useData";
 import { useSession, type Route } from "./session";
-import { Tracks, Meta } from "./Tracks";
+import { Tracks, Meta, ArtistPreferences } from "./Tracks";
 import { Art } from "./Art";
 import { Cover, Status } from "./UI";
 
@@ -375,7 +374,7 @@ function Genre({ genre }: { genre: string }) {
   );
 }
 export function Details({ route: r }: { route: Route }) {
-  const { go, notify } = useSession();
+  const { go } = useSession();
   const artist = r.page === "Артист";
   const detail = useData<{
     tracks?: Track[];
@@ -386,15 +385,6 @@ export function Details({ route: r }: { route: Route }) {
     similar: Artist[];
   }>((artist ? "artist/" : "album/") + encodeURIComponent(r.id!));
   const d = detail.data;
-  function pref(mode: string) {
-    const id = bare(r.id!);
-    const call = mode
-      ? api("artist-pref", { artist_id: id, mode })
-      : api("artist-pref/" + encodeURIComponent(id), undefined, "DELETE");
-    call
-      .then(() => notify("Рекомендации обновлены"))
-      .catch((e) => notify(message(e)));
-  }
   return (
     <>
       <Status {...detail} />
@@ -404,11 +394,7 @@ export function Details({ route: r }: { route: Route }) {
             <Cover src={d.artist?.picture || d.album?.cover} />
             <div>
               {artist ? (
-                <div className="chips">
-                  <button onClick={() => pref("more")}>Чаще</button>
-                  <button onClick={() => pref("mute")}>Не играть</button>
-                  <button onClick={() => pref("")}>Сбросить</button>
-                </div>
+                <ArtistPreferences artistId={r.id!} />
               ) : (
                 <button
                   onClick={() =>
