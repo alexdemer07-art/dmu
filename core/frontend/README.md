@@ -2,6 +2,18 @@
 
 React, Next.js App Router, TypeScript. На сервер уходит статический экспорт из `out/`. Все запросы идут на тот же домен. Для установки на телефон нужен HTTPS.
 
+## Экраны
+
+При входе открывается «Моя волна». Нажмите на обложку или название трека, чтобы открыть полный плеер. Во время воспроизведения на других вкладках доступен мини-плеер. Без сети приложение открывает «Загрузки».
+
+Снимки сделаны на тестовых данных.
+
+| Раздел | Телефон | Компьютер |
+| --- | --- | --- |
+| Музыка | [Волна](../../docs/screenshots/web/wave.png) · [Плеер](../../docs/screenshots/web/player.png) · [Обзор](../../docs/screenshots/web/overview.png) | [Обзор](../../docs/screenshots/web/desktop.png) |
+| Воспроизведение | [Текст](../../docs/screenshots/web/lyrics.png) · [Подкаст](../../docs/screenshots/web/podcast.png) · [Загрузки](../../docs/screenshots/web/offline.png) | |
+| Панель владельца | [Статистика](../../docs/screenshots/web/admin.png) · [Слушатели](../../docs/screenshots/web/listeners.png) · [Приглашение](../../docs/screenshots/web/admin-invite.png) | [Обзор сервера](../../docs/screenshots/web/admin-desktop.png) |
+
 ## Запуск
 
 Из корня репозитория с Node.js 22.20+ и подготовленным [DMU core](../README.md):
