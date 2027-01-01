@@ -108,6 +108,20 @@ try {
   await page.locator("[name=username]").fill("listener");
   await page.locator("[name=password]").fill("listen-test");
   await btn("Войти").click();
+  await page.getByRole("heading", { name: "Моя волна" }).waitFor();
+  await btn("Слушать волну").waitFor();
+  assert.deepEqual(await page.locator("nav button:visible").allTextContents(), [
+    "Волна",
+    "Обзор",
+    "Поиск",
+    "Подкасты",
+    "Библиотека",
+  ]);
+  assert.equal(await page.locator("nav [aria-current]").textContent(), "Волна");
+  assert.ok(await page.locator("audio").evaluate((a) => a.paused));
+  await shot("start-wave");
+  await btn("Обзор").click();
+  await page.getByRole("heading", { name: "Обзор", exact: true }).waitFor();
   await page.locator(".tile").first().waitFor();
   await shot("home");
   await fit();
@@ -129,6 +143,25 @@ try {
   );
   await btn("Слушать волну").waitFor();
   await shot("wave-idle");
+  await btn("Для работы").click();
+  const cover = page.locator(".waveAlbum");
+  await page.locator(".wavePortrait").evaluate((img) => img.decode());
+  await cover.evaluate((img) => img.decode());
+  await cover.tap();
+  const full = page.getByRole("dialog", { name: "Сейчас играет" });
+  await full.getByText("Запись 1").waitFor();
+  await full.locator(".playing > img.cover").evaluate((img) => img.decode());
+  await page.waitForFunction(
+    () => document.querySelector("audio").currentTime > 0.1,
+  );
+  await shot("from-wave");
+  await full.getByRole("button", { name: "Пауза" }).click();
+  await btn("Закрыть").click();
+  await cover.tap();
+  await full.getByRole("button", { name: "Воспроизвести" }).waitFor();
+  assert.ok(await page.locator("audio").evaluate((a) => a.paused));
+  await btn("Закрыть").click();
+  await btn("Для вас").click();
   await btn("Слушать волну").click();
   const playingTime = () =>
     page.locator("audio").evaluate((a) => a.currentTime);
@@ -162,7 +195,7 @@ try {
     () => document.querySelector("audio").currentTime > 0.15,
   );
   const started = await playingTime();
-  for (const tab of ["Главная", "Библиотека", "Поиск", "Подкасты"]) {
+  for (const tab of ["Обзор", "Библиотека", "Поиск", "Подкасты"]) {
     await btn(tab).click();
     await page.locator(".mini").getByText("Запись 2").waitFor();
   }
@@ -202,7 +235,7 @@ try {
       station.getBoundingClientRect().right <= innerWidth
     );
   });
-  await btn("Главная").click();
+  await btn("Обзор").click();
   await page.locator(".tile button").first().click();
   await btn("Пауза").waitFor();
   await page.waitForFunction(
@@ -212,7 +245,7 @@ try {
   await btn("Волна").click();
   await btn("Слушать волну").waitFor();
   assert.equal(await page.locator(".mini").count(), 0);
-  await btn("Главная").click();
+  await btn("Обзор").click();
   await page.locator(".mini").getByText("Запись 1").waitFor();
   assert.ok((await playingTime()) > songStart);
   for (const [width, height] of [
@@ -446,7 +479,7 @@ try {
       .locator("audio")
       .evaluate((a) => a.src.includes("/podcasts/") && !a.paused),
   );
-  await btn("Главная").click();
+  await btn("Обзор").click();
   await page.locator(".mini").getByText("Выпуск 1").waitFor();
   await whileLoading(() => btn("Слушать").click(), ".hero", "ghost-home");
   await page.locator(".hero .ghost-dance").waitFor({ state: "detached" });
@@ -498,7 +531,9 @@ try {
   await page.goto(url + "admin");
   await checkAdmin(page, shot, fit);
   await page.goto(url);
-  await page.locator(".tile").first().waitFor();
+  await page.getByRole("heading", { name: "Моя волна" }).waitFor();
+  await page.locator(".waveTitle").waitFor();
+  assert.equal(await page.locator(".mini").count(), 0);
   await stop();
   // WebKit's offline emulation also intercepts navigation. Shut the origin down
   // to verify an actual launch from Cache Storage with no server available.

@@ -198,6 +198,11 @@ export function WavePage({
     }
   }
 
+  function showPlayer() {
+    if (!active) start();
+    openPlayer();
+  }
+
   return (
     <>
       <header>
@@ -224,10 +229,9 @@ export function WavePage({
               </h2>
               <button
                 className="waveVisual"
-                aria-label={
-                  active ? "Открыть плеер" : "Слушать «" + track.title + "»"
-                }
-                onClick={active ? openPlayer : start}
+                aria-label="Открыть плеер"
+                aria-haspopup="dialog"
+                onClick={showPlayer}
               >
                 <WaveArt track={track} dancing={playing} />
               </button>
@@ -258,7 +262,7 @@ export function WavePage({
               )}
             </button>
             <div className="waveTitle">
-              <button onClick={active ? openPlayer : start}>
+              <button aria-haspopup="dialog" onClick={showPlayer}>
                 <strong>{track.title}</strong>
               </button>
               {active && (

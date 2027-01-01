@@ -9,7 +9,7 @@ import {
 import {
   BarChart3,
   ChevronLeft,
-  House,
+  Compass,
   LibraryBig,
   LogOut,
   Podcast,
@@ -44,16 +44,16 @@ import {
 import { Import, StatsPage } from "./Extras";
 
 const nav = [
-  ["Главная", House],
-  ["Поиск", Search],
   ["Волна", Radio],
+  ["Обзор", Compass],
+  ["Поиск", Search],
   ["Подкасты", Podcast],
   ["Библиотека", LibraryBig],
 ] as const;
 function Browser({ route: r }: { route: Route }) {
   const { saved, likes, problem, sync } = useSession();
   switch (r.page) {
-    case "Главная":
+    case "Обзор":
       return <Home />;
     case "Подкасты":
       return <SearchPage podcasts />;
@@ -103,7 +103,7 @@ export function LibraryApp({
   }, []);
   const [player] = useState(() => new Player(user.id, notify));
   const [routes, push] = useState<Route[]>([
-    { page: navigator.onLine && !offline ? "Главная" : "Загрузки" },
+    { page: navigator.onLine && !offline ? nav[0][0] : "Загрузки" },
   ]);
   const [online, connect] = useState(navigator.onLine);
   const [track, more] = useState<Track>();

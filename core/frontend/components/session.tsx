@@ -14,9 +14,9 @@ import { Player } from "../lib/player";
 import { copies, download, remove } from "../lib/offline";
 
 export type Page =
-  | "Главная"
-  | "Поиск"
   | "Волна"
+  | "Обзор"
+  | "Поиск"
   | "Подкасты"
   | "Библиотека"
   | "Загрузки"
