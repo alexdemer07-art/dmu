@@ -1,12 +1,9 @@
-"""Замеры прослушивания и сводка для дашборда владельца.
-
-Две двери, один журнал:
+"""Замеры прослушивания и личная статистика.
 
 - `POST /api/listens` — веб-плеер присылает пакет проигранного медиавремени.
   Открыт любому вошедшему: это его собственный замер, и чужого он записать
   не может — `user_id` берётся из сессии, а не из тела.
-- `GET /api/admin/stats` — сводка, только роль `owner`. Остальным 403, а не
-  пустой ответ: «нет прав» и «нет данных» не должны выглядеть одинаково.
+- Сводка для владельца доступна через routes.admin.
 
 Метку устройства считает сервер по `User-Agent`: клиент, который сам решает,
 как он называется, врёт без злого умысла, а одна точка правды дешевле.
@@ -17,7 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from .. import listens, stats
@@ -99,18 +96,3 @@ def my_stats(
             return stats.summary(conn, user.user_id, period)
     except ValueError:
         raise SubsonicError(10, "Неизвестный период статистики") from None
-
-
-@router.get("/admin/stats")
-def admin_stats(
-    request: Request,
-    days: int = listens.KEEP_DAYS,
-    user: Principal = Depends(current_user),
-) -> object:
-    # Роль проверяем здесь, а не отдельной зависимостью: сводка — единственное
-    # место, где нужен владелец, и держать её рядом с запросом честнее.
-    if not user.is_owner:
-        raise HTTPException(status_code=403, detail="только владелец")
-
-    with connect(request.app.state.settings.db_path) as conn:
-        return listens.summary(conn, days=days)

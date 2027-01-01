@@ -47,6 +47,7 @@ from .limits import (
     AttemptLimiter,
 )
 from .routes import (
+    admin,
     annotation,
     api,
     auth,
@@ -234,6 +235,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(preview.router, prefix="/api", dependencies=protected)
     # Замеры прослушивания (любой вошедший) и сводка дашборда (только владелец).
     app.include_router(usage.router, prefix="/api", dependencies=protected)
+    app.include_router(admin.router, prefix="/api", dependencies=protected)
     # Подкасты: отдельный раздел, не смешанный с музыкальным каталогом.
     app.include_router(podcast_routes.router, prefix="/api", dependencies=protected)
     # Вход, выход и регистрация — единственные открытые роуты `/api`:
@@ -270,7 +272,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             Страницу не прячем за проверку сессии: без неё человек, у которого
             cookie протухла, получил бы 403 на весь документ и не увидел бы
-            ссылку «войди». Цифры отдаёт только `/api/admin/stats`.
+            ссылку «войди». Доступ к данным и действиям проверяет `/api/admin`.
             """
             page = web_dir / "admin.html"
             if not page.is_file():

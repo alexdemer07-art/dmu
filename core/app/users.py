@@ -124,7 +124,22 @@ def set_password(conn: sqlite3.Connection, key: bytes, user_id: str, password: s
     )
     if cursor.rowcount == 0:
         raise ValueError(f"пользователь {user_id!r} не найден: пароль не изменён")
-    conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    close_sessions(conn, user_id)
+
+
+def close_sessions(conn: sqlite3.Connection, user_id: str) -> int:
+    return conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,)).rowcount
+
+
+def set_disabled(conn: sqlite3.Connection, user_id: str, disabled: bool) -> int:
+    """Блокировка и отзыв всех веб- и мобильных сессий в одной транзакции."""
+    changed = conn.execute(
+        "UPDATE users SET disabled_at = CASE WHEN ? THEN datetime('now') ELSE NULL END "
+        "WHERE id = ? AND role = ?", (disabled, user_id, USER_ROLE)
+    )
+    if not changed.rowcount:
+        raise ValueError("Можно менять доступ только существующего слушателя")
+    return close_sessions(conn, user_id) if disabled else 0
 
 
 def check_initial_password(settings: Settings) -> None:
