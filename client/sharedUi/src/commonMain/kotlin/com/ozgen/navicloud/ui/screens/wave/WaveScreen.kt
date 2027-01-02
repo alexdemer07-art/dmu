@@ -14,7 +14,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.Role
+import com.ozgen.navicloud.ui.LocalAppContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -209,6 +214,24 @@ fun WaveScreen(
                 TextButton(onClick = { vm.refresh() }, enabled = !state.refreshing) {
                     Text(strings.commonRefresh)
                 }
+            }
+            val app = LocalAppContainer.current
+            val dj by app.waveDj.collectAsStateWithLifecycle()
+            val scope = rememberCoroutineScope()
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .toggleable(dj, role = Role.Switch) { scope.launch { app.setWaveDj(it) } }
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("DJ", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    strings.waveDjDescription,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(checked = dj, onCheckedChange = null)
             }
             if (state.empty && !state.loading) {
                 // Раньше на этом месте была просто пустая сетка: сервер не отдал

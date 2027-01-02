@@ -57,6 +57,111 @@ class PlaybackContinuityTest {
     }
 
     @Test
+    fun `DJ hands off the same playing deck only at natural EOF and supports another transition`() = runTest {
+        val first = FakeEngine()
+        val second = FakeEngine()
+        val player = controller(first, second = second)
+        player.play(listOf(song("a"), song("b"), song("c")), context = PlaybackContext.Wave())
+        advanceTimeBy(3500)
+        first.seconds = 166.0
+        advanceTimeBy(200)
+        assertEquals(url("b"), second.playingUrl)
+        assertEquals(true, second.isPaused)
+        assertEquals(0.0, second.gain)
+        first.seconds = 172.0
+        advanceTimeBy(200)
+        first.seconds = 176.0
+        second.seconds = 4.0
+        advanceTimeBy(200)
+        assertEquals(first.gain, second.gain, 1e-5)
+        assertEquals("a", player.state.value.currentTrack?.song?.id)
+        player.togglePlayPause()
+        runCurrent()
+        assertEquals(true, second.isPaused)
+        player.togglePlayPause()
+        advanceTimeBy(200)
+        assertEquals(false, second.isPaused)
+        second.seconds = 8.0
+        first.command("stop")
+        advanceTimeBy(150)
+        assertEquals("b", player.state.value.currentTrack?.song?.id)
+        assertEquals(8000L, player.positionMs)
+        assertEquals(1.0, second.gain)
+        assertEquals(1, second.playCalls)
+        advanceTimeBy(3500)
+        second.seconds = 172.0
+        advanceTimeBy(200)
+        second.seconds = 178.0
+        advanceTimeBy(200)
+        second.command("stop")
+        advanceTimeBy(150)
+        assertEquals("c", player.state.value.currentTrack?.song?.id)
+        assertEquals(url("c"), first.playingUrl)
+        assertEquals(1.0, first.gain)
+    }
+
+    @Test
+    fun `manual next during DJ overlap discards the intro and plays the requested song normally`() = runTest {
+        val main = FakeEngine()
+        val other = FakeEngine()
+        val player = controller(main, second = other)
+        player.play(listOf(song("a"), song("b"), song("c")), context = PlaybackContext.Wave())
+        advanceTimeBy(3500)
+        main.seconds = 172.0
+        advanceTimeBy(150)
+        main.seconds = 176.0
+        other.seconds = 4.0
+        advanceTimeBy(150)
+        assertEquals(false, other.isPaused)
+        player.skipNext()
+        runCurrent()
+        assertEquals(true, other.isIdle)
+        assertEquals(1.0, main.gain)
+        assertEquals(2, main.playCalls)
+        assertEquals(url("b"), main.playingUrl)
+        assertEquals(1000L, player.positionMs)
+        assertEquals(1, player.state.value.currentIndex)
+    }
+
+    @Test
+    fun `choosing another queue entry never keeps the mixed song alive`() = runTest {
+        val main = FakeEngine()
+        val other = FakeEngine()
+        val player = controller(main, second = other)
+        player.play(listOf(song("a"), song("b"), song("c")), context = PlaybackContext.Wave())
+        advanceTimeBy(3500)
+        main.seconds = 172.0
+        advanceTimeBy(200)
+        main.seconds = 175.0
+        advanceTimeBy(200)
+        player.seekToUid(player.state.value.queue.last().uid)
+        advanceTimeBy(500)
+        assertEquals(true, other.isIdle)
+        assertEquals(1.0, main.gain)
+        assertEquals(url("c"), main.playingUrl)
+        assertEquals(2, player.state.value.currentIndex)
+    }
+
+    @Test
+    fun `DJ leaves a buffering intro silent and falls back to regular advance`() = runTest {
+        val main = FakeEngine()
+        val other = FakeEngine().apply { waitingForMix = true }
+        val player = controller(main, second = other)
+        player.play(listOf(song("a"), song("b")), context = PlaybackContext.Wave())
+        advanceTimeBy(3500)
+        main.seconds = 172.0
+        advanceTimeBy(200)
+        main.seconds = 177.0
+        advanceTimeBy(200)
+        assertEquals(true, other.isIdle)
+        assertEquals(1.0, main.gain)
+        main.command("stop")
+        advanceTimeBy(150)
+        assertEquals(url("b"), main.playingUrl)
+        assertEquals(2, main.playCalls)
+    }
+
+    @Test
     fun `stream url failure is skipped instead of killing the queue`() = runTest {
         val engine = FakeEngine()
         val controller = controller(engine, music = FakeMusic(broken = setOf("bad")))
@@ -192,6 +297,7 @@ class PlaybackContinuityTest {
         music: FakeMusic = FakeMusic(),
         proxyFallback: () -> Boolean = { false },
         markProxy: () -> Unit = {},
+        second: FakeEngine? = null,
     ) = MpvPlayerController(
         engine = engine,
         musicRepository = music,
@@ -203,6 +309,8 @@ class PlaybackContinuityTest {
         proxyFallbackEnabled = proxyFallback,
         markProxyFallback = markProxy,
         coroutineScope = backgroundScope,
+        waveDj = kotlinx.coroutines.flow.MutableStateFlow(second != null),
+        secondDeck = second?.let { { it } },
     )
 }
 
@@ -244,7 +352,12 @@ private class FakeEngine(
     override var volume: Int = 100
     override val isPaused: Boolean get() = paused
     override val isIdle: Boolean get() = !active
-    override val positionSec: Double get() = if (started) 1.0 else 0.0
+    var seconds = 1.0
+    var waitingForMix = false
+    override val readyForMix get() = !isIdle && !waitingForMix
+    var gain = 1.0
+    override fun setMixGain(gain: Double) { this.gain = gain }
+    override val positionSec: Double get() = if (started) seconds else 0.0
     override val durationSec: Double get() = if (started) 180.0 else 0.0
 
     override fun command(vararg args: String): Int {
@@ -260,7 +373,11 @@ private class FakeEngine(
         return 0
     }
 
+    override fun preparePaused(url: String): Boolean =
+        play(url).also { paused = true }
+
     override fun play(url: String): Boolean {
+        seconds = 1.0
         playingUrl = url
         playCalls++
         paused = false

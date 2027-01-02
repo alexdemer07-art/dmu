@@ -158,6 +158,8 @@ private fun runApp() = application {
         val player = MpvPlayerController(
             engine, music, queueCore, DesktopPrefs.streamQualityFlow,
             localFile = { id -> downloads.localPath(id) },
+            waveDj = DesktopPrefs.waveDjFlow,
+            secondDeck = engine::secondDeck,
         ).apply { restoreQueue() }
         // Windows medya tuşları + kontrol merkezi/flyout oynatıcısı (SMTC)
         SmtcController(player, okHttp).start()
@@ -226,6 +228,8 @@ private fun runApp() = application {
                 servers = servers,
                 downloads = downloads,
                 offline = offline,
+                waveDj = DesktopPrefs.waveDjFlow,
+                setWaveDj = { DesktopPrefs.setWaveDj(it) },
                 recents = InMemoryRecentSearches(),
                 remoteControl = rcManager,
                 language = DesktopPrefs.languageFlow,

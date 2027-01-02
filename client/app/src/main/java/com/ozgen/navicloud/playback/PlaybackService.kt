@@ -37,6 +37,7 @@ class PlaybackService : MediaSessionService() {
     @Inject lateinit var audioEffects: com.ozgen.navicloud.data.AudioEffectsRepository
     @Inject lateinit var remoteControlServer: com.ozgen.navicloud.remote.RemoteControlServer
     @Inject lateinit var remoteControlManager: com.ozgen.navicloud.remote.RemoteControlManager
+    @Inject lateinit var localController: Media3PlayerController
     @Inject lateinit var widgetUpdater: com.ozgen.navicloud.widget.WidgetUpdater
 
     private var mediaSession: MediaSession? = null
@@ -45,12 +46,10 @@ class PlaybackService : MediaSessionService() {
     private var listenMeter: ListenMeter? = null
     private var listenPollJob: Job? = null
 
-    override fun onCreate() {
-        super.onCreate()
-        // Sabit audio session id: audiofx efektleri buna bağlanır (playback
-        // başlamadan bilinsin diye kendimiz üretip player'a veriyoruz)
-        val audioSessionId = androidx.media3.common.util.Util.generateAudioSessionIdV21(this)
-        val player = ExoPlayer.Builder(this)
+    private var dj: WaveDjPlayer? = null
+
+    private fun createDeck(audioSessionId: Int, primary: Boolean): ExoPlayer {
+        return ExoPlayer.Builder(this)
             // Akış LRU cache üzerinden: aynı şarkı ikinci kez ağa çıkmaz;
             // file:// (indirmeler) cache'e uğramadan doğrudan okunur
             .setMediaSourceFactory(
@@ -72,15 +71,21 @@ class PlaybackService : MediaSessionService() {
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .build(),
-                /* handleAudioFocus = */ true,
+                /* handleAudioFocus = */ primary,
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
-        player.setAudioSessionId(audioSessionId)
+            .also { it.setAudioSessionId(audioSessionId) }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Sabit audio session id: audiofx efektleri buna bağlanır (playback
+        // başlamadan bilinsin diye kendimiz üretip player'a veriyoruz)
+        val audioSessionId = androidx.media3.common.util.Util.generateAudioSessionIdV21(this)
+        val player = createDeck(audioSessionId, primary = true)
         // EQ + ses efektleri motorunu bu oturuma bağla (DataStore durumunu uygular)
         audioEffectsEngine = AudioEffectsEngine(audioSessionId, audioEffects, scope).also { it.start() }
-        player.addListener(scrobbleListener(player))
-        player.addListener(prefetchListener(player))
         // Точные секунды прослушивания для дашборда и волны (порт listen.mjs).
         val meter = ListenMeter(
             send = { packet ->
@@ -95,10 +100,15 @@ class PlaybackService : MediaSessionService() {
             },
         )
         listenMeter = meter
-        player.addListener(listenDiscontinuityListener(meter))
-        listenPollJob = startListenPoller(player, meter)
-        // Ana ekran widget'ları: canlı player olaylarını dinle → widget'ları yeniden çiz
-        widgetUpdater.attach(player)
+        var prefetch: Player.Listener? = null
+        fun attach(deck: ExoPlayer) {
+            deck.addListener(scrobbleListener(deck))
+            prefetch = prefetchListener(deck).also { deck.addListener(it) }
+            deck.addListener(listenDiscontinuityListener(meter))
+            widgetUpdater.attach(deck)
+        }
+        attach(player)
+        listenPollJob = startListenPoller(meter)
         // Notification tap opens the app with the player expanded
         val sessionIntent = android.content.Intent(this, com.ozgen.navicloud.MainActivity::class.java).apply {
             action = ACTION_OPEN_PLAYER
@@ -113,6 +123,24 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .build()
+        dj = WaveDjPlayer(
+            player,
+            createDeck = { createDeck(audioSessionId, primary = false) },
+            enabled = {
+                canMixWave(
+                    settings.waveDj.value, localController.currentContext.value,
+                    it.shuffleModeEnabled, it.repeatMode == Player.REPEAT_MODE_ONE,
+                    localController.sleepTimer.value.preset,
+                )
+            },
+            promote = { deck ->
+                prefetch?.let { mediaSession?.player?.removeListener(it) }
+                prefetchJob?.cancel()
+                widgetUpdater.detach()
+                attach(deck)
+                mediaSession?.setPlayer(deck)
+            },
+        ).also { it.start(scope) }
         // Uzaktan kumanda alıcısı + mDNS keşfi: servis yaşadıkça bu cihaz LAN'dan kumanda
         // edilebilir + diğer cihazları görür. Varsayılan port doluysa OS seçer; sessiz fail.
         scope.launch {
@@ -191,12 +219,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Раз в секунду читает позицию ExoPlayer (на main thread) как `timeupdate` в вебе. */
-    private fun startListenPoller(player: Player, meter: ListenMeter): Job =
+    private fun startListenPoller(meter: ListenMeter): Job =
         scope.launch(Dispatchers.Main) {
             var meterTrack: String? = null
             var wasPlaying = false
             while (isActive) {
                 delay(1000)
+                val player = mediaSession?.player ?: continue
                 val id = player.currentMediaItem?.mediaId
                     ?.takeIf { it.isNotBlank() }
                 val playing = player.isPlaying && id != null
@@ -263,6 +292,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        dj?.close()
+        dj = null
         listenPollJob?.cancel()
         listenMeter?.pause()
         listenMeter?.flush()

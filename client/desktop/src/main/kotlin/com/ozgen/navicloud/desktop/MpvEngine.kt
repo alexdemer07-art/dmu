@@ -40,10 +40,16 @@ interface AudioEngine {
 
     fun command(vararg args: String): Int
     fun play(url: String): Boolean
+    val readyForMix: Boolean get() = !isIdle
+    fun preparePaused(url: String): Boolean {
+        setPaused(true)
+        return command("loadfile", url) >= 0
+    }
     fun setMediaTitle(title: String)
     fun setPaused(paused: Boolean)
     fun seekTo(seconds: Double)
     fun setSpeed(speed: Float) {}
+    fun setMixGain(gain: Double) {}
 }
 
 class MpvEngine : AudioEngine {
@@ -125,11 +131,26 @@ class MpvEngine : AudioEngine {
         lib.mpv_set_property_string(ctx, "speed", speed.coerceIn(0.5f, 2.0f).toString())
     }
 
+    // The UI always addresses the original engine, whichever deck is audible.
+    private var partner: MpvEngine? = null
+    private var filters = ""
+    private var gain = 1.0
+
+    @Synchronized
+    fun secondDeck(): MpvEngine = partner ?: MpvEngine().also {
+        it.volume = volume
+        it.setAudioFilters(filters)
+        partner = it
+    }
+
     /**
      * Ses filtresi zincirini ayarlar (mpv 'af' özelliği, libavfilter köprüsü).
      * Boş string zinciri temizler. Canlı uygulanır ve loadfile'lar arası korunur.
      */
+    @Synchronized
     fun setAudioFilters(af: String) {
+        filters = af
+        partner?.setAudioFilters(af)
         lib.mpv_set_property_string(ctx, "af", af)
     }
 
@@ -146,10 +167,27 @@ class MpvEngine : AudioEngine {
 
     /** 0-100 arası ses seviyesi (mpv 'volume' özelliği). */
     override var volume: Int
-        get() = prop("volume")?.toDoubleOrNull()?.toInt() ?: 100
-        set(value) {
-            lib.mpv_set_property_string(ctx, "volume", value.coerceIn(0, 130).toString())
+        get() = masterVolume
+        @Synchronized set(value) {
+            masterVolume = value.coerceIn(0, 130)
+            applyVolume()
+            partner?.volume = masterVolume
         }
+
+    @Volatile private var masterVolume = 100
+
+    override val readyForMix: Boolean get() = !isIdle && prop("paused-for-cache") != "yes"
+
+    @Synchronized
+    override fun setMixGain(gain: Double) {
+        this.gain = gain
+        applyVolume()
+    }
+
+    private fun applyVolume() {
+        // mpv uses a cubic volume curve. Keep DJ attenuation separate from the slider.
+        lib.mpv_set_property_string(ctx, "volume", (masterVolume * Math.cbrt(gain)).toString())
+    }
     override val isIdle: Boolean get() = prop("idle-active") == "yes"
     override val isBuffering: Boolean get() = prop("paused-for-cache") == "yes"
 
@@ -160,5 +198,8 @@ class MpvEngine : AudioEngine {
             if (sr != null) "$codec • ${sr}Hz" else codec
         }
 
-    fun release() = lib.mpv_terminate_destroy(ctx)
+    fun release() {
+        partner?.release()
+        lib.mpv_terminate_destroy(ctx)
+    }
 }

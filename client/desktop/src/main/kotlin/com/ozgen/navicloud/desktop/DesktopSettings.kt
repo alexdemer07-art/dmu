@@ -100,6 +100,7 @@ object DesktopPrefs {
         val volume: Int = 100,
         val closeToTray: Boolean = true,
         val internetLyrics: Boolean = true,
+        val waveDj: Boolean = false,
         // Пилот per-track жанров в персональной волне.
         val trackGenres: Boolean = true,
         // "Sadece Wi-Fi'de indir": metered (ölçülü) bağlantıda indirmeyi bekletir.
@@ -196,6 +197,13 @@ object DesktopPrefs {
             internetLyricsFlow.value = value
             save(load().copy(internetLyrics = value))
         }
+
+    val waveDjFlow = MutableStateFlow(load().waveDj)
+
+    fun setWaveDj(enabled: Boolean) {
+        waveDjFlow.value = enabled
+        save(load().copy(waveDj = enabled))
+    }
 
     val trackGenresFlow: MutableStateFlow<Boolean> = MutableStateFlow(load().trackGenres)
 
