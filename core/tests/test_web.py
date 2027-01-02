@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import re
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-
-WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 
 @pytest.fixture()
@@ -33,61 +31,19 @@ def test_index_is_html(client):
     assert "<title>DMU</title>" in response.text
 
 
-def test_index_loads_module_script(client):
-    """Если скрипт переименовать и забыть поправить HTML — страница станет мёртвой."""
-    html = client.get("/").text
-    assert "./app.mjs" in html
-    assert "type=\"module\"" in html
+@pytest.mark.parametrize("route", ["/", "/admin", "/invite/test-code"])
+def test_exported_routes_and_chunks(client, route):
+    html = client.get(route)
+    assert html.status_code == 200
+    assert "text/html" in html.headers["content-type"]
+    chunks = re.findall(r'<script[^>]+src="(/_next/[^"]+)"', html.text)
+    assert chunks
+    for chunk in chunks:
+        res = client.get(chunk)
+        assert res.status_code == 200
+        assert "javascript" in res.headers["content-type"]
 
 
-def test_app_and_lib_are_served(client):
-    for path in ("/app.mjs", "/lib.mjs"):
-        response = client.get(path)
-        assert response.status_code == 200, path
-        assert "javascript" in response.headers["content-type"], path
-
-
-def test_app_imports_lib(client):
-    app_js = client.get("/app.mjs").text
-    assert "from './lib.mjs'" in app_js
-
-
-def test_no_inline_script_left(client):
-    """Логика должна жить в модулях, иначе её нельзя протестировать."""
-    html = client.get("/").text
-    assert "<script>" not in html
-
-
-def test_all_files_referenced_by_html_exist():
-    """HTML подключает app.mjs, тот импортирует lib.mjs — оба должны существовать."""
-    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
-    assert "app.mjs" in html, "app.mjs не подключён в index.html"
-
-    for name in ("app.mjs", "lib.mjs", "listen.mjs"):
-        path = WEB_DIR / name
-        assert path.is_file(), f"{name} отсутствует"
-        assert path.stat().st_size > 0, f"{name} пустой"
-
-
-def test_admin_page_is_served(client):
-    """Дашборд — тот же сервис, отдельным путём: без DNS и нового сертификата."""
-    response = client.get("/admin")
-
-    assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
-    assert "/admin.mjs" in response.text
-    assert "<title>" in response.text
-
-
-def test_admin_assets_are_served(client):
-    for path in ("/admin.mjs", "/listen.mjs"):
-        response = client.get(path)
-        assert response.status_code == 200, path
-        assert "javascript" in response.headers["content-type"], path
-
-
-def test_admin_assets_exist():
-    for name in ("admin.html", "admin.mjs", "listen.mjs"):
-        path = WEB_DIR / name
-        assert path.is_file(), f"{name} отсутствует"
-        assert path.stat().st_size > 0, f"{name} пустой"
+def test_no_source_files_or_legacy_scripts(client):
+    for path in ("/app.mjs", "/package.json", "/app/page.tsx", "/tests/server.py"):
+        assert client.get(path).status_code == 404

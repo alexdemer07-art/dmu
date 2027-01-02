@@ -411,7 +411,7 @@ def test_invite_page_is_public_html(client):
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
     assert "Регистрация" in response.text
-    assert "./invite.mjs" in response.text
+    assert "/_next/static/" in response.text
 
 
 def test_invite_page_is_served_for_any_code(client):
@@ -425,7 +425,7 @@ def test_invite_page_is_served_for_any_code(client):
 def test_static_files_still_work(client):
     """Маршрут инвайта не должен перехватить `/` и статику веба."""
     assert "<title>DMU</title>" in client.get("/").text
-    assert client.get("/invite.mjs").status_code == 200
+    assert client.get("/manifest.webmanifest").status_code == 200
 
 
 def test_registration_does_not_require_auth(client, settings):

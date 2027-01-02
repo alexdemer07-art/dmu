@@ -237,6 +237,21 @@ async def warm(
     return {"status": "ok", "queued": len(cards)}
 
 
+@router.get("/artist/{artist_id}/picture")
+async def artist_picture(request: Request, artist_id: str) -> object:
+    """Фото для Волны без загрузки дискографии, топа и похожих артистов."""
+    raw = artist_id.removeprefix("ar_")
+    if not raw.isascii() or not raw.isdigit():
+        return {"picture": None}
+    try:
+        artist = await catalog.deezer(
+            f"/artist/{raw}", {}, request.app.state.settings.db_path, ttl=catalog.ARTIST_PAGE_TTL
+        )
+    except catalog.CatalogError:
+        return {"picture": None}
+    return {"picture": artist.get("picture_big") or catalog.artist_item(artist)["picture"]}
+
+
 @router.get("/artist/{artist_id}")
 async def artist(request: Request, artist_id: str) -> object:
     """Экран артиста: вся дискография Deezer, топ, похожие."""

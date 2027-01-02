@@ -153,19 +153,20 @@ def summary(
     """
     days = max(1, min(int(days), KEEP_DAYS))
     stamp = _stamp(now)
-    window = f"-{days} days"
+    # Считаем полные календарные дни по Москве, как и точки на графике.
     today = conn.execute(
         "SELECT date(datetime(?, ?)) AS day", (stamp, DAY_OFFSET)
     ).fetchone()["day"]
+    midnight = dt.datetime.fromisoformat(today) - dt.timedelta(hours=DAY_OFFSET_HOURS)
+    start = _stamp(midnight - dt.timedelta(days=days - 1))
+    week = _stamp(midnight - dt.timedelta(days=6))
 
     totals = conn.execute(
-        "SELECT "
-        " COALESCE(SUM(CASE WHEN played_at >= datetime(?, ?) THEN seconds END), 0) AS d30, "
-        " COALESCE(SUM(CASE WHEN played_at >= datetime(?, '-7 days') THEN seconds END), 0) AS d7, "
-        " COALESCE(SUM(CASE WHEN date(datetime(played_at, ?)) = ? THEN seconds END), 0) AS today, "
-        " COUNT(*) AS listens "
-        "FROM listens WHERE played_at >= datetime(?, ?)",
-        (stamp, window, stamp, DAY_OFFSET, today, stamp, window),
+        "SELECT COALESCE(SUM(seconds), 0) AS d30, "
+        " COALESCE(SUM(CASE WHEN played_at >= ? THEN seconds END), 0) AS d7, "
+        " COALESCE(SUM(CASE WHEN played_at >= ? THEN seconds END), 0) AS today, "
+        " COUNT(*) AS listens FROM listens WHERE played_at >= ?",
+        (week, _stamp(midnight), start),
     ).fetchone()
 
     people = conn.execute("SELECT COUNT(*) FROM users WHERE disabled_at IS NULL").fetchone()[0]
@@ -173,9 +174,11 @@ def summary(
         conn,
         "SELECT u.username, MAX(s.last_seen) AS last_seen FROM sessions s "
         "JOIN users u ON u.id = s.user_id "
-        "WHERE s.last_seen >= datetime(?, '-5 minutes') GROUP BY u.id ORDER BY last_seen DESC",
-        (stamp,),
+        "WHERE u.disabled_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?) "
+        "AND s.last_seen >= datetime(?, '-5 minutes') GROUP BY u.id ORDER BY last_seen DESC",
+        (stamp, stamp),
     )
+    online_names = {row["username"] for row in online}
     logins = conn.execute(
         "SELECT COUNT(DISTINCT user_id) FROM sessions WHERE created_at >= datetime(?, '-1 day')",
         (stamp,),
@@ -183,19 +186,22 @@ def summary(
 
     users = _rows(
         conn,
-        "SELECT u.username, u.role, u.last_login_at, "
+        "SELECT u.id, u.username, u.role, u.disabled_at, "
+        " NULLIF(MAX(COALESCE(u.last_login_at, ''), COALESCE(("
+        "   SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id"
+        " ), '')), '') AS last_login_at, "
         " MAX(l.played_at) AS last_listen, "
         " COALESCE(SUM(CASE WHEN date(datetime(l.played_at, ?)) = ? THEN l.seconds END), 0) AS today, "
-        " COALESCE(SUM(CASE WHEN l.played_at >= datetime(?, '-7 days') THEN l.seconds END), 0) AS d7, "
+        " COALESCE(SUM(CASE WHEN l.played_at >= ? THEN l.seconds END), 0) AS d7, "
         " COALESCE(SUM(l.seconds), 0) AS d30, "
         " COUNT(l.id) AS listens, "
         " (SELECT COUNT(*) FROM likes k WHERE k.user_id = u.id) AS likes, "
         " (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id "
-        "    AND s.last_seen >= datetime(?, '-5 minutes')) AS online "
+        "    AND (s.expires_at IS NULL OR s.expires_at > ?)) AS sessions "
         "FROM users u LEFT JOIN listens l "
-        "  ON l.user_id = u.id AND l.played_at >= datetime(?, ?) "
+        "  ON l.user_id = u.id AND l.played_at >= ? "
         "GROUP BY u.id ORDER BY d30 DESC, u.username",
-        (DAY_OFFSET, today, stamp, stamp, stamp, window),
+        (DAY_OFFSET, today, week, stamp, start),
     )
 
     per_day = {
@@ -203,8 +209,8 @@ def summary(
         for row in _rows(
             conn,
             "SELECT date(datetime(played_at, ?)) AS day, SUM(seconds) AS seconds "
-            "FROM listens WHERE played_at >= datetime(?, ?) GROUP BY day",
-            (DAY_OFFSET, stamp, window),
+            "FROM listens WHERE played_at >= ? GROUP BY day",
+            (DAY_OFFSET, start),
         )
     }
     per_hour = {
@@ -212,8 +218,8 @@ def summary(
         for row in _rows(
             conn,
             "SELECT strftime('%H', datetime(played_at, ?)) AS hour, SUM(seconds) AS seconds "
-            "FROM listens WHERE played_at >= datetime(?, ?) GROUP BY hour",
-            (DAY_OFFSET, stamp, window),
+            "FROM listens WHERE played_at >= ? GROUP BY hour",
+            (DAY_OFFSET, start),
         )
     }
 
@@ -223,9 +229,9 @@ def summary(
         " SUM(l.seconds) AS seconds, COUNT(l.id) AS listens "
         "FROM listens l LEFT JOIN tracks t ON t.id = l.track_id "
         "LEFT JOIN artists ar ON ar.id = t.artist_id "
-        "WHERE l.played_at >= datetime(?, ?) AND l.track_id IS NOT NULL "
+        "WHERE l.played_at >= ? AND l.track_id IS NOT NULL "
         "GROUP BY ar.id ORDER BY seconds DESC LIMIT 10",
-        (stamp, window),
+        (start,),
     )
     top_tracks = _rows(
         conn,
@@ -233,9 +239,9 @@ def summary(
         " COALESCE(ar.name, '') AS artist, SUM(l.seconds) AS seconds, COUNT(l.id) AS listens "
         "FROM listens l LEFT JOIN tracks t ON t.id = l.track_id "
         "LEFT JOIN artists ar ON ar.id = t.artist_id "
-        "WHERE l.played_at >= datetime(?, ?) AND l.track_id IS NOT NULL "
+        "WHERE l.played_at >= ? AND l.track_id IS NOT NULL "
         "GROUP BY l.track_id ORDER BY seconds DESC LIMIT 10",
-        (stamp, window),
+        (start,),
     )
 
     per_source = {
@@ -243,16 +249,16 @@ def summary(
         for row in _rows(
             conn,
             "SELECT source, SUM(seconds) AS seconds, COUNT(*) AS listens "
-            "FROM listens WHERE played_at >= datetime(?, ?) GROUP BY source",
-            (stamp, window),
+            "FROM listens WHERE played_at >= ? GROUP BY source",
+            (start,),
         )
     }
     devices = _rows(
         conn,
         "SELECT COALESCE(NULLIF(device, ''), ?) AS device, SUM(seconds) AS seconds, "
-        " COUNT(*) AS listens FROM listens WHERE played_at >= datetime(?, ?) "
+        " COUNT(*) AS listens FROM listens WHERE played_at >= ? "
         "GROUP BY device ORDER BY seconds DESC",
-        (UNKNOWN_DEVICE, stamp, window),
+        (UNKNOWN_DEVICE, start),
     )
 
     # Дни заводим все, включая пустые: пропуск дня в графике читается как
@@ -292,7 +298,10 @@ def summary(
                 "minutes_30": _minutes(row["d30"]),
                 "listens_30": row["listens"],
                 "likes": row["likes"],
-                "online": bool(row["online"]),
+                "id": row["id"],
+                "disabled": row["disabled_at"] is not None,
+                "sessions": row["sessions"],
+                "online": row["username"] in online_names,
             }
             for row in users
         ],

@@ -1,0 +1,17 @@
+const dev = process.env.NODE_ENV === "development";
+export default {
+  ...(dev
+    ? {
+        async rewrites() {
+          return [
+            {
+              source: "/api/:path*",
+              destination: "http://127.0.0.1:8080/api/:path*",
+            },
+            { source: "/invite/:code", destination: "/invite" },
+          ];
+        },
+      }
+    : { output: "export" }),
+  devIndicators: false,
+};

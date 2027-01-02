@@ -36,10 +36,16 @@ curl -s http://172.18.0.1:8080/healthz
 больше нет (P2P/воркер удалены в v14).
 
 ```powershell
-scp -r core\app core\web demer-ee:/home/demer/dmu/
+npm --prefix core/frontend ci
+npm --prefix core/frontend run build
+scp -r core\app demer-ee:/home/demer/dmu/
+scp -r core\frontend\out\* demer-ee:/home/demer/dmu/web/
 scp core\requirements.txt demer-ee:/home/demer/dmu/
 ssh demer-ee "sudo systemctl restart dmu-core"
 ```
+
+Каталог `web/` на сервере должен существовать. Копируйте только содержимое `core/frontend/out/`.
+Сохраните опубликованные сборки нативных клиентов и их манифесты. При первом переходе уберите старые файлы `*.mjs` веб-плеера и каталог его тестов.
 
 **Миграция v14 при первом рестарте:** удаляет таблицы `jobs`, `peers`, `peer_blobs`,
 `blobs`, `track_blobs`, `rtc_signals`. Перед деплоем сними бэкап БД (`scripts/backup_db.sh`

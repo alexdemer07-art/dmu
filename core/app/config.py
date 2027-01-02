@@ -9,6 +9,7 @@ from pathlib import Path
 from .sources import DEFAULT_HITMO_CDN, DEFAULT_HITMO_MIRRORS
 
 BASE_DIR = Path(__file__).resolve().parent.parent  # каталог core/
+WEB_DIR = BASE_DIR / "frontend" / "out" if (BASE_DIR / "frontend").is_dir() else BASE_DIR / "web"
 
 
 @dataclass(frozen=True)
@@ -23,8 +24,7 @@ class Settings:
     # 32 байта в hex или base64. Нужен, чтобы хранить пароль Subsonic обратимо:
     # клиент присылает md5(пароль + соль), а не сам пароль.
     secret_key: str | None = None
-    # Внешний адрес сервиса: нужен только для ссылок-приглашений, которые
-    # печатает CLI. Внутри запросов он не используется — там хватает путей.
+    # Внешний адрес для проверки Origin и ссылок из CLI и панели владельца.
     public_url: str = "https://music.demerdxbx.ru"
     # Домены CDN, на которые HitMo редиректит mp3 (`DMU_HITMO_CDN`, через запятую).
     hitmo_cdn: tuple[str, ...] = DEFAULT_HITMO_CDN

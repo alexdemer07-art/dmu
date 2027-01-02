@@ -10,10 +10,7 @@
     .venv/bin/python -m app.scripts_users remove dasha
     .venv/bin/python -m app.scripts_users invite --url https://music.demerdxbx.ru
 
-Почему отдельный CLI, а не кнопки в вебе: добавление учётки — редкое действие
-с последствиями (человек получает доступ к серверу и каталогу), и делать его
-из интерфейса, который сам же требует этой учётки, — лишняя дверь. Смотрим
-«кто живой» тем же инструментом, без веба.
+Приглашения и управление доступом также доступны владельцу в /admin.
 
 Пароли: если не передать `--password`, скрипт генерирует длинный и печатает
 его один раз. Пароль пишется и в scrypt-хеш (веб), и в обратимый шифр
@@ -241,9 +238,7 @@ def cmd_kick(args) -> int:
     settings = load_settings()
     with connect(settings.db_path) as conn:
         row = _by_name(conn, args.username)
-        removed = conn.execute(
-            "DELETE FROM sessions WHERE user_id = ?", (row["id"],)
-        ).rowcount
+        removed = users.close_sessions(conn, row["id"])
     print(f"{args.username}: закрыто сессий {removed}")
     return 0
 
@@ -254,10 +249,7 @@ def cmd_disable(args) -> int:
         row = _by_name(conn, args.username)
         if row["role"] == "owner":
             raise SystemExit("владельца отключить нельзя: останешься без входа")
-        conn.execute(
-            "UPDATE users SET disabled_at = datetime('now') WHERE id = ?", (row["id"],)
-        )
-        conn.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+        users.set_disabled(conn, row["id"], True)
     print(f"{args.username} отключён, сессии сброшены")
     return 0
 
