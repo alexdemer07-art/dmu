@@ -631,15 +631,100 @@ def test_pick_hitmo_rejects_cover_by_other_artist():
     assert picked is not None
     assert picked.id == "1"
 
-    # Исполнитель неизвестен, а мы ищем конкретного: угадывать нечего.
+    # Исполнитель неизвестен, но название и длительность совпали точно —
+    # такой кандидат годится: на HitMo оригинал часто залит без исполнителя.
     unknown = _hitmo_track(
         "2",
-        "",
+        "Неизвестный",
         "Романс",
         url="https://ru.hitmoz.org/get/music/20160101/c.mp3",
         duration=205,
     )
-    assert sources.pick_hitmo([unknown], "Сплин", "Романс", 205) is None
+    picked = sources.pick_hitmo([unknown], "Сплин", "Романс", 205)
+    assert picked is not None
+    assert picked.id == "2"
+
+    # Если название или длительность не точные, «Неизвестный» не угадывается.
+    wrong_duration = _hitmo_track(
+        "3",
+        "Неизвестный",
+        "Романс",
+        url="https://ru.hitmoz.org/get/music/20160101/d.mp3",
+        duration=210,
+    )
+    assert sources.pick_hitmo([wrong_duration], "Сплин", "Романс", 205) is None
+    wrong_title = _hitmo_track(
+        "4",
+        "Неизвестный",
+        "Романс (Live)",
+        url="https://ru.hitmoz.org/get/music/20160101/e.mp3",
+        duration=205,
+    )
+    assert sources.pick_hitmo([wrong_title], "Сплин", "Романс", 205) is None
+
+
+def test_pick_hitmo_rejects_long_title_extra_and_prefers_unknown_exact():
+    """GONE.Fludd — МАМБЛ: мешап с длинным названием не перебивает оригинал.
+
+    В выдаче HitMo три загрузки «Неизвестный — МАМБЛ» (156 с) и мешап
+    «GONE. Fludd и Украинськ весні (МЕШАП) — Червона калина листячко зелене
+    и МАМБЛ» (138 с). Он совпадает и по артисту, и по слову «МАМБЛ», но это
+    другой трек: длинное название-довесок отсеивается, а точные название и
+    длительность разрешают кандидата с неизвестным исполнителем.
+    """
+    tracks = [
+        _hitmo_track(
+            "55408736",
+            "Неизвестный",
+            "МАМБЛ",
+            url="https://ru.hitmoz.org/get/music/20180420/Neizvestnyjj_-_MAMBL_55408736.mp3",
+            duration=156,
+            date=20180420,
+        ),
+        _hitmo_track(
+            "56312516",
+            "Неизвестный",
+            "МАМБЛ",
+            url="https://ru.hitmoz.org/get/music/20180529/Neizvestnyjj_-_MAMBL_56312516.mp3",
+            duration=156,
+            date=20180529,
+        ),
+        _hitmo_track(
+            "80803045",
+            "Неизвестный",
+            "МАМБЛ",
+            url="https://ru.hitmoz.org/get/music/20260207/Neizvestnyjj_-_MAMBL_80803045.mp3",
+            duration=156,
+            date=20260207,
+        ),
+        _hitmo_track(
+            "73921812",
+            "GONE. Fludd и Украинськ весні (МЕШАП)",
+            "Червона калина листячко зелене и МАМБЛ",
+            url="https://ru.hitmoz.org/get/music/20220312/GONE_Fludd_i_Ukransk_vesln_MESHAP_-_CHervona_kalina_listyachko_zelene_i_MAMBL_73921812.mp3",
+            duration=138,
+            date=20220312,
+        ),
+    ]
+    picked = sources.pick_hitmo(tracks, "GONE.Fludd", "МАМБЛ", 156)
+    assert picked is not None
+    assert picked.id == "55408736"
+
+    # Один только мешап — не совпадение, даже если артист в нём тот же.
+    assert sources.pick_hitmo(tracks[3:], "GONE.Fludd", "МАМБЛ", 156) is None
+
+    # Настоящий артист при прочих равных важнее загрузки с «Неизвестным».
+    known = _hitmo_track(
+        "known",
+        "GONE.Fludd",
+        "МАМБЛ",
+        url="https://ru.hitmoz.org/get/music/20200101/known.mp3",
+        duration=157,
+        date=20200101,
+    )
+    picked = sources.pick_hitmo([tracks[0], known], "GONE.Fludd", "МАМБЛ", 156)
+    assert picked is not None
+    assert picked.id == "known"
 
 
 # --- 5. вывод `yt-dlp -g` -----------------------------------------------------

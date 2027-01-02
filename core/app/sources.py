@@ -154,15 +154,33 @@ def _tokens(text: str) -> set[str]:
     return set(_TOKEN.findall((text or "").lower()))
 
 
-def _title_matches(want: set[str], have: set[str]) -> bool:
-    """Названия совпали по целым словам: токены одного целиком входят в другое.
+# Название с небольшим уточнением версии («Remastered 2011», «Live»,
+# «Alok Remix») — ещё тот же трек. А длинный довесок вроде «Червона калина
+# листячко зелене и МАМБЛ» — уже другое произведение: больше двух лишних
+# слов не пропускаем.
+MAX_TITLE_EXTRA_TOKENS = 2
 
-    Симметрично нарочно: «Романс (Live)» должно найти «Романс», и наоборот —
-    «Романс (Remastered)» тоже годится, а вот «Романсы» уже другое слово.
+# Так HitMo называет загрузки, у которых не знает исполнителя.
+_UNKNOWN_ARTISTS = frozenset({"неизвестный", "неизвестен", "unknown", "artist"})
+
+
+def _title_matches(want: set[str], have: set[str]) -> bool:
+    """Названия совпали по целым словам: «Романс» и «Романсы» — разные.
+
+    Запрос может быть уточнён пометкой версии («Романс (Live)»), а у
+    кандидата допустимо не больше пары лишних слов («Remastered 2011»).
+    Длинный довесок в названии — это уже другой трек.
     """
     if not want or not have:
         return False
-    return want <= have or have <= want
+    if have <= want:
+        return True
+    return want <= have and len(have - want) <= MAX_TITLE_EXTRA_TOKENS
+
+
+def _unknown_artist(tokens: set[str]) -> bool:
+    """Исполнитель с карточки HitMo неизвестен: пусто или «Неизвестный»."""
+    return not tokens or tokens <= _UNKNOWN_ARTISTS
 
 
 _VARIANT_MARKERS = (
@@ -217,20 +235,33 @@ def pick_hitmo(
     if not want_title and not want_artist:
         return None
 
-    ranked: list[tuple[int, int, int, "HitmoTrack"]] = []
+    ranked: list[tuple[int, int, int, int, "HitmoTrack"]] = []
     for track in tracks:
         if not getattr(track, "url", None):
             continue
         have_title = _tokens(getattr(track, "title", ""))
         if want_title and not _title_matches(want_title, have_title):
             continue
+        duration = getattr(track, "duration", None)
+        exact_title = bool(want_title) and have_title == want_title
+        exact_duration = bool(
+            expected_duration
+            and duration is not None
+            and int(duration) == int(expected_duration)
+        )
+        artist_rank = 0
         if want_artist:
             # Только поле исполнителя: в названии кавер часто пишут «(Сплин
             # cover)», и по склейке чужой кавер проходил как оригинал.
             track_artist = _tokens(getattr(track, "artist", ""))
-            if not track_artist or not want_artist <= track_artist:
+            if track_artist and want_artist <= track_artist:
+                pass
+            elif _unknown_artist(track_artist) and exact_title and exact_duration:
+                # Исполнитель с карточки неизвестен, но название и длительность
+                # совпали точно: лучше оригинал без артиста, чем мешап.
+                artist_rank = 1
+            else:
                 continue
-        duration = getattr(track, "duration", None)
         if expected_duration and duration and abs(duration - expected_duration) > 60:
             continue
         if expected_duration:
@@ -240,13 +271,19 @@ def pick_hitmo(
         variant = _variant_penalty(title, want_title, have_title)
         # Без даты — в конец списка: 99999999 больше любой реальной даты.
         ranked.append(
-            (variant, diff, getattr(track, "date", None) or 99999999, track)
+            (
+                variant,
+                artist_rank,
+                diff,
+                getattr(track, "date", None) or 99999999,
+                track,
+            )
         )
 
     if not ranked:
         return None
-    ranked.sort(key=lambda item: (item[0], item[1], item[2]))
-    return ranked[0][3]
+    ranked.sort(key=lambda item: item[:4])
+    return ranked[0][4]
 
 
 def parse_ytdlp_url(stdout: str) -> str | None:
